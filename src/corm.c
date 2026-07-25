@@ -20,12 +20,16 @@ void corm_set_allocator(corm_malloc_fn malloc_fn, corm_realloc_fn realloc_fn,
 }
 
 void *corm_malloc(size_t size) { return g_malloc_fn(size); }
+
 void *corm_realloc(void *ptr, size_t size) { return g_realloc_fn(ptr, size); }
+
 void corm_free(void *ptr) {
   if (ptr)
     g_free_fn(ptr);
 }
+
 char *corm_strdup(const char *s) { return s ? g_strdup_fn(s) : NULL; }
+
 void *corm_calloc(size_t num, size_t size) {
   size_t total = num * size;
   void *ptr = g_malloc_fn(total);

@@ -165,6 +165,14 @@ Supported scheme prefixes: `sqlite3://`, `sqlite://`, `mysql://`, `postgres://`,
 
 Logger callback signature: `void (*)(void *user_data, corm_log_level_t level, const char *sql, int64_t elapsed_us, corm_err_t err)`.
 
+### Memory Management & RAII
+
+| Function / Macro | Description |
+|---|---|
+| `corm_set_allocator(malloc, realloc, free, strdup)` | Register custom memory hooks (e.g. jemalloc/tcmalloc) |
+| `CORM_AUTO_QUERY` | GCC/Clang RAII auto-cleanup macro for `corm_query_t*` |
+| `CORM_AUTO_RESULT` | GCC/Clang RAII auto-cleanup macro for `corm_result_t*` |
+
 ### Migration
 
 | Function | Description |
