@@ -90,6 +90,11 @@ extern corm_err_t corm_auto_migrate(corm_t *db, corm_model_t *models[],
  */
 extern corm_err_t corm_init(void);
 
+/** Register custom memory allocation callbacks for CORM. */
+extern void corm_set_allocator(corm_malloc_fn malloc_fn,
+                               corm_realloc_fn realloc_fn, corm_free_fn free_fn,
+                               corm_strdup_fn strdup_fn);
+
 /** Register a backend implementation for a specific database type. */
 extern corm_err_t corm_register_backend(corm_backend_type_t type,
                                         corm_backend_t *backend);

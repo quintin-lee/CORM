@@ -33,7 +33,7 @@ static inline corm_err_t corm_strbuf_grow(corm_strbuf_t *sb, size_t extra) {
   size_t new_cap = sb->cap ? sb->cap * 2 : 64;
   while (new_cap < sb->len + extra + 1)
     new_cap *= 2;
-  char *tmp = realloc(sb->buf, new_cap);
+  char *tmp = (char *)corm_realloc(sb->buf, new_cap);
   if (!tmp)
     return CORM_ERR_NOMEM;
   sb->buf = tmp;
@@ -90,7 +90,7 @@ static inline void corm_strbuf_clear(corm_strbuf_t *sb) {
 }
 
 static inline void corm_strbuf_free(corm_strbuf_t *sb) {
-  free(sb->buf);
+  corm_free(sb->buf);
   sb->buf = NULL;
   sb->len = 0;
   sb->cap = 0;

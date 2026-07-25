@@ -2,6 +2,13 @@
 #define CORM_INTERNAL_H
 
 #include "corm_pub.h"
+
+void *corm_malloc(size_t size);
+void *corm_realloc(void *ptr, size_t size);
+void corm_free(void *ptr);
+char *corm_strdup(const char *s);
+void *corm_calloc(size_t num, size_t size);
+
 #include "hash.h"
 #include "stmt_cache.h"
 #include <stdarg.h>

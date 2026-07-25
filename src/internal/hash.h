@@ -28,8 +28,8 @@ typedef struct {
 static inline corm_err_t corm_hash_init(corm_hash_t *ht, size_t initial_size) {
   if (initial_size == 0)
     initial_size = 32;
-  ht->buckets =
-      (corm_hash_entry_t **)calloc(initial_size, sizeof(corm_hash_entry_t *));
+  ht->buckets = (corm_hash_entry_t **)corm_calloc(initial_size,
+                                                  sizeof(corm_hash_entry_t *));
   if (!ht->buckets)
     return CORM_ERR_NOMEM;
   ht->size = initial_size;
@@ -48,12 +48,12 @@ static inline corm_err_t corm_hash_insert(corm_hash_t *ht, const char *key,
                                           void *value) {
   size_t idx = corm_hash_str(key, ht->size);
   corm_hash_entry_t *entry =
-      (corm_hash_entry_t *)malloc(sizeof(corm_hash_entry_t));
+      (corm_hash_entry_t *)corm_malloc(sizeof(corm_hash_entry_t));
   if (!entry)
     return CORM_ERR_NOMEM;
-  entry->key = strdup(key);
+  entry->key = corm_strdup(key);
   if (!entry->key) {
-    free(entry);
+    corm_free(entry);
     return CORM_ERR_NOMEM;
   }
   entry->value = value;
@@ -81,8 +81,8 @@ static inline void corm_hash_remove(corm_hash_t *ht, const char *key) {
     corm_hash_entry_t *entry = *pp;
     if (strcmp(entry->key, key) == 0) {
       *pp = entry->next;
-      free(entry->key);
-      free(entry);
+      corm_free(entry->key);
+      corm_free(entry);
       ht->count--;
       return;
     }
@@ -95,12 +95,12 @@ static inline void corm_hash_free(corm_hash_t *ht) {
     corm_hash_entry_t *entry = ht->buckets[i];
     while (entry) {
       corm_hash_entry_t *next = entry->next;
-      free(entry->key);
-      free(entry);
+      corm_free(entry->key);
+      corm_free(entry);
       entry = next;
     }
   }
-  free(ht->buckets);
+  corm_free(ht->buckets);
   ht->buckets = NULL;
   ht->size = 0;
   ht->count = 0;

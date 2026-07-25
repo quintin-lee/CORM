@@ -105,6 +105,31 @@ static void test_transaction_helper(void) {
   PASS();
 }
 
+static int g_alloc_count = 0;
+static void *my_malloc(size_t size) {
+  g_alloc_count++;
+  return malloc(size);
+}
+static void my_free(void *ptr) {
+  if (ptr) {
+    g_alloc_count--;
+    free(ptr);
+  }
+}
+
+static void test_custom_allocator(void) {
+  TEST("corm_set_allocator custom memory hooks");
+  int old_count = g_alloc_count;
+  corm_set_allocator(my_malloc, NULL, my_free, NULL);
+  corm_strbuf_t sb;
+  corm_strbuf_init(&sb);
+  corm_strbuf_append(&sb, "hello custom allocator");
+  assert(g_alloc_count > old_count);
+  corm_strbuf_free(&sb);
+  corm_set_allocator(NULL, NULL, NULL, NULL);
+  PASS();
+}
+
 int main(void) {
   printf("CORM Core Tests\n");
   printf("═══════════════\n\n");
@@ -114,6 +139,7 @@ int main(void) {
   test_core_null_checks();
   test_savepoint();
   test_transaction_helper();
+  test_custom_allocator();
 
   printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
   return tests_failed > 0 ? 1 : 0;

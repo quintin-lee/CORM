@@ -6,6 +6,34 @@
 
 #include "internal/corm_internal.h"
 
+static corm_malloc_fn g_malloc_fn = malloc;
+static corm_realloc_fn g_realloc_fn = realloc;
+static corm_free_fn g_free_fn = free;
+static corm_strdup_fn g_strdup_fn = strdup;
+
+void corm_set_allocator(corm_malloc_fn malloc_fn, corm_realloc_fn realloc_fn,
+                        corm_free_fn free_fn, corm_strdup_fn strdup_fn) {
+  g_malloc_fn = malloc_fn ? malloc_fn : malloc;
+  g_realloc_fn = realloc_fn ? realloc_fn : realloc;
+  g_free_fn = free_fn ? free_fn : free;
+  g_strdup_fn = strdup_fn ? strdup_fn : strdup;
+}
+
+void *corm_malloc(size_t size) { return g_malloc_fn(size); }
+void *corm_realloc(void *ptr, size_t size) { return g_realloc_fn(ptr, size); }
+void corm_free(void *ptr) {
+  if (ptr)
+    g_free_fn(ptr);
+}
+char *corm_strdup(const char *s) { return s ? g_strdup_fn(s) : NULL; }
+void *corm_calloc(size_t num, size_t size) {
+  size_t total = num * size;
+  void *ptr = g_malloc_fn(total);
+  if (ptr)
+    memset(ptr, 0, total);
+  return ptr;
+}
+
 corm_err_t corm_dsn_parse(const char *dsn, corm_backend_type_t *out_type,
                           const char **out_body) {
   if (!dsn || !out_type || !out_body)

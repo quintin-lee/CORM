@@ -75,4 +75,17 @@ typedef struct {
   } v;
 } corm_value_t;
 
+/** Custom memory allocator hooks. Set to NULL to restore system defaults. */
+typedef void *(*corm_malloc_fn)(size_t size);
+typedef void *(*corm_realloc_fn)(void *ptr, size_t size);
+typedef void (*corm_free_fn)(void *ptr);
+typedef char *(*corm_strdup_fn)(const char *s);
+
+/** Internal allocator wrappers used throughout CORM. */
+extern void *corm_malloc(size_t size);
+extern void *corm_realloc(void *ptr, size_t size);
+extern void corm_free(void *ptr);
+extern char *corm_strdup(const char *s);
+extern void *corm_calloc(size_t num, size_t size);
+
 #endif /* CORM_TYPES_H */
