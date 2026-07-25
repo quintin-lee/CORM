@@ -108,4 +108,18 @@ extern corm_err_t corm_delete(corm_query_t *q, int *affected);
 /** Execute a COUNT(*) query matching current query filters. */
 extern corm_err_t corm_query_count(corm_query_t *q, int64_t *out_count);
 
+/** RAII scope guard cleanup function for corm_query_t pointers. */
+static inline void corm_auto_query_cleanup(corm_query_t **qp) {
+  if (qp && *qp) {
+    corm_query_free(*qp);
+    *qp = NULL;
+  }
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+/** Automatic RAII cleanup macro for query builder pointers. */
+#define CORM_AUTO_QUERY                                                        \
+  corm_query_t *__attribute__((cleanup(corm_auto_query_cleanup)))
+#endif
+
 #endif /* CORM_QUERY_H */

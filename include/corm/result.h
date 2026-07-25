@@ -47,4 +47,18 @@ extern bool corm_result_bool(corm_result_t *r, int row, int col);
 /** Return true if the value at (row, col) is SQL NULL. */
 extern bool corm_result_is_null(corm_result_t *r, int row, int col);
 
+/** RAII scope guard cleanup function for corm_result_t pointers. */
+static inline void corm_auto_result_cleanup(corm_result_t **rp) {
+  if (rp && *rp) {
+    corm_result_release(*rp);
+    *rp = NULL;
+  }
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+/** Automatic RAII cleanup macro for result set pointers. */
+#define CORM_AUTO_RESULT                                                       \
+  corm_result_t *__attribute__((cleanup(corm_auto_result_cleanup)))
+#endif
+
 #endif /* CORM_RESULT_H */

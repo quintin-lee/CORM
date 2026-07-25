@@ -411,6 +411,27 @@ static void test_query_count(void) {
   PASS();
 }
 
+static void test_raii_cleanup(void) {
+  TEST("CORM_AUTO_QUERY and CORM_AUTO_RESULT RAII macros");
+  corm_t *db;
+  if (corm_open("sqlite3://:memory:", &db) == CORM_OK) {
+    corm_register_model(db, &test_user_model);
+    corm_model_t *models[] = {&test_user_model};
+    corm_auto_migrate(db, models, 1);
+
+    {
+      CORM_AUTO_QUERY q = corm_query_new(db, &test_user_model);
+      assert(q != NULL);
+      CORM_AUTO_RESULT res = NULL;
+      corm_find(q, &res);
+      assert(res != NULL);
+    }
+
+    corm_close(db);
+  }
+  PASS();
+}
+
 int main(void) {
   printf("CORM Query Builder Tests\n");
   printf("════════════════════════\n\n");
@@ -428,6 +449,7 @@ int main(void) {
   test_advanced_where();
   test_build_distinct();
   test_query_count();
+  test_raii_cleanup();
 
   printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
   return tests_failed > 0 ? 1 : 0;
