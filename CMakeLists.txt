@@ -227,6 +227,8 @@ if(CORM_BUILD_EXAMPLES)
     target_link_libraries(sqlite_full corm ${CORM_EXTRA_LIBS})
     add_executable(mysql_example examples/mysql_example.c)
     target_link_libraries(mysql_example corm ${CORM_EXTRA_LIBS})
+    add_executable(postgres_example examples/postgres_example.c)
+    target_link_libraries(postgres_example corm ${CORM_EXTRA_LIBS})
 endif()
 
 # ── Installation ──
