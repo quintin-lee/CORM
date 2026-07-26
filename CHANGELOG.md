@@ -19,6 +19,7 @@ All notable changes to CORM will be documented in this file.
 - Predicate queries: `corm_query_where_in()`, `corm_query_where_between()`, `corm_query_where_null()`, `corm_query_where_not_null()`
 - JOIN support: `corm_query_join()` with arbitrary join types
 - Batch insert: `corm_create_batch()` inserts multiple rows in one statement
+- PostgreSQL example program: `examples/postgres_example.c` demonstrates model registration, auto-migration with SERIAL PKs, Query Builder with COUNT, and `corm_transaction()` closures
 - Custom memory allocator injection: `corm_set_allocator()` enables custom allocation hooks (`jemalloc`, `tcmalloc`, `mimalloc`)
 - RAII scope cleanup: `CORM_AUTO_QUERY` and `CORM_AUTO_RESULT` provide compiler-supported automatic scope guards for query and result pointers
 - Transaction closure helper: `corm_transaction()` executes closure functions inside automatic BEGIN/COMMIT/ROLLBACK blocks

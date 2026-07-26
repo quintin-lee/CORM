@@ -57,7 +57,7 @@ crom/
 │       ├── mysql.c             # MySQL driver (prepared statements)
 │       └── postgres.c          # PostgreSQL driver (PQexecParams)
 ├── tests/                      # 14 test suites
-├── examples/                   # Usage examples
+├── examples/                   # Usage examples (basic.c, sqlite_full.c, mysql_example.c, postgres_example.c)
 └── docs/                       # Design documents
 ```
 
