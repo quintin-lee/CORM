@@ -809,6 +809,27 @@ corm_err_t corm_create_batch(corm_t *db, corm_model_t *model, void *records,
   if (val_count <= 0)
     return CORM_ERR_MISMATCH;
 
+  /* Cap batch_size to avoid hitting backend parameter limits */
+  corm_backend_type_t bt = db->backend->type;
+  int max_params;
+  switch (bt) {
+  case CORM_BACKEND_SQLITE:
+    max_params = 900; /* conservative: SQLite default is 999 */
+    break;
+  case CORM_BACKEND_MYSQL:
+    max_params = 65535; /* MySQL has large limit */
+    break;
+  case CORM_BACKEND_POSTGRES:
+    max_params = 10000; /* PostgreSQL practical limit */
+    break;
+  default:
+    max_params = 500;
+  }
+  int max_batch_by_limit = max_params / val_count;
+  if (max_batch_by_limit < 1)
+    max_batch_by_limit = 1;
+  if (batch_size > max_batch_by_limit)
+    batch_size = max_batch_by_limit;
   uint8_t *bytes = (uint8_t *)records;
   int total_inserted = 0;
 
