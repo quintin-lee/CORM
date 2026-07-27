@@ -393,7 +393,8 @@ corm_err_t corm_find(corm_query_t *q, corm_result_t **out) {
       }
     }
     if (rel &&
-        (rel->type == CORM_REL_HAS_ONE || rel->type == CORM_REL_HAS_MANY)) {
+        (rel->type == CORM_REL_HAS_ONE || rel->type == CORM_REL_HAS_MANY ||
+         rel->type == CORM_REL_BELONGS_TO)) {
       corm_model_t *target = corm_find_model(q->db, rel->target_table);
       if (target && q->model->primary_key) {
         corm_field_t *fk_field = corm_find_field(target, rel->foreign_key);
