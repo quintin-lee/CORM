@@ -210,6 +210,11 @@ Logger callback signature: `void (*)(void *user_data, corm_log_level_t level, co
 | `corm_query_count(q, &count)` | Execute SELECT COUNT(*) query |
 | `corm_query_set(q, field, val)` | SET field = ? (for UPDATE) |
 | `corm_query_set_raw(q, expr)` | SET expression (raw, no quoting) |
+| `corm_query_set_expr(q, field, expr)` | `SET field = expr` where expr is SQL literal/expression (e.g., `"views + 1"`) |
+| `corm_query_sum(q, field, &out)` | `SELECT SUM(field)` → double output |
+| `corm_query_avg(q, field, &out)` | `SELECT AVG(field)` → double output |
+| `corm_query_min(q, field, &out)` | `SELECT MIN(field)` → int64 output |
+| `corm_query_max(q, field, &out)` | `SELECT MAX(field)` → int64 output |
 | `corm_query_bind(q, val)` | Bind a parameter value (corm_value_t) |
 | `corm_query_unscoped(q)` | Disable soft-delete filter |
 | `corm_query_preload(q, relation)` | Register relation for preloading (no-op / reserved) |
@@ -334,6 +339,8 @@ The logger receives every SQL execution event with timing information (`elapsed_
 | `CORM_FLAG_UNIQUE` | `(1<<3)` | UNIQUE constraint |
 | `CORM_FLAG_SOFT_DELETE` | `(1<<4)` | Soft delete field |
 
+**Composite primary key**: Mark multiple fields with `CORM_FLAG_PRIMARY`, then set `.primary_keys = {&pk1, &pk2}, .primary_key_count = 2` in the model. Used by auto-migration (creates multi-column PRIMARY KEY) and batch operations (multi-column WHERE).
+
 ### Supported Types
 
 | Type | SQLite | MySQL | PostgreSQL |
@@ -346,6 +353,8 @@ The logger receives every SQL execution event with timing information (`elapsed_
 | `CORM_TEXT` | TEXT | TEXT | TEXT |
 | `CORM_BLOB` | BLOB | BLOB | BYTEA |
 | `CORM_BOOL` | INTEGER | TINYINT(1) | BOOLEAN |
+| `CORM_DATETIME` | TEXT | DATETIME/TIMESTAMP | TIMESTAMP/Timestamp |
+| `CORM_JSON` | TEXT | JSON | JSONB |
 
 ## Soft Delete
 
