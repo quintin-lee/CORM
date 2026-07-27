@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "corm/types.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -84,6 +84,11 @@ int main(void) {
   /* ── 3. Auto-migrate ── */
   corm_model_t *models[] = {&user_model, &article_model};
   err = corm_auto_migrate(db, models, 2);
+  if (err != CORM_OK) {
+    printf("   ERROR: auto-migrate failed: %d\n", err);
+    corm_close(db);
+    return 1;
+  }
   printf("   ✓ Tables created/verified\n");
 
   /* ── 4. Insert via ORM ── */

@@ -101,6 +101,12 @@ corm_value_t corm_field_get_value(void *record, corm_field_t *field) {
     val.v.blob.data = ptr;
     val.v.blob.len = field->size;
     break;
+  case CORM_DATETIME:
+    val.v.i = *(int64_t *)ptr;
+    break;
+  case CORM_JSON:
+    val.v.s = *(char **)ptr;
+    break;
   }
   return val;
 }
@@ -141,5 +147,14 @@ void corm_field_set_value(void *record, corm_field_t *field,
       memcpy(ptr, val->v.blob.data, val->v.blob.len);
     }
     break;
+  case CORM_DATETIME:
+    *(int64_t *)ptr = val->v.i;
+    break;
+  case CORM_JSON: {
+    char *old = *(char **)ptr;
+    *(char **)ptr = val->v.s ? strdup(val->v.s) : NULL;
+    free(old);
+    break;
+  }
   }
 }

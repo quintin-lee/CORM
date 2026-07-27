@@ -240,17 +240,17 @@ static corm_err_t sqlite_query(corm_t *db, const char *sql,
         v->v.f = sqlite3_column_double(stmt, i);
         break;
       case CORM_TEXT: {
-        const char *txt = sqlite3_column_text(stmt, i);
+        const char *txt = (const char *)sqlite3_column_text(stmt, i);
         v->v.s = txt ? strdup(txt) : NULL;
         break;
       }
       case CORM_DATETIME: {
-        const char *txt = sqlite3_column_text(stmt, i);
+        const char *txt = (const char *)sqlite3_column_text(stmt, i);
         v->v.i = txt ? corm_datetime_from_iso(txt, NULL) : 0;
         break;
       }
       case CORM_JSON: {
-        const char *txt = sqlite3_column_text(stmt, i);
+        const char *txt = (const char *)sqlite3_column_text(stmt, i);
         v->v.s = txt ? strdup(txt) : NULL;
         break;
       }
