@@ -27,14 +27,16 @@ typedef struct {
   int max_open_conns; /**< Maximum simultaneous connections (0 = unlimited) */
   int max_idle_conns; /**< Maximum idle connections in pool (default: 2) */
   int conn_max_lifetime_ms; /**< Max lifetime of a connection in ms (0 =
-                               forever) */
-  int timeout_ms;           /**< Pool acquire timeout in ms (default: 30000) */
-  bool verbose_logging;     /**< Log all SQL queries when true */
-  int stmt_cache_size; /**< Prepared statement cache size (0 = default 64) */
+                                forever) */
+  int idle_timeout_ms;  /**< Max idle time before connection is reclaimed (0 =
+                             forever) */
+  int timeout_ms;       /**< Pool acquire timeout in ms (default: 30000) */
+  bool verbose_logging; /**< Log all SQL queries when true */
+  int stmt_cache_size;  /**< Prepared statement cache size (0 = default 64) */
 } corm_config_t;
 
-/** Default config: max_open=0, max_idle=2, lifetime=0, timeout=30000ms,
- * verbose=false */
-#define CORM_DEFAULT_CONFIG {0, 2, 0, 30000, false, 0}
+/** Default config: max_open=0, max_idle=2, lifetime=0, idle_timeout=0,
+ * timeout=30000ms, verbose=false */
+#define CORM_DEFAULT_CONFIG {0, 2, 0, 0, 30000, false, 0}
 
 #endif /* CORM_CONFIG_H */

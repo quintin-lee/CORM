@@ -66,23 +66,28 @@ retry_acquire:
     pool->idle_head = node->next;
     pool->idle_count--;
     corm_t *db = node->db;
+    int64_t last_used_at = node->last_used_at_ms;
     free(node);
 
     pthread_mutex_unlock(&pool->lock);
 
-    /* Check conn_max_lifetime_ms before reusing */
-    bool expired = false;
-    if (pool->config.conn_max_lifetime_ms > 0) {
+    /* Check conn_max_lifetime_ms and idle_timeout_ms before reusing */
+    bool stale = false;
+    int64_t now_ms = 0;
+    if (pool->config.conn_max_lifetime_ms > 0 ||
+        pool->config.idle_timeout_ms > 0) {
       struct timespec ts;
       clock_gettime(CLOCK_MONOTONIC, &ts);
-      int64_t now_ms =
-          (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
-      if (now_ms - db->created_at_ms >= pool->config.conn_max_lifetime_ms) {
-        expired = true;
-      }
+      now_ms = (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
     }
+    if (pool->config.conn_max_lifetime_ms > 0 &&
+        now_ms - db->created_at_ms >= pool->config.conn_max_lifetime_ms)
+      stale = true;
+    if (!stale && pool->config.idle_timeout_ms > 0 &&
+        now_ms - last_used_at >= pool->config.idle_timeout_ms)
+      stale = true;
 
-    if (expired) {
+    if (stale) {
       corm_close(db);
       pthread_mutex_lock(&pool->lock);
       pool->current_open--;
@@ -137,25 +142,83 @@ corm_err_t corm_pool_release(corm_pool_t *pool, corm_t *db) {
     return CORM_ERR_NULL;
   pthread_mutex_lock(&pool->lock);
 
+  int64_t now_ms = 0;
+  corm_pool_node_t *stale_list = NULL;
+
+  while (pool->idle_head) {
+    if (now_ms == 0) {
+      struct timespec ts;
+      clock_gettime(CLOCK_MONOTONIC, &ts);
+      now_ms = (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
+    }
+    corm_pool_node_t *head = pool->idle_head;
+    bool stale = false;
+    if (pool->config.conn_max_lifetime_ms > 0 &&
+        now_ms - head->created_at_ms >= pool->config.conn_max_lifetime_ms)
+      stale = true;
+    if (!stale && pool->config.idle_timeout_ms > 0 &&
+        now_ms - head->last_used_at_ms >= pool->config.idle_timeout_ms)
+      stale = true;
+    if (!stale)
+      break;
+
+    pool->idle_head = head->next;
+    pool->idle_count--;
+    pool->current_open--;
+    head->next = stale_list;
+    stale_list = head;
+  }
+
   /* Enforce max_idle_conns: close excess connections instead of enqueueing */
   if (pool->config.max_idle_conns > 0 &&
       pool->idle_count >= pool->config.max_idle_conns) {
-    corm_close(db);
     pool->current_open--;
     pthread_cond_signal(&pool->cond);
     pthread_mutex_unlock(&pool->lock);
+    corm_close(db);
+    corm_pool_node_t *s = stale_list;
+    while (s) {
+      corm_pool_node_t *nxt = s->next;
+      corm_close(s->db);
+      free(s);
+      s = nxt;
+    }
     return CORM_OK;
   }
 
   corm_pool_node_t *node = malloc(sizeof(corm_pool_node_t));
   if (!node) {
-    corm_close(db);
     pool->current_open--;
     pthread_cond_signal(&pool->cond);
     pthread_mutex_unlock(&pool->lock);
+    corm_close(db);
+    corm_pool_node_t *s = stale_list;
+    while (s) {
+      corm_pool_node_t *nxt = s->next;
+      corm_close(s->db);
+      free(s);
+      s = nxt;
+    }
     return CORM_ERR_NOMEM;
   }
+
+  if (now_ms == 0) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    now_ms = (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
+  }
+
+  corm_pool_node_t *s = stale_list;
+  while (s) {
+    corm_pool_node_t *nxt = s->next;
+    corm_close(s->db);
+    free(s);
+    s = nxt;
+  }
+
   node->db = db;
+  node->created_at_ms = db->created_at_ms;
+  node->last_used_at_ms = now_ms;
   node->next = pool->idle_head;
   pool->idle_head = node;
   pool->idle_count++;
