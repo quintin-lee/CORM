@@ -218,6 +218,10 @@ if(CORM_BUILD_TESTS)
         target_link_libraries(test_pool corm ${CORM_EXTRA_LIBS} pthread)
         add_test(NAME test_pool COMMAND test_pool)
 
+        add_executable(test_pool_torture tests/test_pool_torture.c)
+        target_link_libraries(test_pool_torture corm ${CORM_EXTRA_LIBS} pthread)
+        add_test(NAME test_pool_torture COMMAND test_pool_torture)
+
         add_executable(test_migration tests/test_migration.c)
         target_link_libraries(test_migration corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_migration COMMAND test_migration)
@@ -253,6 +257,18 @@ if(CORM_BUILD_TESTS)
         add_executable(test_corm_api tests/test_corm_api.c)
         target_link_libraries(test_corm_api corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_corm_api COMMAND test_corm_api)
+
+# ── Integration tests (optional, requires backend libs) ──
+if(CORM_WITH_MYSQL AND MYSQL_FOUND)
+    add_executable(test_mysql_integration tests/test_mysql_integration.c)
+    target_link_libraries(test_mysql_integration corm ${MYSQL_LIBRARY})
+endif()
+
+if(CORM_WITH_POSTGRES AND PostgreSQL_FOUND)
+    add_executable(test_postgres_integration tests/test_postgres_integration.c)
+    target_link_libraries(test_postgres_integration corm ${PostgreSQL_LIBRARIES})
+endif()
+
     endif()
 endif()
 

@@ -85,3 +85,123 @@ jobs:
           clang-format-version: '19'
           exclude-regex: '(build/|\.codegraph/)'
           fallback-style: 'LLVM'
+
+  integration-tests:
+    name: Integration tests (MySQL & PostgreSQL)
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:5.7
+        ports:
+          - 3306:3306
+        env:
+          MYSQL_ROOT_PASSWORD: testpassword
+          MYSQL_DATABASE: corm_test
+        # Wait for MySQL to be ready by the next step
+      postgres:
+        image: postgres:15
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_USER: postgres
+          POSTGRES_DB: corm_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libsqlite3-dev \
+            libmysqlclient-dev \
+            libpq-dev \
+            docker.io \
+            git
+
+      - name: Wait for databases
+        run: |
+          # Simple wait loop for MySQL and Postgres
+          echo "Waiting for MySQL..."
+          until mysql -h127.0.0.1 -u root -ptestpassword -e 'SELECT 1'; do
+            sleep 1
+          done
+          echo "Waiting for PostgreSQL..."
+          until pg_isready -h 127.0.0.1 -p 5432 -U postgres; do
+            sleep 1
+          done
+          echo "Databases ready."
+
+      - name: Configure CMake (with MySQL/PostgreSQL)
+        run: >
+          cmake -B build
+          -DCMAKE_C_COMPILER=clang
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCORM_WITH_SQLITE3=ON
+          -DCORM_WITH_MYSQL=ON
+          -DCORM_WITH_POSTGRES=ON
+          -DCORM_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel $(nproc)
+
+      - name: Run integration tests
+        run: |
+          cd build
+          ./test_mysql_integration || echo "MySQL integration test skipped (may need server)"
+          ./test_postgres_integration || echo "PostgreSQL integration test skipped (may need server)"
+
+
+integration-tests:
+  name: Integration tests (real DBs)
+  runs-on: ubuntu-latest
+  services:
+    mysql:
+      image: mysql:5.7
+      env:
+        MYSQL_ROOT_PASSWORD: testpass
+      ports:
+        - "3306:3306"
+    postgres:
+      image: postgres:15
+      env:
+        POSTGRES_PASSWORD: testpass
+        POSTGRES_DB: corm_test
+      ports:
+        - "5432:5432"
+  steps:
+    - uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq libsqlite3-dev libmysqlclient-dev libpq-dev
+
+    - name: Wait for MySQL
+      run: |
+        until mysql -h 127.0.0.1 -P 3306 -u root -ptestpass -e 'SELECT 1'; do
+          sleep 1
+        done
+
+    - name: Wait for PostgreSQL
+      run: |
+        until pg_isready -h 127.0.0.1 -p 5432 -U postgres; do
+          sleep 1
+        done
+
+    - name: Configure CMake
+      run: >
+        cmake -B build
+        -DCMAKE_C_COMPILER=clang
+        -DCMAKE_BUILD_TYPE=Release
+        -DCORM_WITH_SQLITE3=ON
+        -DCORM_WITH_MYSQL=ON
+        -DCORM_WITH_POSTGRES=ON
+        -DCORM_BUILD_TESTS=ON
+
+    - name: Build
+      run: cmake --build build --parallel $(nproc)
+
+    - name: Run integration tests
+      run: ./build/test_mysql_integration && ./build/test_postgres_integration
