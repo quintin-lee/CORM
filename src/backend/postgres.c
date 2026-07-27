@@ -169,9 +169,18 @@ static corm_err_t pg_exec(corm_t *db, const char *sql, corm_value_t *params,
         }
         case CORM_STRING:
         case CORM_TEXT:
+        case CORM_JSON:
           param_values[i] = params[i].v.s;
           param_lengths[i] = (int)strlen(params[i].v.s);
           break;
+        case CORM_DATETIME: {
+          char iso_buf[32];
+          corm_datetime_to_iso(params[i].v.i, iso_buf, sizeof(iso_buf));
+          tmp_strs[i] = strdup(iso_buf);
+          param_values[i] = tmp_strs[i];
+          param_lengths[i] = (int)strlen(tmp_strs[i]);
+          break;
+        }
         case CORM_BOOL:
           param_values[i] = params[i].v.b ? "t" : "f";
           param_lengths[i] = 1;
@@ -284,9 +293,18 @@ static corm_err_t pg_query(corm_t *db, const char *sql, corm_value_t *params,
         }
         case CORM_STRING:
         case CORM_TEXT:
+        case CORM_JSON:
           param_values[i] = params[i].v.s;
           param_lengths[i] = (int)strlen(params[i].v.s);
           break;
+        case CORM_DATETIME: {
+          char iso_buf[32];
+          corm_datetime_to_iso(params[i].v.i, iso_buf, sizeof(iso_buf));
+          tmp_strs[i] = strdup(iso_buf);
+          param_values[i] = tmp_strs[i];
+          param_lengths[i] = (int)strlen(tmp_strs[i]);
+          break;
+        }
         case CORM_BOOL:
           param_values[i] = params[i].v.b ? "t" : "f";
           param_lengths[i] = 1;
@@ -350,6 +368,14 @@ static corm_err_t pg_query(corm_t *db, const char *sql, corm_value_t *params,
     case 17: /* bytea */
       res->column_types[i] = CORM_BLOB;
       break;
+    case 1114: /* timestamp */
+    case 1184: /* timestamptz */
+      res->column_types[i] = CORM_DATETIME;
+      break;
+    case 114:  /* json */
+    case 3802: /* jsonb */
+      res->column_types[i] = CORM_JSON;
+      break;
     default:
       res->column_types[i] = CORM_TEXT;
       break;
@@ -374,6 +400,12 @@ static corm_err_t pg_query(corm_t *db, const char *sql, corm_value_t *params,
         break;
       case CORM_BOOL:
         v->v.b = (PQgetvalue(pgres, r, i)[0] == 't');
+        break;
+      case CORM_DATETIME:
+        v->v.i = corm_datetime_from_iso(PQgetvalue(pgres, r, i), NULL);
+        break;
+      case CORM_JSON:
+        v->v.s = strdup(PQgetvalue(pgres, r, i));
         break;
       case CORM_BLOB: {
         size_t len;
@@ -480,6 +512,56 @@ static int pg_affected(corm_t *db) {
   return db->rows_affected_val;
 }
 
+static corm_err_t pg_describe_indexes(corm_t *db, const char *table_name,
+                                      corm_index_info_t **out, int *count) {
+  PGconn *handle = (PGconn *)db->conn;
+  if (!handle)
+    return CORM_ERR_BACKEND;
+
+  const char *sql = "SELECT DISTINCT ON (i.relname) "
+                    "  i.relname AS index_name,"
+                    "  a.attname AS column_name,"
+                    "  ix.indisunique AS unique "
+                    "FROM pg_class t "
+                    "JOIN pg_index ix ON t.oid = ix.indrelid "
+                    "JOIN pg_class i ON i.oid = ix.indexrelid "
+                    "JOIN pg_attribute a ON a.attrelid = t.oid "
+                    "  AND a.attnum = ANY(ix.indkey) "
+                    "WHERE t.relname = $1 "
+                    "  AND a.attnum > 0 "
+                    "ORDER BY i.relname, a.attnum";
+
+  const char *param_values[1] = {table_name};
+  PGresult *pgres =
+      PQexecParams(handle, sql, 1, NULL, param_values, NULL, NULL, 0);
+
+  if (!pgres || PQresultStatus(pgres) != PGRES_TUPLES_OK) {
+    if (pgres)
+      PQclear(pgres);
+    corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+    return CORM_ERR_BACKEND;
+  }
+
+  int n = PQntuples(pgres);
+  *out = (corm_index_info_t *)calloc((size_t)(n > 0 ? n : 0),
+                                     sizeof(corm_index_info_t));
+  if (!*out && n > 0) {
+    PQclear(pgres);
+    return CORM_ERR_NOMEM;
+  }
+
+  for (int i = 0; i < n; i++) {
+    corm_index_info_t *info = &(*out)[i];
+    info->name = strdup(PQgetvalue(pgres, i, 0));
+    info->column = strdup(PQgetvalue(pgres, i, 1));
+    info->unique = (PQgetvalue(pgres, i, 2)[0] == 't') ? 1 : 0;
+  }
+
+  PQclear(pgres);
+  *count = n;
+  return CORM_OK;
+}
+
 static corm_backend_t postgres_backend = {
     .name = "postgres",
     .type = CORM_BACKEND_POSTGRES,
@@ -495,6 +577,7 @@ static corm_backend_t postgres_backend = {
     .last_insert_id = pg_last_id,
     .rows_affected = pg_affected,
     .describe_table = pg_describe_table,
+    .describe_indexes = pg_describe_indexes,
 };
 
 __attribute__((constructor)) static void pg_register(void) {

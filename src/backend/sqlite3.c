@@ -38,8 +38,15 @@ static void sqlite_bind_params(sqlite3_stmt *stmt, corm_value_t *params,
         break;
       case CORM_STRING:
       case CORM_TEXT:
+      case CORM_JSON:
         sqlite3_bind_text(stmt, idx, val->v.s, -1, SQLITE_TRANSIENT);
         break;
+      case CORM_DATETIME: {
+        char iso_buf[32];
+        corm_datetime_to_iso(val->v.i, iso_buf, sizeof(iso_buf));
+        sqlite3_bind_text(stmt, idx, iso_buf, -1, SQLITE_TRANSIENT);
+        break;
+      }
       case CORM_BOOL:
         sqlite3_bind_int(stmt, idx, val->v.b ? 1 : 0);
         break;
@@ -201,9 +208,21 @@ static corm_err_t sqlite_query(corm_t *db, const char *sql,
         case SQLITE_BLOB:
           col_types[i] = CORM_BLOB;
           break;
-        default:
-          col_types[i] = CORM_TEXT;
+        default: {
+          const char *decl = sqlite3_column_decltype(stmt, i);
+          if (decl) {
+            if (strcasecmp(decl, "DATETIME") == 0 ||
+                strncasecmp(decl, "TIMESTAMP", 9) == 0)
+              col_types[i] = CORM_DATETIME;
+            else if (strcasecmp(decl, "JSON") == 0)
+              col_types[i] = CORM_JSON;
+            else
+              col_types[i] = CORM_TEXT;
+          } else {
+            col_types[i] = CORM_TEXT;
+          }
           break;
+        }
         }
       } else if (col_types[i] == 0) {
         col_types[i] = CORM_TEXT;
@@ -221,6 +240,16 @@ static corm_err_t sqlite_query(corm_t *db, const char *sql,
         v->v.f = sqlite3_column_double(stmt, i);
         break;
       case CORM_TEXT: {
+        const char *txt = sqlite3_column_text(stmt, i);
+        v->v.s = txt ? strdup(txt) : NULL;
+        break;
+      }
+      case CORM_DATETIME: {
+        const char *txt = sqlite3_column_text(stmt, i);
+        v->v.i = txt ? corm_datetime_from_iso(txt, NULL) : 0;
+        break;
+      }
+      case CORM_JSON: {
         const char *txt = sqlite3_column_text(stmt, i);
         v->v.s = txt ? strdup(txt) : NULL;
         break;
@@ -359,6 +388,68 @@ static corm_err_t sqlite_describe_table(corm_t *db, const char *table_name,
   return CORM_OK;
 }
 
+static corm_err_t sqlite_describe_indexes(corm_t *db, const char *table_name,
+                                          corm_index_info_t **out, int *count) {
+  sqlite3 *handle = (sqlite3 *)db->conn;
+  char sql[512];
+
+  snprintf(sql, sizeof(sql),
+           "SELECT name, \"unique\" FROM pragma_index_list('%s') "
+           "WHERE name NOT LIKE 'sqlite_%%'",
+           table_name);
+
+  sqlite3_stmt *stmt;
+  if (sqlite3_prepare_v2(handle, sql, -1, &stmt, NULL) != SQLITE_OK)
+    return CORM_ERR_BACKEND;
+
+  int cap = 16;
+  *out = (corm_index_info_t *)calloc((size_t)cap, sizeof(corm_index_info_t));
+  if (!*out) {
+    sqlite3_finalize(stmt);
+    return CORM_ERR_NOMEM;
+  }
+  int n = 0;
+
+  while (sqlite3_step(stmt) == SQLITE_ROW) {
+    if (n >= cap) {
+      cap *= 2;
+      corm_index_info_t *tmp = (corm_index_info_t *)realloc(
+          *out, (size_t)cap * sizeof(corm_index_info_t));
+      if (!tmp) {
+        corm_index_info_free(*out, n);
+        *out = NULL;
+        sqlite3_finalize(stmt);
+        return CORM_ERR_NOMEM;
+      }
+      *out = tmp;
+    }
+    corm_index_info_t *info = &(*out)[n++];
+    const char *idx_name = (const char *)sqlite3_column_text(stmt, 0);
+    info->name = idx_name ? strdup(idx_name) : NULL;
+    info->unique = sqlite3_column_int(stmt, 1);
+    info->column = NULL;
+  }
+  sqlite3_finalize(stmt);
+
+  /* Step 2: get column for each index */
+  for (int i = 0; i < n; i++) {
+    if (!(*out)[i].name)
+      continue;
+    snprintf(sql, sizeof(sql), "SELECT name FROM pragma_index_info('%s')",
+             (*out)[i].name);
+    if (sqlite3_prepare_v2(handle, sql, -1, &stmt, NULL) != SQLITE_OK)
+      continue;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+      const char *col = (const char *)sqlite3_column_text(stmt, 0);
+      (*out)[i].column = col ? strdup(col) : NULL;
+    }
+    sqlite3_finalize(stmt);
+  }
+
+  *count = n;
+  return CORM_OK;
+}
+
 static int64_t sqlite_last_id(corm_t *db) {
   sqlite3 *handle = (sqlite3 *)db->conn;
   return (int64_t)sqlite3_last_insert_rowid(handle);
@@ -384,6 +475,7 @@ static corm_backend_t sqlite3_backend = {
     .last_insert_id = sqlite_last_id,
     .rows_affected = sqlite_affected,
     .describe_table = sqlite_describe_table,
+    .describe_indexes = sqlite_describe_indexes,
 };
 
 /* Constructor — auto-register on load */

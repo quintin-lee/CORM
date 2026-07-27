@@ -140,10 +140,19 @@ static MYSQL_BIND *mysql_bind_params(corm_value_t *params, int param_count) {
         break;
       case CORM_STRING:
       case CORM_TEXT:
+      case CORM_JSON:
         bind[i].buffer_type = MYSQL_TYPE_STRING;
         bind[i].buffer = params[i].v.s;
         bind[i].buffer_length = (unsigned long)strlen(params[i].v.s);
         break;
+      case CORM_DATETIME: {
+        char iso_buf[32];
+        corm_datetime_to_iso(params[i].v.i, iso_buf, sizeof(iso_buf));
+        bind[i].buffer_type = MYSQL_TYPE_STRING;
+        bind[i].buffer = strdup(iso_buf);
+        bind[i].buffer_length = (unsigned long)strlen(iso_buf);
+        break;
+      }
       case CORM_BOOL:
         bind[i].buffer_type = MYSQL_TYPE_TINY;
         bind[i].buffer = (char *)&params[i].v.b;
@@ -241,6 +250,13 @@ mysql_field_to_corm_type(enum enum_field_types mysql_type) {
     return CORM_DOUBLE;
   case MYSQL_TYPE_BLOB:
     return CORM_BLOB;
+  case MYSQL_TYPE_DATETIME:
+  case MYSQL_TYPE_TIMESTAMP:
+    return CORM_DATETIME;
+#ifdef MYSQL_TYPE_JSON
+  case MYSQL_TYPE_JSON:
+    return CORM_JSON;
+#endif
   default:
     return CORM_TEXT;
   }
@@ -295,7 +311,11 @@ static corm_err_t mysql_simple_query(MYSQL *handle, corm_result_t **out) {
         v->v.f = strtod(row[i], NULL);
         break;
       case CORM_TEXT:
+      case CORM_JSON:
         v->v.s = strdup(row[i]);
+        break;
+      case CORM_DATETIME:
+        v->v.i = corm_datetime_from_iso(row[i], NULL);
         break;
       case CORM_BLOB:
         v->v.blob.data = malloc(lengths[i]);
@@ -512,7 +532,11 @@ static corm_err_t mysql_stmt_query(corm_t *db, MYSQL *handle, const char *sql,
           v->v.f = *(double *)buffers[i];
           break;
         case CORM_TEXT:
+        case CORM_JSON:
           v->v.s = strdup(buffers[i]);
+          break;
+        case CORM_DATETIME:
+          v->v.i = corm_datetime_from_iso(buffers[i], NULL);
           break;
         case CORM_BLOB:
           v->v.blob.data = malloc(lengths[i]);
@@ -650,6 +674,70 @@ static corm_err_t mysql_describe_table(corm_t *db, const char *table_name,
   return CORM_OK;
 }
 
+static corm_err_t mysql_describe_indexes(corm_t *db, const char *table_name,
+                                         corm_index_info_t **out, int *count) {
+  MYSQL *handle = (MYSQL *)db->conn;
+  if (!handle)
+    return CORM_ERR_BACKEND;
+
+  char escaped[256];
+  mysql_real_escape_string(handle, escaped, table_name,
+                           (unsigned long)strlen(table_name));
+
+  char sql[512];
+  snprintf(sql, sizeof(sql), "SHOW INDEX FROM `%s`", escaped);
+
+  if (mysql_query(handle, sql) != 0) {
+    corm_set_err_msg(db, "%s", mysql_error(handle));
+    return CORM_ERR_BACKEND;
+  }
+
+  MYSQL_RES *mysql_res = mysql_store_result(handle);
+  if (!mysql_res) {
+    *out = NULL;
+    *count = 0;
+    return CORM_OK;
+  }
+
+  int cap = 32;
+  *out = (corm_index_info_t *)calloc((size_t)cap, sizeof(corm_index_info_t));
+  if (!*out) {
+    mysql_free_result(mysql_res);
+    return CORM_ERR_NOMEM;
+  }
+  int n = 0;
+
+  /* Group by Key_name, take the first column (Seq_in_index == 1) */
+  MYSQL_ROW row;
+  while ((row = mysql_fetch_row(mysql_res))) {
+    int seq = row[2] ? atoi(row[2]) : 0;
+    if (seq != 1)
+      continue;
+
+    if (n >= cap) {
+      cap *= 2;
+      corm_index_info_t *tmp = (corm_index_info_t *)realloc(
+          *out, (size_t)cap * sizeof(corm_index_info_t));
+      if (!tmp) {
+        corm_index_info_free(*out, n);
+        *out = NULL;
+        mysql_free_result(mysql_res);
+        return CORM_ERR_NOMEM;
+      }
+      *out = tmp;
+    }
+
+    corm_index_info_t *info = &(*out)[n++];
+    info->name = row[1] ? strdup(row[1]) : NULL;
+    info->column = row[3] ? strdup(row[3]) : NULL;
+    info->unique = (row[0] && strcmp(row[0], "0") == 0) ? 1 : 0;
+  }
+
+  mysql_free_result(mysql_res);
+  *count = n;
+  return CORM_OK;
+}
+
 static corm_backend_t mysql_backend = {
     .name = "mysql",
     .type = CORM_BACKEND_MYSQL,
@@ -665,6 +753,7 @@ static corm_backend_t mysql_backend = {
     .last_insert_id = mysql_last_id,
     .rows_affected = mysql_affected,
     .describe_table = mysql_describe_table,
+    .describe_indexes = mysql_describe_indexes,
 };
 
 __attribute__((constructor)) static void mysql_register(void) {
