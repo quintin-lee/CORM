@@ -23,6 +23,20 @@ typedef struct corm_column_info {
 /** Free an array of column info returned by describe_table. */
 void corm_column_info_free(corm_column_info_t *cols, int count);
 
+/** Index descriptor returned by the describe_indexes backend hook.
+ *
+ *  Populated by the backend via PRAGMA index_list/index_info (SQLite),
+ *  SHOW INDEX (MySQL), or pg_catalog queries (PostgreSQL).
+ *  Free with corm_index_info_free(). */
+typedef struct corm_index_info {
+  char *name;   /**< Index name (allocated, freed by _free) */
+  char *column; /**< Column the index is on (single-column assumption) */
+  int unique;   /**< 1 if UNIQUE index, 0 otherwise */
+} corm_index_info_t;
+
+/** Free an array of index info returned by describe_indexes. */
+void corm_index_info_free(corm_index_info_t *info, int count);
+
 /** Backend virtual-table — one instance per supported database.
  *
  * Implementations: sqlite3, mysql, postgres. Registered at link time via
@@ -51,6 +65,9 @@ typedef struct corm_backend {
   corm_err_t (*describe_table)(
       struct corm *db, const char *table_name, corm_column_info_t **out,
       int *count); /**< Introspect existing columns (allocates *out) */
+  corm_err_t (*describe_indexes)(
+      struct corm *db, const char *table_name, corm_index_info_t **out,
+      int *count); /**< Introspect existing indexes */
 } corm_backend_t;
 
 #endif /* CORM_BACKEND_H */

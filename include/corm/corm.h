@@ -86,6 +86,17 @@ extern corm_err_t corm_last_error(corm_t *db, char *buf, size_t bufsz);
 extern corm_err_t corm_auto_migrate(corm_t *db, corm_model_t *models[],
                                     int model_count);
 
+/** Create an index on a table column.
+ *  If \p name is NULL, auto-generates "{prefix}_{table}_{column}" where
+ *  prefix is "uidx" if CORM_FLAG_UNIQUE or "idx" otherwise.
+ *  Returns CORM_OK even if the index already exists (uses IF NOT EXISTS). */
+extern corm_err_t corm_create_index(corm_t *db, const char *table,
+                                    const char *column, const char *name,
+                                    unsigned int flags);
+
+/** Drop an index by name. */
+extern corm_err_t corm_drop_index(corm_t *db, const char *name);
+
 /** Initialize the library (currently a no-op; may be required in the future).
  */
 extern corm_err_t corm_init(void);

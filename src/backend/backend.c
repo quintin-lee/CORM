@@ -54,3 +54,13 @@ void corm_column_info_free(corm_column_info_t *cols, int count) {
   }
   free(cols);
 }
+
+void corm_index_info_free(corm_index_info_t *info, int count) {
+  if (!info)
+    return;
+  for (int i = 0; i < count; i++) {
+    free(info[i].name);
+    free(info[i].column);
+  }
+  free(info);
+}
