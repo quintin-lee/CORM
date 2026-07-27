@@ -329,6 +329,294 @@ static void test_composite_primary_key(void) {
   printf("test_composite_primary_key PASSED\n");
 }
 
+/* ── DATETIME type test ── */
+
+typedef struct {
+  int id;
+  int64_t created_at;
+} DatetimeModel;
+
+static corm_field_t datetime_fields[] = {
+    CORM_FIELD(DatetimeModel, id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+    CORM_FIELD(DatetimeModel, created_at, CORM_DATETIME, 0, NULL),
+};
+
+static corm_model_t datetime_model = {
+    .table_name = "datetime_test",
+    .struct_size = sizeof(DatetimeModel),
+    .fields = datetime_fields,
+    .field_count = 2,
+    .primary_key = &datetime_fields[0],
+};
+
+static void test_datetime_type(void) {
+  corm_t *db = NULL;
+  corm_err_t err = corm_open("sqlite3://:memory:", &db);
+  if (err != CORM_OK) {
+    printf("SKIP (no sqlite3 backend)\n");
+    return;
+  }
+
+  corm_model_t *models[] = {&datetime_model};
+  assert(corm_auto_migrate(db, models, 1) == CORM_OK);
+
+  /* Insert a datetime value via raw SQL */
+  assert(corm_exec(db, "INSERT INTO datetime_test (created_at) "
+                       "VALUES ('2025-06-15T10:30:00Z')") == CORM_OK);
+
+  /* Read back as raw text */
+  corm_result_t *res = NULL;
+  err = corm_raw(db, "SELECT created_at FROM datetime_test WHERE id = 1", &res);
+  assert(err == CORM_OK);
+  assert(res != NULL && res->row_count == 1);
+  assert(strcmp(res->rows[0][0].v.s, "2025-06-15T10:30:00Z") == 0);
+  corm_result_release(res);
+
+  corm_close(db);
+  printf("test_datetime_type PASSED\n");
+}
+
+/* ── JSON type test ── */
+
+typedef struct {
+  int id;
+  char metadata[256];
+} JsonModel;
+
+static corm_field_t json_fields[] = {
+    CORM_FIELD(JsonModel, id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+    CORM_FIELD(JsonModel, metadata, CORM_JSON, 0, NULL),
+};
+
+static corm_model_t json_model = {
+    .table_name = "json_test",
+    .struct_size = sizeof(JsonModel),
+    .fields = json_fields,
+    .field_count = 2,
+    .primary_key = &json_fields[0],
+};
+
+static void test_json_type(void) {
+  corm_t *db = NULL;
+  corm_err_t err = corm_open("sqlite3://:memory:", &db);
+  if (err != CORM_OK) {
+    printf("SKIP (no sqlite3 backend)\n");
+    return;
+  }
+
+  corm_model_t *models[] = {&json_model};
+  assert(corm_auto_migrate(db, models, 1) == CORM_OK);
+
+  /* Insert a JSON value */
+  assert(corm_exec(db,
+                   "INSERT INTO json_test (metadata) "
+                   "VALUES ('{\"key\": \"val\", \"num\": 42}')") == CORM_OK);
+
+  /* Read back */
+  corm_result_t *res = NULL;
+  err = corm_raw(db, "SELECT metadata FROM json_test WHERE id = 1", &res);
+  assert(err == CORM_OK);
+  assert(res != NULL && res->row_count == 1);
+  assert(strcmp(res->rows[0][0].v.s, "{\"key\": \"val\", \"num\": 42}") == 0);
+  corm_result_release(res);
+
+  corm_close(db);
+  printf("test_json_type PASSED\n");
+}
+
+/* ── Standalone index API tests ── */
+
+static void test_create_index_api(void) {
+  corm_t *db = NULL;
+  corm_err_t err = corm_open("sqlite3://:memory:", &db);
+  if (err != CORM_OK) {
+    printf("SKIP (no sqlite3 backend)\n");
+    return;
+  }
+
+  /* Create a table first */
+  assert(corm_exec(db, "CREATE TABLE idx_test (id INTEGER, email TEXT)") ==
+         CORM_OK);
+
+  /* Create an index using the API */
+  assert(corm_create_index(db, "idx_test", "email", NULL, 0) == CORM_OK);
+
+  /* Verify via sqlite_master */
+  corm_result_t *res = NULL;
+  err = corm_raw(db,
+                 "SELECT name FROM sqlite_master WHERE type='index' "
+                 "AND tbl_name='idx_test' AND name='idx_idx_test_email'",
+                 &res);
+  assert(err == CORM_OK);
+  assert(res != NULL && res->row_count == 1);
+  corm_result_release(res);
+
+  corm_close(db);
+  printf("test_create_index_api PASSED\n");
+}
+
+static void test_drop_index_api(void) {
+  corm_t *db = NULL;
+  corm_err_t err = corm_open("sqlite3://:memory:", &db);
+  if (err != CORM_OK) {
+    printf("SKIP (no sqlite3 backend)\n");
+    return;
+  }
+
+  assert(corm_exec(db, "CREATE TABLE idx_drop (id INTEGER, email TEXT)") ==
+         CORM_OK);
+  assert(corm_create_index(db, "idx_drop", "email", NULL, 0) == CORM_OK);
+
+  /* Drop the index */
+  assert(corm_drop_index(db, "idx_idx_drop_email") == CORM_OK);
+
+  /* Verify it's gone */
+  corm_result_t *res = NULL;
+  err = corm_raw(db,
+                 "SELECT name FROM sqlite_master WHERE type='index' "
+                 "AND tbl_name='idx_drop' AND name='idx_idx_drop_email'",
+                 &res);
+  assert(err == CORM_OK);
+  assert(res != NULL && res->row_count == 0);
+  corm_result_release(res);
+
+  corm_close(db);
+  printf("test_drop_index_api PASSED\n");
+}
+
+/* ── Auto-migrate index drop test ── */
+
+typedef struct {
+  int id;
+  char email[64];
+  char phone[32];
+} FullIndexModel;
+
+static corm_field_t full_idx_fields[] = {
+    CORM_FIELD(FullIndexModel, id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+    CORM_FIELD(FullIndexModel, email, CORM_STRING, CORM_FLAG_INDEX, NULL),
+    CORM_FIELD(FullIndexModel, phone, CORM_STRING, CORM_FLAG_INDEX, NULL),
+};
+
+static corm_model_t full_idx_model = {
+    .table_name = "auto_idx_drop",
+    .struct_size = sizeof(FullIndexModel),
+    .fields = full_idx_fields,
+    .field_count = 3,
+    .primary_key = &full_idx_fields[0],
+};
+
+typedef struct {
+  int id;
+  char email[64];
+} ReducedIndexModel;
+
+static corm_field_t reduced_idx_fields[] = {
+    CORM_FIELD(ReducedIndexModel, id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+    CORM_FIELD(ReducedIndexModel, email, CORM_STRING, CORM_FLAG_INDEX, NULL),
+};
+
+static corm_model_t reduced_idx_model = {
+    .table_name = "auto_idx_drop",
+    .struct_size = sizeof(ReducedIndexModel),
+    .fields = reduced_idx_fields,
+    .field_count = 2,
+    .primary_key = &reduced_idx_fields[0],
+};
+
+static void test_auto_migrate_index_drop(void) {
+  corm_t *db = NULL;
+  corm_err_t err = corm_open("sqlite3://:memory:", &db);
+  if (err != CORM_OK) {
+    printf("SKIP (no sqlite3 backend)\n");
+    return;
+  }
+
+  /* Create with full model (email + phone indexes) */
+  corm_model_t *full[] = {&full_idx_model};
+  assert(corm_auto_migrate(db, full, 1) == CORM_OK);
+
+  /* Verify both indexes exist */
+  corm_result_t *res = NULL;
+  err = corm_raw(
+      db,
+      "SELECT name FROM sqlite_master WHERE type='index' "
+      "AND tbl_name='auto_idx_drop' AND name='idx_auto_idx_drop_phone'",
+      &res);
+  assert(err == CORM_OK);
+  assert(res != NULL && res->row_count == 1);
+  corm_result_release(res);
+
+  err = corm_raw(
+      db,
+      "SELECT name FROM sqlite_master WHERE type='index' "
+      "AND tbl_name='auto_idx_drop' AND name='idx_auto_idx_drop_email'",
+      &res);
+  assert(err == CORM_OK);
+  assert(res != NULL && res->row_count == 1);
+  corm_result_release(res);
+
+  /* Migrate with reduced model (only email) */
+  corm_model_t *reduced[] = {&reduced_idx_model};
+  assert(corm_auto_migrate(db, reduced, 1) == CORM_OK);
+
+  /* Verify phone index was dropped */
+  err = corm_raw(
+      db,
+      "SELECT name FROM sqlite_master WHERE type='index' "
+      "AND tbl_name='auto_idx_drop' AND name='idx_auto_idx_drop_phone'",
+      &res);
+  assert(err == CORM_OK);
+  assert(res != NULL && res->row_count == 0);
+  corm_result_release(res);
+
+  /* Verify email index still exists */
+  err = corm_raw(
+      db,
+      "SELECT name FROM sqlite_master WHERE type='index' "
+      "AND tbl_name='auto_idx_drop' AND name='idx_auto_idx_drop_email'",
+      &res);
+  assert(err == CORM_OK);
+  assert(res != NULL && res->row_count == 1);
+  corm_result_release(res);
+
+  corm_close(db);
+  printf("test_auto_migrate_index_drop PASSED\n");
+}
+
+/* ── Datetime conversion helper tests ── */
+
+static void test_datetime_conversion_helpers(void) {
+  /* Test corm_datetime_from_iso with valid string */
+  corm_err_t err = CORM_OK;
+  int64_t ts = corm_datetime_from_iso("2025-06-15T10:30:00Z", &err);
+  assert(err == CORM_OK);
+  /* 2025-06-15T10:30:00Z = 1749983400 (approx) */
+  assert(ts > 0);
+
+  /* Test round-trip */
+  char buf[32];
+  const char *iso = corm_datetime_to_iso(ts, buf, sizeof(buf));
+  assert(iso != NULL);
+  assert(strcmp(iso, "2025-06-15T10:30:00Z") == 0);
+
+  /* Test with space separator instead of T */
+  ts = corm_datetime_from_iso("2024-01-01 00:00:00", &err);
+  assert(err == CORM_OK);
+  assert(ts > 0);
+
+  /* Test with invalid string */
+  err = CORM_OK;
+  ts = corm_datetime_from_iso("not-a-date", &err);
+  assert(err != CORM_OK);
+  assert(ts == 0);
+
+  corm_datetime_to_iso(0, buf, sizeof(buf));
+  assert(buf[0] == '1' || buf[0] == '0'); /* 1970-01-01 or whatever */
+
+  printf("test_datetime_conversion_helpers PASSED\n");
+}
+
 int main(void) {
   test_incremental_migration();
   test_alter_table_with_reserved_word();
@@ -336,5 +624,11 @@ int main(void) {
   test_foreign_key();
   test_alter_add_constraints();
   test_composite_primary_key();
+  test_datetime_type();
+  test_json_type();
+  test_create_index_api();
+  test_drop_index_api();
+  test_auto_migrate_index_drop();
+  test_datetime_conversion_helpers();
   return 0;
 }
