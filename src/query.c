@@ -328,6 +328,69 @@ corm_err_t corm_find(corm_query_t *q, corm_result_t **out) {
   err = q->db->backend->query(q->db, corm_strbuf_cstr(&sql), q->params,
                               q->param_count, out);
   corm_strbuf_free(&sql);
+
+  /* ── Preload relations ── */
+  if (err == CORM_OK && *out && q->preload_rel[0] && q->model->relations &&
+      q->model->relation_count > 0) {
+    corm_result_t *result = *out;
+
+    /* Find matching relation by name */
+    corm_relation_t *rel = NULL;
+    int rel_idx;
+    for (rel_idx = 0; rel_idx < q->model->relation_count; rel_idx++) {
+      if (strcmp(q->model->relations[rel_idx].name, q->preload_rel) == 0) {
+        rel = &q->model->relations[rel_idx];
+        break;
+      }
+    }
+    if (rel &&
+        (rel->type == CORM_REL_HAS_ONE || rel->type == CORM_REL_HAS_MANY)) {
+      corm_model_t *target = corm_find_model(q->db, rel->target_table);
+      if (target && q->model->primary_key) {
+        /* Find FK column index in the target model */
+        corm_field_t *fk_field = corm_find_field(target, rel->foreign_key);
+        /* Find PK column index in the source result set */
+        int pk_col = -1;
+        for (int j = 0; j < result->column_count; j++) {
+          if (strcmp(result->column_names[j], q->model->primary_key->name) ==
+              0) {
+            pk_col = j;
+            break;
+          }
+        }
+        if (fk_field && pk_col >= 0) {
+          result->preloaded = (corm_result_t **)corm_calloc(
+              (size_t)result->row_count, sizeof(corm_result_t *));
+          if (result->preloaded) {
+            for (int row = 0; row < result->row_count; row++) {
+              corm_value_t *pk_val = &result->rows[row][pk_col];
+              if (pk_val->is_null)
+                continue;
+
+              /* Build SELECT * FROM target WHERE fk_col = ? */
+              corm_strbuf_t psql;
+              corm_strbuf_init(&psql);
+              corm_strbuf_appendf(&psql, "SELECT * FROM %s WHERE %s = ?",
+                                  rel->target_table, rel->foreign_key);
+
+              corm_value_t param = *pk_val;
+              /* Match param type to FK field type for proper binding */
+              param.type = fk_field->type;
+              /* Deep-copy string types before passing to backend */
+              corm_param_deep_copy(&param);
+
+              q->db->backend->query(q->db, corm_strbuf_cstr(&psql), &param, 1,
+                                    &result->preloaded[row]);
+
+              corm_param_free(&param);
+              corm_strbuf_free(&psql);
+            }
+          }
+        }
+      }
+    }
+  }
+
   return err;
 }
 

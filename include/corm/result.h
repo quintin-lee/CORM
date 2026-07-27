@@ -12,6 +12,8 @@ struct corm_result {
   int row_count;                   /**< Number of rows in the result set */
   int current_row; /**< Iterator position for corm_result_next() */
   int refcount;    /**< Shared-ownership reference count */
+  struct corm_result *
+      *preloaded; /**< Per-row preloaded relation results (NULL if unused) */
 };
 typedef struct corm_result corm_result_t;
 
@@ -46,6 +48,10 @@ extern const char *corm_result_string(corm_result_t *r, int row, int col);
 extern bool corm_result_bool(corm_result_t *r, int row, int col);
 /** Return true if the value at (row, col) is SQL NULL. */
 extern bool corm_result_is_null(corm_result_t *r, int row, int col);
+
+/** Return the preloaded relation result for a given row, or NULL if no
+ *  preloaded data exists or the row index is out of range. */
+extern corm_result_t *corm_result_preloaded(corm_result_t *r, int row);
 
 /** RAII scope guard cleanup function for corm_result_t pointers. */
 static inline void corm_auto_result_cleanup(corm_result_t **rp) {

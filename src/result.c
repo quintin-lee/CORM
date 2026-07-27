@@ -85,6 +85,13 @@ void corm_result_release(corm_result_t *r) {
     corm_free(r->column_names[j]);
   }
   corm_free(r->column_names);
+  if (r->preloaded) {
+    for (int i = 0; i < r->row_count; i++) {
+      if (r->preloaded[i])
+        corm_result_release(r->preloaded[i]);
+    }
+    corm_free(r->preloaded);
+  }
   corm_free(r->column_types);
   corm_free(r);
 }
@@ -150,4 +157,10 @@ bool corm_result_bool(corm_result_t *r, int row, int col) {
 bool corm_result_is_null(corm_result_t *r, int row, int col) {
   corm_value_t *v = corm_result_value(r, row, col);
   return !v || v->is_null;
+}
+
+corm_result_t *corm_result_preloaded(corm_result_t *r, int row) {
+  if (!r || !r->preloaded || row < 0 || row >= r->row_count)
+    return NULL;
+  return r->preloaded[row];
 }

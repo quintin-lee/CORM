@@ -30,25 +30,7 @@ struct corm;
 /** Lifecycle hook for model operations. Return CORM_OK on success. */
 typedef corm_err_t (*corm_hook_t)(struct corm *db, void *record);
 
-/** ORM model definition mapping a C struct to a database table. */
-struct corm_model {
-  const char *table_name; /**< Database table name */
-  size_t struct_size;     /**< sizeof() the C struct */
-  corm_field_t *fields;   /**< Array of field descriptors */
-  int field_count;        /**< Number of entries in fields[] */
-  corm_field_t
-      *primary_key; /**< Pointer to the primary-key field in fields[] */
-  corm_hook_t before_create, after_create, before_update, after_update,
-      before_delete, after_delete,
-      after_find; /**< Lifecycle hooks (may be NULL) */
-};
-typedef struct corm_model corm_model_t;
-
-/** Validate model schema definition (checks non-null names, struct size, valid
- * field identifiers, and duplicate field names). */
-extern corm_err_t corm_validate_model(const corm_model_t *model);
-
-/** Relation type for future relation-preloading support. */
+/** Relation type for relation-preloading support. */
 typedef enum {
   CORM_REL_HAS_ONE,   /**< One-to-one relationship */
   CORM_REL_HAS_MANY,  /**< One-to-many relationship */
@@ -62,6 +44,27 @@ typedef struct {
   const char *target_table;  /**< Target model table name */
   const char *foreign_key;   /**< Foreign key column in the target table */
 } corm_relation_t;
+
+/** ORM model definition mapping a C struct to a database table. */
+struct corm_model {
+  const char *table_name; /**< Database table name */
+  size_t struct_size;     /**< sizeof() the C struct */
+  corm_field_t *fields;   /**< Array of field descriptors */
+  int field_count;        /**< Number of entries in fields[] */
+  corm_field_t
+      *primary_key; /**< Pointer to the primary-key field in fields[] */
+  corm_hook_t before_create, after_create, before_update, after_update,
+      before_delete, after_delete,
+      after_find; /**< Lifecycle hooks (may be NULL) */
+  corm_relation_t
+      *relations;     /**< Array of relation descriptors for preloading */
+  int relation_count; /**< Number of entries in relations[] */
+};
+typedef struct corm_model corm_model_t;
+
+/** Validate model schema definition (checks non-null names, struct size, valid
+ * field identifiers, and duplicate field names). */
+extern corm_err_t corm_validate_model(const corm_model_t *model);
 
 /** Convenience macro to define a corm_field_t from a struct type and field
  * name.
