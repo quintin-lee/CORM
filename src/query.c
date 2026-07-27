@@ -901,15 +901,14 @@ corm_err_t corm_update_batch(corm_t *db, corm_model_t *model, void *records,
   if (!db || !model || !records || count <= 0)
     return CORM_ERR_NULL;
 
-  /* Require a primary key — without it every update targets ALL rows */
-  int pk_field = -1;
-  for (int j = 0; j < model->field_count; j++) {
-    if (model->fields[j].flags & CORM_FLAG_PRIMARY) {
-      pk_field = j;
-      break;
-    }
+  /* Require at least one primary key field */
+  int pk_fields[64];
+  int pk_count = 0;
+  for (int j = 0; j < model->field_count && pk_count < 64; j++) {
+    if (model->fields[j].flags & CORM_FLAG_PRIMARY)
+      pk_fields[pk_count++] = j;
   }
-  if (pk_field < 0)
+  if (pk_count == 0)
     return CORM_ERR_MISMATCH;
 
   uint8_t *bytes = (uint8_t *)records;
@@ -935,14 +934,20 @@ corm_err_t corm_update_batch(corm_t *db, corm_model_t *model, void *records,
       corm_query_set(q, f->name, val);
     }
 
-    corm_field_t *pk = &model->fields[pk_field];
     corm_strbuf_t where;
     corm_strbuf_init(&where);
-    corm_strbuf_appendf(&where, "%s = ?", pk->name);
+    for (int k = 0; k < pk_count; k++) {
+      if (k > 0)
+        corm_strbuf_append(&where, " AND ");
+      corm_strbuf_appendf(&where, "%s = ?", model->fields[pk_fields[k]].name);
+    }
     corm_query_where(q, corm_strbuf_cstr(&where));
     corm_strbuf_free(&where);
-    corm_value_t pk_val = corm_field_get_value(rec, pk);
-    corm_query_bind(q, pk_val);
+    for (int k = 0; k < pk_count; k++) {
+      corm_value_t pk_val =
+          corm_field_get_value(rec, &model->fields[pk_fields[k]]);
+      corm_query_bind(q, pk_val);
+    }
 
     int aff = 0;
     corm_err_t err = corm_update_internal(q, &aff, rec);
@@ -970,15 +975,14 @@ corm_err_t corm_delete_batch(corm_t *db, corm_model_t *model, void *records,
   if (!db || !model || !records || count <= 0)
     return CORM_ERR_NULL;
 
-  /* Require a primary key — without it every delete targets ALL rows */
-  int pk_field = -1;
-  for (int j = 0; j < model->field_count; j++) {
-    if (model->fields[j].flags & CORM_FLAG_PRIMARY) {
-      pk_field = j;
-      break;
-    }
+  /* Require at least one primary key field */
+  int pk_fields[64];
+  int pk_count = 0;
+  for (int j = 0; j < model->field_count && pk_count < 64; j++) {
+    if (model->fields[j].flags & CORM_FLAG_PRIMARY)
+      pk_fields[pk_count++] = j;
   }
-  if (pk_field < 0)
+  if (pk_count == 0)
     return CORM_ERR_MISMATCH;
 
   int has_soft_delete = 0;
@@ -1012,14 +1016,20 @@ corm_err_t corm_delete_batch(corm_t *db, corm_model_t *model, void *records,
       corm_query_set(q, model->fields[soft_delete_idx].name, ts);
     }
 
-    corm_field_t *pk = &model->fields[pk_field];
     corm_strbuf_t where;
     corm_strbuf_init(&where);
-    corm_strbuf_appendf(&where, "%s = ?", pk->name);
+    for (int k = 0; k < pk_count; k++) {
+      if (k > 0)
+        corm_strbuf_append(&where, " AND ");
+      corm_strbuf_appendf(&where, "%s = ?", model->fields[pk_fields[k]].name);
+    }
     corm_query_where(q, corm_strbuf_cstr(&where));
     corm_strbuf_free(&where);
-    corm_value_t pk_val = corm_field_get_value(rec, pk);
-    corm_query_bind(q, pk_val);
+    for (int k = 0; k < pk_count; k++) {
+      corm_value_t pk_val =
+          corm_field_get_value(rec, &model->fields[pk_fields[k]]);
+      corm_query_bind(q, pk_val);
+    }
 
     int aff = 0;
     corm_err_t err;

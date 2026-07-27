@@ -59,6 +59,10 @@ struct corm_model {
   corm_relation_t
       *relations;     /**< Array of relation descriptors for preloading */
   int relation_count; /**< Number of entries in relations[] */
+  corm_field_t **primary_keys; /**< Array of pointers to PK fields for composite
+                                 keys (NULL if single PK) */
+  int primary_key_count; /**< Number of entries in primary_keys[] (0 = single
+                           PK via primary_key) */
 };
 typedef struct corm_model corm_model_t;
 
