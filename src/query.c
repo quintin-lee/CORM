@@ -5,7 +5,8 @@
 /* ── Query builder ── */
 
 static void corm_param_deep_copy(corm_value_t *val) {
-  if (val->type == CORM_TEXT || val->type == CORM_STRING) {
+  if (val->type == CORM_TEXT || val->type == CORM_STRING ||
+      val->type == CORM_JSON) {
     if (val->v.s)
       val->v.s = strdup(val->v.s);
   } else if (val->type == CORM_BLOB) {
@@ -20,7 +21,9 @@ static void corm_param_deep_copy(corm_value_t *val) {
 }
 
 static void corm_param_free(corm_value_t *val) {
-  if ((val->type == CORM_TEXT || val->type == CORM_STRING) && val->v.s) {
+  if ((val->type == CORM_TEXT || val->type == CORM_STRING ||
+       val->type == CORM_JSON) &&
+      val->v.s) {
     free(val->v.s);
     val->v.s = NULL;
   }

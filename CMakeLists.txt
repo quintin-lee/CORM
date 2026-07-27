@@ -124,6 +124,7 @@ set(CORM_SOURCES
     src/migration.c
     src/builder.c
     src/dialect.c
+    src/datetime.c
     src/backend/backend.c
     src/backend/sqlite3.c
     src/backend/mysql.c

@@ -37,14 +37,16 @@ typedef enum {
 
 /** Field data types used in model definitions and result sets. */
 typedef enum {
-  CORM_INT,    /**< 32-bit integer (stored as int in struct) */
-  CORM_INT64,  /**< 64-bit integer */
-  CORM_FLOAT,  /**< 32-bit float */
-  CORM_DOUBLE, /**< 64-bit double */
-  CORM_STRING, /**< Fixed-size char array (embedded in struct) */
-  CORM_TEXT,   /**< Variable-length char pointer (char * in struct) */
-  CORM_BLOB,   /**< Binary large object (inline buffer in struct) */
-  CORM_BOOL    /**< Boolean (stored as bool) */
+  CORM_INT,      /**< 32-bit integer (stored as int in struct) */
+  CORM_INT64,    /**< 64-bit integer */
+  CORM_FLOAT,    /**< 32-bit float */
+  CORM_DOUBLE,   /**< 64-bit double */
+  CORM_STRING,   /**< Fixed-size char array (embedded in struct) */
+  CORM_TEXT,     /**< Variable-length char pointer (char * in struct) */
+  CORM_BLOB,     /**< Binary large object (inline buffer in struct) */
+  CORM_BOOL,     /**< Boolean (stored as bool) */
+  CORM_DATETIME, /**< Datetime (stored as int64_t Unix epoch seconds) */
+  CORM_JSON      /**< JSON string (stored as char *, same as TEXT) */
 } corm_field_type_t;
 
 /** Transaction isolation levels for corm_set_isolation(). */
@@ -88,5 +90,14 @@ extern void *corm_realloc(void *ptr, size_t size);
 extern void corm_free(void *ptr);
 extern char *corm_strdup(const char *s);
 extern void *corm_calloc(size_t num, size_t size);
+
+/** Convert ISO-8601 datetime string to Unix epoch seconds (int64_t).
+ *  Accepts "YYYY-MM-DDTHH:MM:SSZ" or "YYYY-MM-DD HH:MM:SS".
+ *  On parse failure, returns 0 and sets *err to CORM_ERR_TYPE (if err != NULL).
+ */
+extern int64_t corm_datetime_from_iso(const char *s, corm_err_t *err);
+/** Format Unix epoch seconds as ISO-8601 string "YYYY-MM-DDTHH:MM:SSZ".
+ *  Returns buf on success, NULL if bufsz < 24. */
+extern char *corm_datetime_to_iso(int64_t ts, char *buf, size_t bufsz);
 
 #endif /* CORM_TYPES_H */

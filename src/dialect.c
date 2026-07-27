@@ -68,6 +68,12 @@ void corm_dialect_type_name_str(corm_backend_type_t backend,
     case CORM_BOOL:
       strncpy(buf, "INTEGER", bufsz);
       break;
+    case CORM_DATETIME:
+      strncpy(buf, "TEXT", bufsz);
+      break;
+    case CORM_JSON:
+      strncpy(buf, "TEXT", bufsz);
+      break;
     }
     break;
   case CORM_BACKEND_MYSQL:
@@ -97,6 +103,12 @@ void corm_dialect_type_name_str(corm_backend_type_t backend,
     case CORM_BOOL:
       strncpy(buf, "TINYINT(1)", bufsz);
       break;
+    case CORM_DATETIME:
+      strncpy(buf, "DATETIME", bufsz);
+      break;
+    case CORM_JSON:
+      strncpy(buf, "JSON", bufsz);
+      break;
     }
     break;
   case CORM_BACKEND_POSTGRES:
@@ -125,6 +137,12 @@ void corm_dialect_type_name_str(corm_backend_type_t backend,
       break;
     case CORM_BOOL:
       strncpy(buf, "BOOLEAN", bufsz);
+      break;
+    case CORM_DATETIME:
+      strncpy(buf, "TIMESTAMP", bufsz);
+      break;
+    case CORM_JSON:
+      strncpy(buf, "JSONB", bufsz);
       break;
     }
     break;
