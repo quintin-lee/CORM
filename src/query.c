@@ -20,6 +20,38 @@ static void corm_param_deep_copy(corm_value_t *val) {
   }
 }
 
+/** Compare two corm_value_t's for equality (by value, ignoring pointer).
+ *  Used for PK deduplication and batch-result row matching in preload. */
+static bool corm_value_equal(const corm_value_t *a, const corm_value_t *b) {
+  if (a->is_null || b->is_null)
+    return a->is_null == b->is_null;
+  if (a->type != b->type)
+    return false;
+  switch (a->type) {
+  case CORM_INT:
+  case CORM_INT64:
+  case CORM_DATETIME:
+    return a->v.i == b->v.i;
+  case CORM_FLOAT:
+  case CORM_DOUBLE:
+    return a->v.f == b->v.f;
+  case CORM_STRING:
+  case CORM_TEXT:
+  case CORM_JSON:
+    if (!a->v.s || !b->v.s)
+      return a->v.s == b->v.s;
+    return strcmp(a->v.s, b->v.s) == 0;
+  case CORM_BLOB:
+    if (a->v.blob.len != b->v.blob.len)
+      return false;
+    return memcmp(a->v.blob.data, b->v.blob.data, a->v.blob.len) == 0;
+  case CORM_BOOL:
+    return a->v.b == b->v.b;
+  default:
+    return false;
+  }
+}
+
 static void corm_param_free(corm_value_t *val) {
   if ((val->type == CORM_TEXT || val->type == CORM_STRING ||
        val->type == CORM_JSON) &&
@@ -329,7 +361,7 @@ corm_err_t corm_find(corm_query_t *q, corm_result_t **out) {
                               q->param_count, out);
   corm_strbuf_free(&sql);
 
-  /* ── Preload relations ── */
+  /* ── Preload relations (batch IN-clause — avoids N+1) ── */
   if (err == CORM_OK && *out && q->preload_rel[0] && q->model->relations &&
       q->model->relation_count > 0) {
     corm_result_t *result = *out;
@@ -347,9 +379,7 @@ corm_err_t corm_find(corm_query_t *q, corm_result_t **out) {
         (rel->type == CORM_REL_HAS_ONE || rel->type == CORM_REL_HAS_MANY)) {
       corm_model_t *target = corm_find_model(q->db, rel->target_table);
       if (target && q->model->primary_key) {
-        /* Find FK column index in the target model */
         corm_field_t *fk_field = corm_find_field(target, rel->foreign_key);
-        /* Find PK column index in the source result set */
         int pk_col = -1;
         for (int j = 0; j < result->column_count; j++) {
           if (strcmp(result->column_names[j], q->model->primary_key->name) ==
@@ -359,33 +389,128 @@ corm_err_t corm_find(corm_query_t *q, corm_result_t **out) {
           }
         }
         if (fk_field && pk_col >= 0) {
-          result->preloaded = (corm_result_t **)corm_calloc(
-              (size_t)result->row_count, sizeof(corm_result_t *));
-          if (result->preloaded) {
-            for (int row = 0; row < result->row_count; row++) {
-              corm_value_t *pk_val = &result->rows[row][pk_col];
-              if (pk_val->is_null)
-                continue;
-
-              /* Build SELECT * FROM target WHERE fk_col = ? */
-              corm_strbuf_t psql;
-              corm_strbuf_init(&psql);
-              corm_strbuf_appendf(&psql, "SELECT * FROM %s WHERE %s = ?",
-                                  rel->target_table, rel->foreign_key);
-
-              corm_value_t param = *pk_val;
-              /* Match param type to FK field type for proper binding */
-              param.type = fk_field->type;
-              /* Deep-copy string types before passing to backend */
-              corm_param_deep_copy(&param);
-
-              q->db->backend->query(q->db, corm_strbuf_cstr(&psql), &param, 1,
-                                    &result->preloaded[row]);
-
-              corm_param_free(&param);
-              corm_strbuf_free(&psql);
+          /* Phase 1: collect deduplicated PK values from source result */
+          corm_value_t *pk_vals = NULL;
+          int pk_count = 0, pk_cap = 0;
+          for (int row = 0; row < result->row_count; row++) {
+            corm_value_t *pk_val = &result->rows[row][pk_col];
+            if (pk_val->is_null)
+              continue;
+            int found = 0;
+            for (int k = 0; k < pk_count; k++) {
+              if (corm_value_equal(&pk_vals[k], pk_val)) {
+                found = 1;
+                break;
+              }
+            }
+            if (!found) {
+              if (pk_count >= pk_cap) {
+                pk_cap = pk_cap ? pk_cap * 2 : 32;
+                corm_value_t *tmp = (corm_value_t *)corm_realloc(
+                    pk_vals, (size_t)pk_cap * sizeof(corm_value_t));
+                if (!tmp) {
+                  for (int k = 0; k < pk_count; k++)
+                    corm_param_free(&pk_vals[k]);
+                  corm_free(pk_vals);
+                  goto preload_done;
+                }
+                pk_vals = tmp;
+              }
+              pk_vals[pk_count] = *pk_val;
+              pk_vals[pk_count].type = fk_field->type;
+              corm_param_deep_copy(&pk_vals[pk_count]);
+              pk_count++;
             }
           }
+
+          if (pk_count > 0) {
+            /* Phase 2: execute one batch query */
+            corm_strbuf_t psql;
+            corm_strbuf_init(&psql);
+            corm_strbuf_appendf(&psql, "SELECT * FROM %s WHERE %s IN (",
+                                rel->target_table, rel->foreign_key);
+            for (int k = 0; k < pk_count; k++) {
+              if (k > 0)
+                corm_strbuf_append(&psql, ", ");
+              char ph_buf[16];
+              corm_dialect_placeholder_str(q->db->backend->type, k, ph_buf,
+                                           sizeof(ph_buf));
+              corm_strbuf_append(&psql, ph_buf);
+            }
+            corm_strbuf_append(&psql, ")");
+
+            corm_result_t *batch = NULL;
+            q->db->backend->query(q->db, corm_strbuf_cstr(&psql), pk_vals,
+                                  pk_count, &batch);
+            corm_strbuf_free(&psql);
+
+            /* Phase 3: distribute batch rows to per-parent results */
+            if (batch) {
+              int batch_fk_col = -1;
+              for (int j = 0; j < batch->column_count; j++) {
+                if (strcmp(batch->column_names[j], rel->foreign_key) == 0) {
+                  batch_fk_col = j;
+                  break;
+                }
+              }
+
+              if (batch_fk_col >= 0) {
+                result->preloaded = (corm_result_t **)corm_calloc(
+                    (size_t)result->row_count, sizeof(corm_result_t *));
+                if (result->preloaded) {
+                  for (int row = 0; row < result->row_count; row++) {
+                    corm_value_t *pk_val = &result->rows[row][pk_col];
+                    if (pk_val->is_null)
+                      continue;
+
+                    /* Count matching rows in batch for this PK */
+                    int match_count = 0;
+                    for (int b = 0; b < batch->row_count; b++) {
+                      if (!batch->rows[b][batch_fk_col].is_null &&
+                          corm_value_equal(&batch->rows[b][batch_fk_col],
+                                           pk_val))
+                        match_count++;
+                    }
+
+                    if (match_count == 0)
+                      continue;
+
+                    /* Create result with just the matching rows */
+                    corm_result_t *sub =
+                        corm_result_new(batch->column_count, match_count);
+                    if (!sub)
+                      continue;
+                    for (int j = 0; j < batch->column_count; j++) {
+                      sub->column_names[j] =
+                          corm_strdup(batch->column_names[j]);
+                      sub->column_types[j] = batch->column_types[j];
+                    }
+
+                    int dst = 0;
+                    for (int b = 0; b < batch->row_count; b++) {
+                      if (batch->rows[b][batch_fk_col].is_null ||
+                          !corm_value_equal(&batch->rows[b][batch_fk_col],
+                                            pk_val))
+                        continue;
+                      for (int j = 0; j < batch->column_count; j++) {
+                        sub->rows[dst][j] = batch->rows[b][j];
+                        corm_param_deep_copy(&sub->rows[dst][j]);
+                      }
+                      dst++;
+                    }
+                    result->preloaded[row] = sub;
+                  }
+                }
+              }
+              corm_result_release(batch);
+            }
+          }
+
+          /* Free collected PK values */
+          for (int k = 0; k < pk_count; k++)
+            corm_param_free(&pk_vals[k]);
+          corm_free(pk_vals);
+        preload_done:;
         }
       }
     }
