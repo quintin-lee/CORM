@@ -26,6 +26,7 @@ option(CORM_BUILD_TESTS   "Build tests"                          ON)
 option(CORM_BUILD_EXAMPLES "Build examples"                      ON)
 option(CORM_ENABLE_ASAN    "Enable AddressSanitizer"             OFF)
 option(CORM_ENABLE_UBSAN   "Enable UndefinedBehaviorSanitizer"   OFF)
+option(CORM_ENABLE_BENCHMARKS "Build benchmarks and fuzzers"      OFF)
 option(CORM_ENABLE_CLANG_TIDY "Enable clang-tidy static analysis" OFF)
 
 # ── Sanitizers (ASan / UBSan) ──
@@ -265,6 +266,37 @@ if(CORM_BUILD_EXAMPLES)
     target_link_libraries(mysql_example corm ${CORM_EXTRA_LIBS})
     add_executable(postgres_example examples/postgres_example.c)
     target_link_libraries(postgres_example corm ${CORM_EXTRA_LIBS})
+endif()
+
+# ── Benchmarks & Fuzzers ──
+if(CORM_ENABLE_BENCHMARKS)
+    include_directories(${CMAKE_CURRENT_SOURCE_DIR}/fuzzers)
+
+    # Benchmark binary
+    add_executable(bench_crud tests/bench_crud.c)
+    target_link_libraries(bench_crud corm ${CORM_EXTRA_LIBS} pthread)
+    set_target_properties(bench_crud PROPERTIES EXCLUDE_FROM_ALL TRUE)
+
+    # Fuzzer targets (compiled with -fsanitize=fuzzer)
+    if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+        add_executable(fuzz_builder fuzzers/fuzz_builder.c src/builder.c)
+        target_link_libraries(fuzz_builder corm ${CORM_EXTRA_LIBS})
+        target_include_directories(fuzz_builder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        set_target_properties(fuzz_builder PROPERTIES
+            COMPILE_FLAGS "-fsanitize=fuzzer,address,no-omit-frame-pointer"
+            LINK_FLAGS "-fsanitize=fuzzer,address,no-omit-frame-pointer"
+            EXCLUDE_FROM_ALL TRUE
+        )
+
+        add_executable(fuzz_dialect fuzzers/fuzz_dialect.c src/dialect.c)
+        target_include_directories(fuzz_dialect PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_link_libraries(fuzz_dialect corm)
+        set_target_properties(fuzz_dialect PROPERTIES
+            COMPILE_FLAGS "-fsanitize=fuzzer,address,no-omit-frame-pointer"
+            LINK_FLAGS "-fsanitize=fuzzer,address,no-omit-frame-pointer"
+            EXCLUDE_FROM_ALL TRUE
+        )
+    endif()
 endif()
 
 # ── Installation ──
