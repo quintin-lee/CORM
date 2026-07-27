@@ -126,6 +126,28 @@ if(CLANG_FORMAT)
     )
 endif()
 
+# ── Static Analysis (clang-tidy) ──
+option(CORM_ENABLE_CLANG_TIDY "Enable clang-tidy static analysis" OFF)
+if(CORM_ENABLE_CLANG_TIDY)
+    find_program(CLANG_TIDY clang-tidy)
+    if(CLANG_TIDY)
+        file(GLOB_RECURSE CORM_TIDY_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+        add_custom_target(check-tidy
+            COMMAND ${CLANG_TIDY} ${CORM_TIDY_SOURCES} -- -I${CMAKE_CURRENT_SOURCE_DIR}/include -I${CMAKE_CURRENT_SOURCE_DIR}/src
+            COMMENT "Running clang-tidy static analysis"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        )
+    else()
+        add_custom_target(check-tidy
+            COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy not found -- skipping"
+        )
+    endif()
+else()
+    add_custom_target(check-tidy
+        COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy option disabled -- skipping"
+    )
+endif()
+
 # ── Sources ──
 set(CORM_SOURCES
     src/corm.c
