@@ -1,3 +1,5 @@
+#include "corm/corm.h"
+#include "corm/pool.h"
 #include "internal/corm_internal.h"
 #include "internal/pool.h"
 #include <assert.h>
@@ -31,9 +33,9 @@ void test_pool_timeout(void) {
   corm_t *db1 = NULL, *db2 = NULL;
   assert(corm_pool_acquire(pool, &db1) == CORM_OK);
 
-  /* Attempt acquire when max_open reached and expect timeout failure */
+  /* Attempt acquire when max_open reached and expect CORM_ERR_TIMEOUT */
   corm_err_t err = corm_pool_acquire(pool, &db2);
-  assert(err != CORM_OK);
+  assert(err == CORM_ERR_TIMEOUT);
 
   assert(corm_pool_release(pool, db1) == CORM_OK);
   corm_pool_destroy(pool);
@@ -90,10 +92,38 @@ void test_pool_conn_max_lifetime(void) {
   printf("test_pool_conn_max_lifetime PASSED\n");
 }
 
+void test_raii_db(void) {
+  corm_t *db = NULL;
+  corm_err_t err = corm_open("sqlite3://:memory:", &db);
+  assert(err == CORM_OK);
+  assert(db != NULL);
+
+  /* Direct test of cleanup function */
+  corm_auto_db_cleanup(&db);
+  assert(db == NULL);
+  printf("test_raii_db PASSED\n");
+}
+
+void test_raii_pool(void) {
+  corm_config_t cfg = {
+      .max_open_conns = 2, .max_idle_conns = 2, .timeout_ms = 5000};
+  corm_pool_t *pool = NULL;
+  corm_err_t err = corm_pool_create("sqlite3://:memory:", cfg, &pool);
+  assert(err == CORM_OK);
+  assert(pool != NULL);
+
+  /* Direct test of cleanup function */
+  corm_auto_pool_cleanup(&pool);
+  assert(pool == NULL);
+  printf("test_raii_pool PASSED\n");
+}
+
 int main(void) {
   test_connection_pool();
   test_pool_timeout();
   test_pool_idle_limit();
   test_pool_conn_max_lifetime();
+  test_raii_db();
+  test_raii_pool();
   return 0;
 }
