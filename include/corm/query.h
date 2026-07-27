@@ -107,6 +107,22 @@ extern corm_err_t corm_update(corm_query_t *q, int *affected);
 extern corm_err_t corm_delete(corm_query_t *q, int *affected);
 /** Execute a COUNT(*) query matching current query filters. */
 extern corm_err_t corm_query_count(corm_query_t *q, int64_t *out_count);
+/** Execute SUM(field) with current query filters and return the result. */
+extern corm_err_t corm_query_sum(corm_query_t *q, const char *field,
+                                 double *out);
+/** Execute AVG(field) with current query filters and return the result. */
+extern corm_err_t corm_query_avg(corm_query_t *q, const char *field,
+                                 double *out);
+/** Execute MIN(field) with current query filters and return the result. */
+extern corm_err_t corm_query_min(corm_query_t *q, const char *field,
+                                 int64_t *out);
+/** Execute MAX(field) with current query filters and return the result. */
+extern corm_err_t corm_query_max(corm_query_t *q, const char *field,
+                                 int64_t *out);
+/** Set a column to a raw expression: "views = views + 1". Unlike set_raw(),
+ *  this appends to the SET clause rather than replacing it entirely. */
+extern corm_query_t *corm_query_set_expr(corm_query_t *q, const char *field,
+                                         const char *expr);
 
 /** RAII scope guard cleanup function for corm_query_t pointers. */
 static inline void corm_auto_query_cleanup(corm_query_t **qp) {

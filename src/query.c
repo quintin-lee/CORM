@@ -309,6 +309,23 @@ corm_query_t *corm_query_set_raw(corm_query_t *q, const char *clause) {
   return q;
 }
 
+corm_query_t *corm_query_set_expr(corm_query_t *q, const char *field,
+                                  const char *expr) {
+  if (!q || !field || !expr || !corm_is_valid_identifier(field))
+    return q;
+  if (q->set_clause.len > 0)
+    corm_strbuf_append(&q->set_clause, ", ");
+  corm_backend_type_t bt = q->db ? q->db->backend->type : CORM_BACKEND_SQLITE;
+  const char *qchar = corm_dialect_quote(bt, field);
+  corm_strbuf_append(&q->set_clause, qchar);
+  corm_strbuf_append(&q->set_clause, field);
+  corm_strbuf_append(&q->set_clause, qchar);
+  corm_strbuf_append(&q->set_clause, " = ");
+  corm_strbuf_append(&q->set_clause, expr);
+  q->op = CORM_OP_UPDATE;
+  return q;
+}
+
 corm_query_t *corm_query_unscoped(corm_query_t *q) {
   if (q)
     q->unscoped = true;
@@ -1054,5 +1071,106 @@ corm_err_t corm_query_count(corm_query_t *q, int64_t *out_count) {
 
   *out_count = res->rows[0][0].v.i;
   corm_result_release(res);
+  return CORM_OK;
+}
+
+/* ── Aggregation helpers ── */
+
+static corm_err_t corm_aggregate(corm_query_t *q, const char *field,
+                                 const char *fn, corm_value_t *out_val) {
+  if (!q || !q->db || !field || !out_val)
+    return CORM_ERR_NULL;
+
+  corm_strbuf_t old_cols = q->select_cols;
+  corm_strbuf_init(&q->select_cols);
+
+  corm_backend_type_t bt = q->db->backend->type;
+  const char *qchar = corm_dialect_quote(bt, field);
+  corm_strbuf_append(&q->select_cols, fn);
+  corm_strbuf_append(&q->select_cols, "(");
+  corm_strbuf_append(&q->select_cols, qchar);
+  corm_strbuf_append(&q->select_cols, field);
+  corm_strbuf_append(&q->select_cols, qchar);
+  corm_strbuf_append(&q->select_cols, ")");
+
+  corm_result_t *res = NULL;
+  corm_err_t err = corm_find(q, &res);
+
+  corm_strbuf_free(&q->select_cols);
+  q->select_cols = old_cols;
+
+  if (err != CORM_OK)
+    return err;
+
+  if (!res || res->row_count == 0) {
+    corm_result_release(res);
+    out_val->is_null = true;
+    return CORM_OK;
+  }
+
+  *out_val = res->rows[0][0];
+  corm_result_release(res);
+  return CORM_OK;
+}
+
+corm_err_t corm_query_sum(corm_query_t *q, const char *field, double *out) {
+  if (!out)
+    return CORM_ERR_NULL;
+  corm_value_t val = {0};
+  corm_err_t err = corm_aggregate(q, field, "SUM", &val);
+  if (err != CORM_OK)
+    return err;
+  if (val.is_null) {
+    *out = 0.0;
+    return CORM_OK;
+  }
+  *out = (val.type == CORM_DOUBLE || val.type == CORM_FLOAT) ? val.v.f
+                                                             : (double)val.v.i;
+  return CORM_OK;
+}
+
+corm_err_t corm_query_avg(corm_query_t *q, const char *field, double *out) {
+  if (!out)
+    return CORM_ERR_NULL;
+  corm_value_t val = {0};
+  corm_err_t err = corm_aggregate(q, field, "AVG", &val);
+  if (err != CORM_OK)
+    return err;
+  if (val.is_null) {
+    *out = 0.0;
+    return CORM_OK;
+  }
+  *out = (val.type == CORM_DOUBLE || val.type == CORM_FLOAT) ? val.v.f
+                                                             : (double)val.v.i;
+  return CORM_OK;
+}
+
+corm_err_t corm_query_min(corm_query_t *q, const char *field, int64_t *out) {
+  if (!out)
+    return CORM_ERR_NULL;
+  corm_value_t val = {0};
+  corm_err_t err = corm_aggregate(q, field, "MIN", &val);
+  if (err != CORM_OK)
+    return err;
+  if (val.is_null) {
+    *out = 0;
+    return CORM_OK;
+  }
+  *out = val.v.i;
+  return CORM_OK;
+}
+
+corm_err_t corm_query_max(corm_query_t *q, const char *field, int64_t *out) {
+  if (!out)
+    return CORM_ERR_NULL;
+  corm_value_t val = {0};
+  corm_err_t err = corm_aggregate(q, field, "MAX", &val);
+  if (err != CORM_OK)
+    return err;
+  if (val.is_null) {
+    *out = 0;
+    return CORM_OK;
+  }
+  *out = val.v.i;
   return CORM_OK;
 }
