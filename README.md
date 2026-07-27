@@ -6,19 +6,20 @@ A lightweight, GORM-inspired ORM/query builder for C with multi-backend support 
 
 - **Multi-backend**: SQLite3, MySQL, PostgreSQL via vtable dispatch
 - **Auto-migration**: Create tables and missing columns from model definitions via dynamic buffer SQL generation
-- **Query builder**: Fluent API for SELECT/INSERT/UPDATE/DELETE with SQL injection prevention and identifier sanitization
+- **Index Management**: Explicit index creation (`corm_create_index`), deletion (`corm_drop_index`), schema introspection (`corm_describe_indexes`), and auto-migration (`corm_auto_migrate_indexes`)
+- **Query builder**: Fluent API for SELECT/INSERT/UPDATE/DELETE with SQL injection prevention, aggregate functions (SUM, AVG, MIN, MAX), and set expressions
 - **Model hooks**: Before/after callbacks for Create/Update/Delete/Find operations
 - **Soft delete**: Mark rows as deleted without physical removal, auto-filtered on queries
-- **Connection pool**: High-performance connection reuse with lock granularity optimization (I/O executed outside mutex) and leak-free node management
-- **Prepared statement cache**: Thread-safe LRU cache with configurable capacity and mutex protection
-- **Type-safe records**: Field offsets computed at compile time, automatic value mapping via `corm_value_t` tagged union
-- **Transaction support**: BEGIN/COMMIT/ROLLBACK + named savepoints
+- **Connection pool**: High-performance connection reuse with lock granularity optimization (I/O executed outside mutex), idle timeout reclamation, and leak-free node management
+- **Prepared statement cache**: Thread-safe LRU cache with configurable capacity and mutex protection (with PostgreSQL `PQprepare` support)
+- **Type-safe records**: Field offsets computed at compile time, automatic value mapping via `corm_value_t` tagged union (supporting DATETIME and JSON)
+- **Transaction support**: BEGIN/COMMIT/ROLLBACK + named savepoints and transaction closure helpers (`corm_transaction`)
 - **Result iterator**: Forward-only cursor with typed accessors and reference counting
-- **Relation Preload**: Store and manage relation table targets for eager loading queries
+- **Relation Preload**: Eager loading for `BELONGS_TO`, `HAS_ONE`, and `HAS_MANY` relations using batch `IN`-clause queries
+- **Automatic Batch Sharding**: `corm_create_batch` caps batch sizes based on database parameter limits (SQLite: 900, PostgreSQL: 10000, MySQL: 65535)
 - **Dialect-aware**: Identifier quoting, placeholder format, type mapping, LIMIT/OFFSET per backend
 - **Pluggable logger**: Intercept all SQL execution with timing, error codes, and log levels
-- **Batch operations**: Insert, update, or delete multiple records in batched transactions
-- **Static linking**: Backend registration via `__attribute__((constructor))` or explicit calls
+- **Static linking & C++ Compatibility**: Backend registration via constructor or explicit calls, with full C++ `extern "C"` header guards
 - **Format-at-build**: `clang-format` runs automatically on every source file before compilation
 
 ## Project Structure
@@ -27,14 +28,15 @@ A lightweight, GORM-inspired ORM/query builder for C with multi-backend support 
 crom/
 ├── CMakeLists.txt              # Build configuration
 ├── .clang-format               # Code formatting standard (LLVM style)
-├── include/corm/               # Public headers
+├── .clang-tidy                 # Static analysis configuration
+├── include/corm/               # Modular public headers
 │   ├── corm.h                  # Aggregate header (includes all below)
 │   ├── types.h                 # Error codes, corm_value_t tagged union
 │   ├── model.h                 # Model/field definitions, CORM_FIELD macro
 │   ├── query.h                 # Query builder API
 │   ├── result.h                # Result set iteration & typed accessors
 │   ├── config.h                # Connection configuration struct
-│   ├── backend.h               # Backend vtable type
+│   ├── backend.h               # Backend vtable type & index introspection
 │   └── pool.h                  # Connection pool API
 ├── src/                        # Implementation
 │   ├── corm.c                  # Core: DSN parsing, open/close/tx/exec/raw
@@ -42,23 +44,23 @@ crom/
 │   ├── query.c                 # Query builder & execution
 │   ├── builder.c               # SQL generation from query state
 │   ├── dialect.c               # Backend-specific SQL fragments
-│   ├── migration.c             # Auto-migration (CREATE TABLE)
+│   ├── migration.c             # Auto-migration (CREATE TABLE & INDEX)
 │   ├── result.c                # Result set management
 │   ├── internal/               # Internal implementation details
 │   │   ├── corm_internal.h     # struct corm definition, registry type
 │   │   ├── strbuf.h            # Dynamic string buffer
 │   │   ├── hash.h              # String-keyed hash table (djb2)
 │   │   ├── pool.c / pool.h     # Connection pool internals
-│   │   ├── stmt_cache.c / .h   # Prepared statement LRU cache
-│   │   └── ──
+│   │   └── stmt_cache.c / .h   # Prepared statement LRU cache
 │   └── backend/                # Database drivers
 │       ├── backend.c           # Registry
 │       ├── sqlite3.c           # SQLite3 driver
 │       ├── mysql.c             # MySQL driver (prepared statements)
-│       └── postgres.c          # PostgreSQL driver (PQexecParams)
-├── tests/                      # 14 test suites
+│       └── postgres.c          # PostgreSQL driver (PQexecParams / PQprepare)
+├── fuzzers/                    # LLVM fuzzer targets (fuzz_builder, fuzz_dialect)
+├── tests/                      # 16 CTest suites + benchmarks & integration tests
 ├── examples/                   # Usage examples (basic.c, sqlite_full.c, mysql_example.c, postgres_example.c)
-└── docs/                       # Design documents
+└── docs/                       # Architecture & design specifications
 ```
 
 ## Quick Start
@@ -173,11 +175,16 @@ Logger callback signature: `void (*)(void *user_data, corm_log_level_t level, co
 | `CORM_AUTO_QUERY` | GCC/Clang RAII auto-cleanup macro for `corm_query_t*` |
 | `CORM_AUTO_RESULT` | GCC/Clang RAII auto-cleanup macro for `corm_result_t*` |
 
-### Migration
+### Migration & Index Management
 
 | Function | Description |
 |---|---|
-| `corm_auto_migrate(db, models[], count)` | Auto-create tables from model definitions |
+| `corm_auto_migrate(db, models[], count)` | Auto-create tables and missing columns from model definitions |
+| `corm_create_index(db, table, col, name, flags)` | Create index on table column (`IF NOT EXISTS`) |
+| `corm_drop_index(db, name)` | Drop index by name |
+| `corm_describe_indexes(db, table, &out, &count)` | Introspect existing database indexes for table |
+| `corm_auto_migrate_indexes(db, models[], count)` | Automatically diff model `CORM_FLAG_INDEX` flags against database and sync indexes |
+| `corm_index_info_free(info, count)` | Free array of index descriptors returned by `describe_indexes` |
 
 ### Query Builder
 
@@ -208,16 +215,16 @@ Logger callback signature: `void (*)(void *user_data, corm_log_level_t level, co
 | `corm_query_offset(q, n)` | OFFSET |
 | `corm_query_distinct(q)` | SELECT DISTINCT |
 | `corm_query_count(q, &count)` | Execute SELECT COUNT(*) query |
-| `corm_query_set(q, field, val)` | SET field = ? (for UPDATE) |
-| `corm_query_set_raw(q, expr)` | SET expression (raw, no quoting) |
-| `corm_query_set_expr(q, field, expr)` | `SET field = expr` where expr is SQL literal/expression (e.g., `"views + 1"`) |
 | `corm_query_sum(q, field, &out)` | `SELECT SUM(field)` → double output |
 | `corm_query_avg(q, field, &out)` | `SELECT AVG(field)` → double output |
 | `corm_query_min(q, field, &out)` | `SELECT MIN(field)` → int64 output |
 | `corm_query_max(q, field, &out)` | `SELECT MAX(field)` → int64 output |
+| `corm_query_set(q, field, val)` | SET field = ? (for UPDATE) |
+| `corm_query_set_raw(q, expr)` | SET expression (raw, no quoting) |
+| `corm_query_set_expr(q, field, expr)` | `SET field = expr` where expr is SQL literal/expression (e.g., `"views + 1"`) |
 | `corm_query_bind(q, val)` | Bind a parameter value (corm_value_t) |
 | `corm_query_unscoped(q)` | Disable soft-delete filter |
-| `corm_query_preload(q, relation)` | Register relation for preloading (no-op / reserved) |
+| `corm_query_preload(q, relation)` | Register relation for eager preloading (`BELONGS_TO`, `HAS_ONE`, `HAS_MANY`) |
 
 **Execution:**
 
@@ -228,13 +235,13 @@ Logger callback signature: `void (*)(void *user_data, corm_log_level_t level, co
 | `corm_create(q, record, &id)` | INSERT |
 | `corm_update(q, &affected)` | UPDATE (returns rows affected) |
 | `corm_delete(q, &affected)` | DELETE (returns rows affected) |
-| `corm_create_batch(db, model, records, count)` | Batch INSERT |
+| `corm_create_batch(db, model, records, count)` | Batch INSERT (auto-sharded based on backend parameter limits) |
 | `corm_update_batch(db, model, records, count, &affected)` | Batch UPDATE by primary key |
 | `corm_delete_batch(db, model, records, count, &affected)` | Batch DELETE (or soft delete) by primary key |
 
 Safety: savepoint names are restricted to `[a-zA-Z0-9_-]` to prevent SQL injection.
 
-Batch functions (`corm_create_batch`, `corm_update_batch`, `corm_delete_batch`) each process records inside a transaction, updating or deleting by primary key. `corm_delete_batch` detects `CORM_FLAG_SOFT_DELETE` and issues an UPDATE instead.
+Batch functions (`corm_create_batch`, `corm_update_batch`, `corm_delete_batch`) each process records inside a transaction, updating or deleting by primary key. `corm_create_batch` automatically shards operations into chunks if total placeholders exceed backend maximum parameter limits (SQLite: 900, PostgreSQL: 10000, MySQL: 65535). `corm_delete_batch` detects `CORM_FLAG_SOFT_DELETE` and issues an UPDATE instead.
 
 ### High-Level Convenience
 
@@ -282,11 +289,13 @@ typedef struct {
     int max_open_conns;        /* Max connections (0 = unlimited)           */
     int max_idle_conns;        /* Max idle connections (default: 2)        */
     int conn_max_lifetime_ms;  /* Connection lifetime (0 = no limit)       */
-    int timeout_ms;            /* Connection timeout (default: 30000ms)    */
+    int idle_timeout_ms;       /* Idle connection timeout (0 = no limit)   */
+    int timeout_ms;            /* Connection acquire timeout (default: 30000ms) */
     bool verbose_logging;      /* Enable debug logging                     */
+    int stmt_cache_size;       /* Statement LRU capacity (0 = default 64) */
 } corm_config_t;
 
-#define CORM_DEFAULT_CONFIG {0, 2, 0, 30000, false}
+#define CORM_DEFAULT_CONFIG {0, 2, 0, 0, 30000, false, 0}
 ```
 
 ### Logger
@@ -338,6 +347,7 @@ The logger receives every SQL execution event with timing information (`elapsed_
 | `CORM_FLAG_NOT_NULL` | `(1<<2)` | NOT NULL constraint |
 | `CORM_FLAG_UNIQUE` | `(1<<3)` | UNIQUE constraint |
 | `CORM_FLAG_SOFT_DELETE` | `(1<<4)` | Soft delete field |
+| `CORM_FLAG_INDEX` | `(1<<5)` | Create database index on column |
 
 **Composite primary key**: Mark multiple fields with `CORM_FLAG_PRIMARY`, then set `.primary_keys = {&pk1, &pk2}, .primary_key_count = 2` in the model. Used by auto-migration (creates multi-column PRIMARY KEY) and batch operations (multi-column WHERE).
 
@@ -450,7 +460,7 @@ cd build
 ctest --output-on-failure
 ```
 
-15 test suites:
+16 CTest suites + real-DB integration targets:
 
 | Suite | Type | Purpose |
 |---|---|---|
@@ -460,15 +470,19 @@ ctest --output-on-failure
 | `test_sqlite` | Integration | SQLite backend, type round-trips, NULL handling |
 | `test_backend_drivers` | Integration | Driver registration and validation |
 | `test_pool` | Integration | Connection pool acquire/release/destroy |
-| `test_migration` | Integration | Auto-migration CREATE TABLE |
+| `test_pool_torture` | Integration | High-concurrency multithreaded pool stress test |
+| `test_migration` | Integration | Auto-migration CREATE TABLE & INDEX handling |
 | `test_hooks` | Integration | Before/after CRUD hook callbacks |
 | `test_full_hooks` | Integration | End-to-end hook lifecycle |
 | `test_predicates` | Integration | WHERE IN, BETWEEN, NULL, NOT NULL |
-| `test_preload` | Integration | Preload scaffolding (no-op) |
+| `test_preload` | Integration | Relation preloading (`HAS_ONE`, `HAS_MANY`, `BELONGS_TO`) |
 | `test_stmt_cache` | Integration | LRU prepared statement cache |
 | `test_soft_delete` | Integration | Soft delete mechanism |
 | `test_logger` | Integration | Logger callback and timing |
 | `test_corm_api` | Unit | Savepoint validation, future API-level tests |
+| `test_mysql_integration` | Integration | Real MySQL server integration test (optional) |
+| `test_postgres_integration` | Integration | Real PostgreSQL server integration test (optional) |
+| `bench_crud` | Benchmark | Performance measurements for CRUD vs raw SQLite |
 
 ## Build Options
 
@@ -479,5 +493,7 @@ ctest --output-on-failure
 | `CORM_WITH_POSTGRES` | OFF | Build PostgreSQL backend |
 | `CORM_BUILD_TESTS` | ON | Build test suites |
 | `CORM_BUILD_EXAMPLES` | ON | Build example programs |
+| `CORM_ENABLE_BENCHMARKS` | OFF | Build benchmark (`bench_crud`) and LLVM fuzzer targets |
 | `CORM_ENABLE_ASAN` | OFF | Enable AddressSanitizer |
 | `CMAKE_BUILD_TYPE` | Debug | Debug / Release / RelWithDebInfo |
+

@@ -51,9 +51,10 @@ Be respectful, inclusive, and constructive. Harassment, trolling, or personal at
 | GCC / Clang | C99 compliant | Compiler |
 | CMake | 3.10+ | Build system |
 | clang-format | 19+ | Code formatting (checked by CI) |
+| clang-tidy | 18+ | Static analysis (checked by CI) |
 | SQLite3 dev | Any | Required for tests |
-| MySQL dev (optional) | Any | MySQL backend + tests |
-| PostgreSQL dev (optional) | Any | PostgreSQL backend + tests |
+| MySQL dev (optional) | Any | MySQL backend + integration tests |
+| PostgreSQL dev (optional) | Any | PostgreSQL backend + integration tests |
 
 ### Build & Test
 
@@ -68,8 +69,8 @@ make -j$(nproc)
 # Run all tests
 ctest --output-on-failure
 
-# Build with specific backends
-cmake .. -DCORM_WITH_SQLITE3=ON -DCORM_WITH_MYSQL=OFF -DCORM_WITH_POSTGRES=ON
+# Build with specific backends and benchmarks/fuzzers
+cmake .. -DCORM_WITH_SQLITE3=ON -DCORM_WITH_MYSQL=ON -DCORM_WITH_POSTGRES=ON -DCORM_ENABLE_BENCHMARKS=ON
 ```
 
 ### Debugging
@@ -86,9 +87,9 @@ gdb --args tests/test_core
 (gdb) bt          # on crash
 ```
 
-### Formatting
+### Formatting & Static Analysis
 
-The project uses clang-format with LLVM style (configured in `.clang-format`). Before submitting:
+The project uses clang-format with LLVM style (configured in `.clang-format`) and clang-tidy (configured in `.clang-tidy`). Before submitting:
 
 ```bash
 # Check formatting for a specific file
@@ -97,8 +98,8 @@ clang-format --dry-run -Werror src/corm.c
 # Apply formatting to all source files
 find . -path ./build -prune -o \( -name "*.c" -o -name "*.h" \) -print | xargs clang-format -i --style=file
 
-# Verify no violations remain
-find . -path ./build -prune -o \( -name "*.c" -o -name "*.h" \) -print | xargs clang-format --dry-run -Werror --style=file
+# Run static analysis check
+clang-tidy -p build src/*.c
 ```
 
 The CI lint job runs the same check automatically using `ghcr.io/jidicula/clang-format-action:v4.14.0`.
@@ -224,14 +225,21 @@ static corm_err_t allocate_rows(corm_result_t *r, int row_count) {
 | `test_sqlite.c` | Integration | SQLite backend, type round-trips, NULL handling |
 | `test_backend_drivers.c` | Integration | Driver registration and validation |
 | `test_pool.c` | Integration | Connection pool acquire/release/destroy |
-| `test_migration.c` | Integration | Auto-migration CREATE TABLE |
+| `test_pool_torture.c` | Integration | High-concurrency multithreaded pool stress test |
+| `test_migration.c` | Integration | Auto-migration CREATE TABLE & INDEX handling |
 | `test_hooks.c` | Integration | Before/after CRUD hook callbacks |
 | `test_full_hooks.c` | Integration | End-to-end hook lifecycle |
 | `test_predicates.c` | Integration | WHERE IN, BETWEEN, NULL, NOT NULL |
-| `test_preload.c` | Integration | Preload scaffolding (no-op) |
+| `test_preload.c` | Integration | Relation preloading (`BELONGS_TO`, `HAS_ONE`, `HAS_MANY`) |
 | `test_stmt_cache.c` | Integration | LRU prepared statement cache |
 | `test_soft_delete.c` | Integration | Soft delete mechanism |
 | `test_logger.c` | Integration | Logger callback and timing |
+| `test_corm_api.c` | Unit | Savepoint, model schema validation, API-level tests |
+| `test_mysql_integration.c` | Integration | Real MySQL server integration test (optional) |
+| `test_postgres_integration.c` | Integration | Real PostgreSQL server integration test (optional) |
+| `bench_crud.c` | Benchmark | CRUD latency and throughput benchmarks |
+| `fuzzers/fuzz_builder.c` | Fuzzer | LLVM fuzzer target for Query Builder SQL generation |
+| `fuzzers/fuzz_dialect.c` | Fuzzer | LLVM fuzzer target for Dialect SQL quoting |
 
 ### Writing Tests
 

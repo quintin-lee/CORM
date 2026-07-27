@@ -5,6 +5,18 @@ All notable changes to CORM will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Index management API: `corm_create_index()`, `corm_drop_index()`, `corm_describe_indexes()`, `corm_auto_migrate_indexes()`, `corm_index_info_free()` with `CORM_FLAG_INDEX`
+- Extended data types: `CORM_DATETIME` and `CORM_JSON` with conversion helpers and dialect type mappings
+- Query Builder aggregate functions: `corm_query_sum()`, `corm_query_avg()`, `corm_query_min()`, `corm_query_max()`
+- Query Builder expression SET API: `corm_query_set_expr()` for field modification expressions (e.g., `views = views + 1`)
+- Composite primary key support: multi-column primary keys with multi-column WHERE and RETURNING clause generation
+- Eager relation preloading: extended `corm_find()` preload to support `CORM_REL_BELONGS_TO` alongside `HAS_ONE` and `HAS_MANY` via batch `IN`-clause queries
+- Automatic batch sharding: `corm_create_batch()` automatically caps `batch_size` according to backend parameter limits (SQLite: 900, PostgreSQL: 10000, MySQL: 65535)
+- Connection pool idle timeout: `idle_timeout_ms` connection reclamation and creation timestamp tracking in idle nodes
+- PostgreSQL prepared statement caching: backend prepared statement cache using `PQprepare` and `PQexecPrepared`
+- C++ compatibility & isolation: `extern "C"` header guards and backend-specific transaction isolation level support
+- Benchmarks and fuzzers: `bench_crud` benchmark suite and LLVM fuzzer entry points (`fuzz_builder`, `fuzz_dialect`)
+- CI & Integration tests: `test_pool_torture` concurrent pool stress test, real-DB integration test targets (`test_mysql_integration`, `test_postgres_integration`), and `clang-tidy` static analysis CI job
 - Multi-backend support: SQLite3, MySQL, PostgreSQL via vtable dispatch
 - Auto-migration: `corm_auto_migrate()` creates tables from model definitions
 - Insert hooks: `before_create`, `after_create`, `before_batch_create`, `after_batch_create`
@@ -12,13 +24,13 @@ All notable changes to CORM will be documented in this file.
 - Delete hooks: `before_delete`, `after_delete`
 - Find hook: `after_find`
 - Soft delete: `CORM_FLAG_SOFT_DELETE` — `corm_delete()` turns into UPDATE, `corm_find()` auto-filters deleted rows, `corm_query_unscoped()` bypasses filter
-- Connection pool: `corm_pool_create()`, `corm_pool_acquire()`, `corm_pool_release()`, `corm_pool_destroy()` — configurable max/idle conns and lifetime
+- Connection pool: `corm_pool_create()`, `corm_pool_acquire()`, `corm_pool_release()`, `corm_pool_destroy()` — configurable max/idle conns, lifetime, and idle timeout
 - Prepared statement cache: LRU cache with TTL and max capacity
 - Pluggable logger: `corm_set_logger()` with per-execution timing and log levels
 - Savepoint support: `corm_savepoint()`, `corm_rollback_to()`, `corm_release_savepoint()`
 - Predicate queries: `corm_query_where_in()`, `corm_query_where_between()`, `corm_query_where_null()`, `corm_query_where_not_null()`
 - JOIN support: `corm_query_join()` with arbitrary join types
-- Batch insert: `corm_create_batch()` inserts multiple rows in one statement
+- Batch insert: `corm_create_batch()` inserts multiple rows in one statement with parameter overflow protection
 - PostgreSQL example program: `examples/postgres_example.c` demonstrates model registration, auto-migration with SERIAL PKs, Query Builder with COUNT, and `corm_transaction()` closures
 - Custom memory allocator injection: `corm_set_allocator()` enables custom allocation hooks (`jemalloc`, `tcmalloc`, `mimalloc`)
 - RAII scope cleanup: `CORM_AUTO_QUERY` and `CORM_AUTO_RESULT` provide compiler-supported automatic scope guards for query and result pointers

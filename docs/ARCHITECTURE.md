@@ -18,37 +18,41 @@ CORM is a lightweight GORM-inspired ORM/query builder for C. It provides:
 
 ```
 crom/
-├── include/corm/            # Public headers
-│   ├── corm.h               # Aggregate header (includes all below)
-│   ├── types.h              # Error codes, corm_value_t tagged union
-│   ├── model.h              # Model/field definitions, CORM_FIELD macro
-│   ├── query.h              # Query builder API
-│   ├── result.h             # Result set iteration & typed accessors
-│   ├── config.h             # Connection configuration
-│   ├── backend.h            # Backend vtable type + registration
-│   └── pool.h               # Connection pool API
+├── CMakeLists.txt              # Build configuration
+├── .clang-format               # Code formatting standard (LLVM style)
+├── .clang-tidy                 # Static analysis configuration
+├── include/corm/               # Public modular headers
+│   ├── corm.h                  # Aggregate header (includes all below)
+│   ├── types.h                 # Error codes, corm_value_t tagged union
+│   ├── model.h                 # Model/field definitions, CORM_FIELD macro
+│   ├── query.h                 # Query builder API
+│   ├── result.h                # Result set iteration & typed accessors
+│   ├── config.h                # Connection configuration
+│   ├── backend.h               # Backend vtable type + index introspection
+│   └── pool.h                  # Connection pool API
 ├── src/
-│   ├── corm.c               # Core: DSN parsing, open/close/exec/raw/init
-│   ├── model.c              # Model registry, field value mapping
-│   ├── query.c              # Query builder, execution, convenience APIs
-│   ├── result.c             # Result set management, scalar helpers
-│   ├── migration.c          # Auto-migration (CREATE TABLE)
-│   ├── builder.c            # SQL generation from query state
-│   ├── dialect.c            # Backend-specific SQL fragments
-│   ├── internal/            # Private implementation details
-│   │   ├── corm_internal.h  # struct corm definition, registry type
-│   │   ├── strbuf.h         # Dynamic string buffer
-│   │   ├── hash.h           # String-keyed hash table (djb2)
-│   │   ├── pool.h / pool.c  # Connection pool internals
-│   │   └── stmt_cache.h / c # LRU prepared statement cache
-│   └── backend/             # Database drivers
-│       ├── backend.c        # Registry (array of corm_backend_t*)
-│       ├── sqlite3.c        # SQLite3 driver
-│       ├── mysql.c          # MySQL driver (prepared statements)
-│       └── postgres.c       # PostgreSQL driver (PQexecParams)
-├── tests/                   # 14 test suites
-├── examples/                # Usage examples
-└── docs/                    # Design documents
+│   ├── corm.c                  # Core: DSN parsing, open/close/exec/raw/init
+│   ├── model.c                 # Model registry, field value mapping
+│   ├── query.c                 # Query builder, execution, convenience APIs
+│   ├── result.c                # Result set management, scalar helpers
+│   ├── migration.c             # Auto-migration (CREATE TABLE & INDEX)
+│   ├── builder.c               # SQL generation from query state
+│   ├── dialect.c               # Backend-specific SQL fragments
+│   ├── internal/               # Private implementation details
+│   │   ├── corm_internal.h     # struct corm definition, registry type
+│   │   ├── strbuf.h            # Dynamic string buffer
+│   │   ├── hash.h              # String-keyed hash table (djb2)
+│   │   ├── pool.h / pool.c     # Connection pool internals
+│   │   └── stmt_cache.h / c    # LRU prepared statement cache
+│   └── backend/                # Database drivers
+│       ├── backend.c           # Registry (array of corm_backend_t*)
+│       ├── sqlite3.c           # SQLite3 driver
+│       ├── mysql.c             # MySQL driver (prepared statements)
+│       └── postgres.c          # PostgreSQL driver (PQexecParams / PQprepare)
+├── fuzzers/                    # LLVM fuzzer targets (fuzz_builder, fuzz_dialect)
+├── tests/                      # 16 CTest suites + benchmarks & integration tests
+├── examples/                   # Usage examples
+└── docs/                       # Architecture & design specifications
 ```
 
 ## Core Data Flow
@@ -146,9 +150,9 @@ Assembles SQL from fragments stored in `corm_strbuf_t` members:
 - **LIMIT/OFFSET**: All backends use inline literal integers — limits and offsets are always set programmatically, never from user input, so there is no injection risk. This avoids PostgreSQL `$n` placeholder complexity.
 - **UPDATE SET**: Two paths — if `set_clause` has content, it scans for `?` and replaces with dialect placeholders; otherwise iterates non-PK fields
 
-### 5. Migration (`migration.c`)
+### 5. Migration & Index Management (`migration.c`)
 
-`corm_auto_migrate()` calls `create_table()` for each model. The generated SQL:
+`corm_auto_migrate()` creates tables and missing columns from model definitions. Generated SQL:
 
 1. Starts with `CREATE TABLE IF NOT EXISTS <quoted_table_name> (`
 2. For each field:
@@ -158,9 +162,14 @@ Assembles SQL from fragments stored in `corm_strbuf_t` members:
    - If UNIQUE: appends `UNIQUE`
    - If default_value set: appends `DEFAULT <value>`
    - If PRIMARY KEY (non-autoinc): appends `PRIMARY KEY`
-3. Ends with `)`
+3. If composite primary key is specified (`primary_key_count > 1`), appends `PRIMARY KEY (col1, col2)` table constraint.
+4. Ends with `)`
 
-Currently only supports CREATE TABLE — no ALTER TABLE for schema evolution.
+**Index Migration**:
+- `corm_create_index()` generates `CREATE [UNIQUE] INDEX IF NOT EXISTS <name> ON <table> (<column>)`.
+- `corm_drop_index()` generates `DROP INDEX <name>`.
+- `corm_describe_indexes()` delegates to `backend->describe_indexes()` to inspect database catalog/PRAGMA tables.
+- `corm_auto_migrate_indexes()` compares `CORM_FLAG_INDEX` flags on registered model fields against current database indexes and automatically issues missing index creations or drops redundant indexes.
 
 ### 6. Dialect Abstraction (`dialect.c`)
 
@@ -173,7 +182,7 @@ Provides backend-specific SQL fragments:
 | `corm_dialect_autoinc()` | `INTEGER PRIMARY KEY AUTOINCREMENT` | `AUTO_INCREMENT` | `SERIAL PRIMARY KEY` |
 | `corm_dialect_limit_offset()` | `LIMIT %d OFFSET %d` (all backends use literal integers) | | |
 | `corm_dialect_if_not_exists()` | `IF NOT EXISTS` (all) | `IF NOT EXISTS` (all) | `IF NOT EXISTS` (all) |
-| `corm_dialect_type_name()` | INTEGER/REAL/TEXT/BLOB | INT/BIGINT/FLOAT/VARCHAR(n)/TEXT/BLOB/TINYINT(1) | INTEGER/BIGINT/REAL/DOUBLE PRECISION/VARCHAR(n)/TEXT/BYTEA/BOOLEAN |
+| `corm_dialect_type_name()` | INTEGER/REAL/TEXT/BLOB | INT/BIGINT/FLOAT/VARCHAR(n)/TEXT/BLOB/TINYINT(1)/DATETIME/JSON | INTEGER/BIGINT/REAL/DOUBLE PRECISION/VARCHAR(n)/TEXT/BYTEA/BOOLEAN/TIMESTAMP/JSONB |
 
 ### 7. Backend Vtable Pattern
 
@@ -194,6 +203,8 @@ typedef struct corm_backend {
     size_t (*escape_string)(corm_t*, char*, const char*, size_t);
     int64_t (*last_insert_id)(corm_t*);
     int (*rows_affected)(corm_t*);
+    corm_err_t (*describe_table)(corm_t*, const char*, corm_column_info_t**, int*);
+    corm_err_t (*describe_indexes)(corm_t*, const char*, corm_index_info_t**, int*);
 } corm_backend_t;
 ```
 
@@ -209,17 +220,21 @@ typedef struct corm_backend {
 - Column types determined during first row fetch (after `sqlite3_reset`, column type info is lost)
 - WAL mode enabled for better concurrency
 - Foreign keys enabled via PRAGMA
+- `describe_indexes` uses `PRAGMA index_list` and `PRAGMA index_info`
 
 **MySQL** (`backend/mysql.c`):
 - Uses `mysql_stmt_prepare` + `mysql_stmt_bind_param`/`mysql_stmt_bind_result` for prepared statements
 - Parameter binding converts `corm_value_t` to MYSQL_BIND structures
 - Result fetching uses `mysql_stmt_fetch` with column buffers
+- `describe_indexes` queries `INFORMATION_SCHEMA.STATISTICS`
 
 **PostgreSQL** (`backend/postgres.c`):
-- Uses `PQprepare` + `PQexecParams` for prepared statements
+- Uses `PQprepare` + `PQexecPrepared` / `PQexecParams` for parameterized statements
+- Internal LRU statement cache assigns unique statement names (`stmt_1`, `stmt_2`) to optimize repeated queries
 - Parameters passed as `const char**` array with type OIDs
 - `PQcmdTuples()` captured after exec/query to implement `rows_affected()`
-- Memory leak fixed: `char **tmp_strs` array tracks all strdup'd param strings, freed after PQexecParams
+- Memory leak fixed: `char **tmp_strs` array tracks all strdup'd param strings, freed after execution
+- `describe_indexes` queries `pg_indexes` system catalog table
 
 ### 8. Result Set (`result.c`)
 
@@ -266,13 +281,25 @@ The connection pool manages reuse of database connections with high-performance 
 - **Public API**: `corm_pool_create()`, `corm_pool_acquire()`, `corm_pool_release()`, `corm_pool_destroy()`
 - **Max connections**: Guarded by `max_open_conns` in `corm_config_t`. Reaching the limit causes `acquire` to wait or timed-wait on a condition variable.
 - **Idle management**: `max_idle_conns` controls how many connections remain open after release. Excess idle connections are closed.
+- **Idle timeout reclamation**: `idle_timeout_ms` — idle connections older than this threshold are reclaimed automatically upon acquire or periodic pool sweeps.
 - **Lifetime limit**: `conn_max_lifetime_ms` — connections older than this are closed and replaced on next acquire.
 - **Lock Granularity Optimization**: All slow network and disk I/O operations (`corm_ping`, connection creation, and retry sleeps) are executed *outside* the pool mutex. Slots are atomically reserved/released under lock, ensuring ultra-low lock contention.
 - **Leak-Free Safety**: Node memory allocation failures during release trigger immediate connection teardown and counter decrements to prevent resource leaks.
 
 `corm_open_with_config()` internally uses the pool when `max_open_conns > 0`.
 
-### 12. Prepared Statement Cache (`internal/stmt_cache.c`)
+### 12. Batch Operations & Sharding (`query.c` / `builder.c`)
+
+- **Parameter Limit Awareness**: `corm_create_batch()` calculates total bound parameters (`record_count * column_count`). If parameter count exceeds backend limits (SQLite: 900, PostgreSQL: 10000, MySQL: 65535), batch operations are automatically split into smaller sub-batches executed sequentially inside a single transaction.
+- **Batch Primary Keys**: `corm_update_batch()` and `corm_delete_batch()` match records by single or composite primary keys. `corm_delete_batch()` respects `CORM_FLAG_SOFT_DELETE`.
+
+### 13. Relation Preloading (`query.c`)
+
+- **Eager Loading**: `corm_query_preload(q, "relation_table")` registers relation tables for eager preloading.
+- **Relation Types**: Supports `CORM_REL_HAS_ONE`, `CORM_REL_HAS_MANY`, and `CORM_REL_BELONGS_TO`.
+- **N+1 Avoidance**: Preload queries perform single batch `IN (...)` SQL queries to fetch all related records in a single round-trip, attaching results to parent record result sets.
+
+### 14. Prepared Statement Cache (`internal/stmt_cache.c`)
 
 The statement cache stores backend-specific prepared statement handles keyed by SQL text:
 
@@ -280,7 +307,7 @@ The statement cache stores backend-specific prepared statement handles keyed by 
 - **Thread Safety**: Access to the cache (`get`, `put`, `remove`, `destroy`) is protected by a `pthread_mutex_t` mutex.
 - **Hash table / Linked list**: Double linked-list combined with string key lookup provides O(1) LRU promotion and eviction.
 
-### 13. Logger (`corm.c`)
+### 15. Logger (`corm.c`)
 
 The pluggable logger intercepts all SQL execution events:
 
@@ -289,6 +316,11 @@ The pluggable logger intercepts all SQL execution events:
 - **Log levels**: `CORM_LOG_DEBUG`, `CORM_LOG_INFO`, `CORM_LOG_WARN`, `CORM_LOG_ERROR`
 - **Timing**: `elapsed_us` measures microseconds between SQL submission and completion
 - **Coverage**: Both `corm_exec()` and `corm_raw()` invoke the logger. All backend exec/query operations are timed.
+
+### 16. Benchmarking & Fuzzing (`tests/bench_crud.c`, `fuzzers/`)
+
+- **CRUD Benchmark**: `bench_crud.c` measures execution latency and throughput for CORM operations vs raw backend driver handles (e.g., SQLite3).
+- **LLVM Fuzzing**: `fuzzers/fuzz_builder.c` and `fuzzers/fuzz_dialect.c` provide entry points for LLVMFuzzer (`LLVMFuzzerTestOneInput`) to test query builder stability and dialect quoting against arbitrary inputs. Enabled via `CORM_ENABLE_BENCHMARKS=ON`.
 
 ### 14. Internal Utilities
 
