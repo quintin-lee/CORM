@@ -98,6 +98,9 @@ static corm_err_t pg_open(corm_t *db, const char *dsn) {
   }
 
   db->conn = handle;
+  /* Wire up statement cache: on eviction, free the cached name string */
+  if (db->stmt_cache)
+    corm_stmt_cache_set_destroy_fn(db->stmt_cache, free);
   return CORM_OK;
 }
 
@@ -194,8 +197,36 @@ static corm_err_t pg_exec(corm_t *db, const char *sql, corm_value_t *params,
       }
     }
 
-    PGresult *pgres = PQexecParams(handle, sql, param_count, NULL, param_values,
-                                   param_lengths, param_formats, 0);
+    /* Use prepared statement via stmt_cache */
+    char stmt_name[64];
+    {
+      size_t h = 5381;
+      const unsigned char *sp = (const unsigned char *)sql;
+      while (*sp)
+        h = ((h << 5) + h) + *sp++;
+      snprintf(stmt_name, sizeof(stmt_name), "corm_%zx", h);
+    }
+
+    if (!corm_stmt_cache_get(db->stmt_cache, stmt_name)) {
+      PGresult *pp = PQprepare(handle, stmt_name, sql, param_count, NULL);
+      if (PQresultStatus(pp) != PGRES_COMMAND_OK) {
+        corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+        PQclear(pp);
+        free((void *)param_values);
+        free(param_lengths);
+        free(param_formats);
+        for (int i = 0; i < param_count; i++)
+          free(tmp_strs[i]);
+        free(tmp_strs);
+        return CORM_ERR_BACKEND;
+      }
+      PQclear(pp);
+      corm_stmt_cache_put(db->stmt_cache, stmt_name, strdup(stmt_name));
+    }
+
+    PGresult *pgres =
+        PQexecPrepared(handle, stmt_name, param_count, param_values,
+                       param_lengths, param_formats, 0);
 
     free((void *)param_values);
     free(param_lengths);
@@ -318,8 +349,35 @@ static corm_err_t pg_query(corm_t *db, const char *sql, corm_value_t *params,
       }
     }
 
-    pgres = PQexecParams(handle, sql, param_count, NULL, param_values,
-                         param_lengths, param_formats, 0);
+    /* Use prepared statement via stmt_cache */
+    char stmt_name[64];
+    {
+      size_t h = 5381;
+      const unsigned char *sp = (const unsigned char *)sql;
+      while (*sp)
+        h = ((h << 5) + h) + *sp++;
+      snprintf(stmt_name, sizeof(stmt_name), "corm_%zx", h);
+    }
+
+    if (!corm_stmt_cache_get(db->stmt_cache, stmt_name)) {
+      PGresult *pp = PQprepare(handle, stmt_name, sql, param_count, NULL);
+      if (PQresultStatus(pp) != PGRES_COMMAND_OK) {
+        corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+        PQclear(pp);
+        free((void *)param_values);
+        free(param_lengths);
+        free(param_formats);
+        for (int i = 0; i < param_count; i++)
+          free(tmp_strs[i]);
+        free(tmp_strs);
+        return CORM_ERR_BACKEND;
+      }
+      PQclear(pp);
+      corm_stmt_cache_put(db->stmt_cache, stmt_name, strdup(stmt_name));
+    }
+
+    pgres = PQexecPrepared(handle, stmt_name, param_count, param_values,
+                           param_lengths, param_formats, 0);
 
     free((void *)param_values);
     free(param_lengths);
