@@ -59,7 +59,7 @@ static void print_separator(const char *title) {
 /* ── Main ── */
 
 int main(void) {
-  corm_t *db = NULL;
+  CORM_AUTO_DB db = NULL;
   corm_err_t err;
 
   printf("╔══════════════════════════════════╗\n");
@@ -144,16 +144,17 @@ int main(void) {
 
   /* ── 10. Raw query ── */
   print_separator("Raw query (corm_raw)");
-  corm_result_t *res = NULL;
-  corm_raw(db, "SELECT * FROM users ORDER BY score DESC", &res);
-  if (res) {
-    corm_result_reset(res);
-    while (corm_result_next(res)) {
-      const char *name = corm_result_string(res, res->current_row, 1);
-      double score = corm_result_double(res, res->current_row, 3);
-      printf("   %-8s → %.1f\n", name ? name : "?", score);
+  {
+    CORM_AUTO_RESULT res = NULL;
+    corm_raw(db, "SELECT * FROM users ORDER BY score DESC", &res);
+    if (res) {
+      corm_result_reset(res);
+      while (corm_result_next(res)) {
+        const char *name = corm_result_string(res, res->current_row, 1);
+        double score = corm_result_double(res, res->current_row, 3);
+        printf("   %-8s → %.1f\n", name ? name : "?", score);
+      }
     }
-    corm_result_release(res);
   }
 
   /* ── 11. Soft delete ── */
@@ -171,26 +172,28 @@ int main(void) {
   printf("   Created %d articles\n", 2);
 
   /* Delete first article — triggers soft delete UPDATE */
-  corm_query_t *q = corm_query_new(db, &article_model);
-  /* Use literal value in WHERE (no params needed) */
-  corm_query_where(q, "id = 1");
-  int aff = 0;
-  corm_delete(q, &aff);
-  corm_query_free(q);
-  printf("   Soft-deleted article 1 (%d row(s) affected)\n", aff);
+  {
+    CORM_AUTO_QUERY q = corm_query_new(db, &article_model);
+    corm_query_where(q, "id = 1");
+    int aff = 0;
+    corm_delete(q, &aff);
+    printf("   Soft-deleted article 1 (%d row(s) affected)\n", aff);
+  }
 
   /* Verify soft delete */
-  corm_raw(db, "SELECT id, title, deleted_at FROM articles", &res);
-  if (res) {
-    corm_result_reset(res);
-    while (corm_result_next(res)) {
-      int id = (int)corm_result_int(res, res->current_row, 0);
-      const char *title = corm_result_string(res, res->current_row, 1);
-      const char *del = corm_result_string(res, res->current_row, 2);
-      printf("   [%d] %s — deleted_at=%s\n", id, title ? title : "?",
-             del && del[0] ? del : "(none)");
+  {
+    CORM_AUTO_RESULT res = NULL;
+    corm_raw(db, "SELECT id, title, deleted_at FROM articles", &res);
+    if (res) {
+      corm_result_reset(res);
+      while (corm_result_next(res)) {
+        int id = (int)corm_result_int(res, res->current_row, 0);
+        const char *title = corm_result_string(res, res->current_row, 1);
+        const char *del = corm_result_string(res, res->current_row, 2);
+        printf("   [%d] %s — deleted_at=%s\n", id, title ? title : "?",
+               del && del[0] ? del : "(none)");
+      }
     }
-    corm_result_release(res);
   }
 
   /* ── 12. Transaction ── */
@@ -220,15 +223,15 @@ int main(void) {
   printf("   Total users: %d\n", cnt);
 
   /* Use raw SQL for article count (corm_count filters soft-deleted) */
-  corm_raw(db, "SELECT COUNT(*) FROM articles", &res);
-  if (res && corm_result_next(res)) {
-    printf("   Total articles (raw): %lld\n",
-           (long long)corm_result_int(res, 0, 0));
+  {
+    CORM_AUTO_RESULT res = NULL;
+    corm_raw(db, "SELECT COUNT(*) FROM articles", &res);
+    if (res && corm_result_next(res)) {
+      printf("   Total articles (raw): %lld\n",
+             (long long)corm_result_int(res, 0, 0));
+    }
   }
-  corm_result_release(res);
 
-  /* ── Cleanup ── */
-  corm_close(db);
   printf("\n   Database saved to /tmp/corm_example.db\n");
   printf("\n╔══════════════════════════════════╗\n");
   printf("║   Example completed successfully ║\n");

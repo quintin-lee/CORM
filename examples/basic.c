@@ -28,7 +28,7 @@ static corm_model_t user_model = {
 };
 
 int main(void) {
-  corm_t *db = NULL;
+  CORM_AUTO_DB db = NULL;
   corm_err_t err;
 
   printf("╔══════════════════════════════════╗\n");
@@ -78,23 +78,24 @@ int main(void) {
 
   /* ── Query using raw SQL ── */
   printf("5. Querying records (raw SQL)...\n");
-  corm_result_t *res = NULL;
-  err = corm_raw(db, "SELECT * FROM users ORDER BY score DESC", &res);
-  if (err == CORM_OK && res) {
-    printf("   Found %d record(s):\n", res->row_count);
-    corm_result_reset(res);
-    int row_num = 1;
-    while (corm_result_next(res)) {
-      int id = (int)corm_result_int(res, res->current_row, 0);
-      const char *name = corm_result_string(res, res->current_row, 1);
-      int age = (int)corm_result_int(res, res->current_row, 2);
-      double score = corm_result_double(res, res->current_row, 3);
-      printf("   %d. [%d] %s — Age: %d, Score: %.1f\n", row_num++, id,
-             name ? name : "?", age, score);
+  {
+    CORM_AUTO_RESULT res = NULL;
+    err = corm_raw(db, "SELECT * FROM users ORDER BY score DESC", &res);
+    if (err == CORM_OK && res) {
+      printf("   Found %d record(s):\n", res->row_count);
+      corm_result_reset(res);
+      int row_num = 1;
+      while (corm_result_next(res)) {
+        int id = (int)corm_result_int(res, res->current_row, 0);
+        const char *name = corm_result_string(res, res->current_row, 1);
+        int age = (int)corm_result_int(res, res->current_row, 2);
+        double score = corm_result_double(res, res->current_row, 3);
+        printf("   %d. [%d] %s — Age: %d, Score: %.1f\n", row_num++, id,
+               name ? name : "?", age, score);
+      }
+    } else {
+      printf("   ⚠ Query returned code %d\n", err);
     }
-    corm_result_release(res);
-  } else {
-    printf("   ⚠ Query returned code %d\n", err);
   }
   printf("\n");
 
@@ -115,21 +116,19 @@ int main(void) {
   printf("\n");
 
   /* ── Final count ── */
-  res = NULL;
-  corm_raw(db, "SELECT COUNT(*) FROM users", &res);
-  if (res) {
-    printf("7. Total users in database: ");
-    corm_result_reset(res);
-    if (corm_result_next(res)) {
-      printf("%lld\n", (long long)corm_result_int(res, 0, 0));
+  {
+    CORM_AUTO_RESULT res = NULL;
+    corm_raw(db, "SELECT COUNT(*) FROM users", &res);
+    if (res) {
+      printf("7. Total users in database: ");
+      corm_result_reset(res);
+      if (corm_result_next(res)) {
+        printf("%lld\n", (long long)corm_result_int(res, 0, 0));
+      }
     }
-    corm_result_release(res);
   }
 
-  /* ── Close ── */
-  printf("\n8. Closing database...\n");
-  err = corm_close(db);
-  printf("   %s\n", err == CORM_OK ? "✓ Done" : "✗ Error closing");
+  /* ── Close (automatic via CORM_AUTO_DB) ── */
 
   printf("\n╔══════════════════════════════════╗\n");
   printf("║   CORM example completed.         ║\n");
