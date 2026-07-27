@@ -63,7 +63,7 @@ void test_pg_simple_query(void) {
     return;
   }
 
-  int id = res->rows[0][0].i;
+  int id = (int)res->rows[0][0].v.i;
   printf("PG inserted row with id=%d\n", id);
   corm_result_release(res);
 
@@ -79,8 +79,8 @@ void test_pg_simple_query(void) {
     return;
   }
 
-  const char *name = res->rows[0][1].s;
-  if (id == res->rows[0][0].i && strcmp(name, "integration_test") == 0) {
+  const char *name = res->rows[0][1].v.s;
+  if (id == (int)res->rows[0][0].v.i && strcmp(name, "integration_test") == 0) {
     printf("PG query verification passed: id=%d, name='%s'\n", id, name);
   } else {
     printf("PG query verification mismatch\n");

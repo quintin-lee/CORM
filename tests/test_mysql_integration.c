@@ -70,8 +70,8 @@ void test_mysql_simple_query(void) {
     return;
   }
 
-  int id = res->rows[0][0].i;
-  const char *name = res->rows[0][1].s;
+  int id = (int)res->rows[0][0].v.i;
+  const char *name = res->rows[0][1].v.s;
   if (id == 1 && strcmp(name, "integration_test") == 0) {
     printf("MySQL query verification passed: id=%d, name='%s'\n", id, name);
   } else {

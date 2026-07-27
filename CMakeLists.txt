@@ -56,8 +56,15 @@ if(CORM_ENABLE_CLANG_TIDY)
     )
     message(STATUS "clang-tidy: ${CLANG_TIDY}")
   else()
+    add_custom_target(check-tidy
+      COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy not found -- skipping"
+    )
     message(STATUS "clang-tidy: NOT FOUND — install clang-tidy to enable")
   endif()
+else()
+  add_custom_target(check-tidy
+    COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy option disabled -- skipping"
+  )
 endif()
 
 # ── Find dependencies ──
@@ -123,28 +130,6 @@ if(CLANG_FORMAT)
         COMMAND ${CLANG_FORMAT} --dry-run -Werror --style=file ${CORM_ALL_SOURCES}
         COMMENT "Checking source file formatting with clang-format"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    )
-endif()
-
-# ── Static Analysis (clang-tidy) ──
-option(CORM_ENABLE_CLANG_TIDY "Enable clang-tidy static analysis" OFF)
-if(CORM_ENABLE_CLANG_TIDY)
-    find_program(CLANG_TIDY clang-tidy)
-    if(CLANG_TIDY)
-        file(GLOB_RECURSE CORM_TIDY_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
-        add_custom_target(check-tidy
-            COMMAND ${CLANG_TIDY} ${CORM_TIDY_SOURCES} -- -I${CMAKE_CURRENT_SOURCE_DIR}/include -I${CMAKE_CURRENT_SOURCE_DIR}/src
-            COMMENT "Running clang-tidy static analysis"
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        )
-    else()
-        add_custom_target(check-tidy
-            COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy not found -- skipping"
-        )
-    endif()
-else()
-    add_custom_target(check-tidy
-        COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy option disabled -- skipping"
     )
 endif()
 

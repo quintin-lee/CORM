@@ -409,10 +409,10 @@ static corm_err_t mysql_stmt_query(corm_t *db, MYSQL *handle, const char *sql,
     /* Set up result bind buffers */
     MYSQL_BIND *result_bind =
         (MYSQL_BIND *)calloc((size_t)col_count, sizeof(MYSQL_BIND));
-    my_bool *is_null = (my_bool *)calloc((size_t)col_count, sizeof(my_bool));
+    char *is_null = (char *)calloc((size_t)col_count, sizeof(char));
     unsigned long *lengths =
         (unsigned long *)calloc((size_t)col_count, sizeof(unsigned long));
-    my_bool *errors = (my_bool *)calloc((size_t)col_count, sizeof(my_bool));
+    char *errors = (char *)calloc((size_t)col_count, sizeof(char));
     /* Per-column allocated buffer — freed after row copy */
     char **buffers = (char **)calloc((size_t)col_count, sizeof(char *));
     unsigned long *buf_lens =
@@ -434,9 +434,9 @@ static corm_err_t mysql_stmt_query(corm_t *db, MYSQL *handle, const char *sql,
     }
 
     for (int i = 0; i < col_count; i++) {
-      result_bind[i].is_null = &is_null[i];
+      result_bind[i].is_null = (void *)&is_null[i];
       result_bind[i].length = &lengths[i];
-      result_bind[i].error = &errors[i];
+      result_bind[i].error = (void *)&errors[i];
       /* Map CORM type → MySQL type for result binding */
       switch (res->column_types[i]) {
       case CORM_INT64:

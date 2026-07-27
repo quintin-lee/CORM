@@ -5,19 +5,21 @@
  * malformed input reach the builder.
  */
 
+#include "corm_pub.h"
+#include <sqlite3.h>
 #include <stddef.h>
 #include <string.h>
-#include <sqlite3.h>
-#include "corm_pub.h"
 
 #define MAX_FIELD_LEN 2048
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
-  if (size == 0) return 0;
+  if (size == 0)
+    return 0;
   size_t safe_size = (size > MAX_FIELD_LEN) ? MAX_FIELD_LEN : size;
 
   sqlite3 *handle = NULL;
-  if (sqlite3_open(":memory:", &handle) != SQLITE_OK) return 0;
+  if (sqlite3_open(":memory:", &handle) != SQLITE_OK)
+    return 0;
 
   corm_init();
 
@@ -28,7 +30,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     return 0;
   }
 
-  const char *create = "CREATE TABLE IF NOT EXISTS test_data(id INTEGER PRIMARY KEY, name TEXT, content TEXT)";
+  const char *create = "CREATE TABLE IF NOT EXISTS test_data(id INTEGER "
+                       "PRIMARY KEY, name TEXT, content TEXT)";
   corm_raw(db, create, NULL);
 
   char where_buf[MAX_FIELD_LEN];
@@ -49,7 +52,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   corm_result_t *res = NULL;
   corm_find(q, &res);
 
-  if (res) corm_result_release(res);
+  if (res)
+    corm_result_release(res);
   corm_query_free(q);
   corm_close(db);
   sqlite3_close(handle);

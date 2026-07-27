@@ -1,18 +1,20 @@
 /* fuzzers/fuzz_dialect.c — fuzz entry point for dialect.c */
 
+#include "corm_pub.h"
 #include <stddef.h>
 #include <string.h>
-#include "corm_pub.h"
 
 /* Fuzzer entry point: exercise corm_dialect_quote and
  * corm_dialect_placeholder_str with random data. */
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
-  if (size == 0) return 0;
+  if (size == 0)
+    return 0;
 
   /* Make the input null-terminated for safe string handling */
   size_t safe_size = size + 1;
   char *copy = (char *)malloc(safe_size);
-  if (!copy) return 0;
+  if (!copy)
+    return 0;
   memcpy(copy, data, size);
   copy[size] = '\0';
 
