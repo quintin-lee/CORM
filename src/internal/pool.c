@@ -68,6 +68,8 @@ retry_acquire:
     corm_t *db = node->db;
     free(node);
 
+    pthread_mutex_unlock(&pool->lock);
+
     /* Check conn_max_lifetime_ms before reusing */
     bool expired = false;
     if (pool->config.conn_max_lifetime_ms > 0) {
@@ -82,14 +84,12 @@ retry_acquire:
 
     if (expired) {
       corm_close(db);
+      pthread_mutex_lock(&pool->lock);
       pool->current_open--;
       pthread_cond_signal(&pool->cond);
       pthread_mutex_unlock(&pool->lock);
       goto retry_acquire;
     }
-
-    /* Unlock before performing I/O (ping check) */
-    pthread_mutex_unlock(&pool->lock);
 
     if (corm_ping(db) == CORM_OK) {
       *out_db = db;
