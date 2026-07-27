@@ -1,5 +1,6 @@
 #include "pool.h"
 #include "corm_internal.h"
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -47,7 +48,11 @@ retry_acquire:
         ts.tv_nsec -= 1000000000;
       }
       int rc = pthread_cond_timedwait(&pool->cond, &pool->lock, &ts);
-      if (rc != 0 && !pool->idle_head) {
+      if (rc == ETIMEDOUT && !pool->idle_head) {
+        pthread_mutex_unlock(&pool->lock);
+        return CORM_ERR_TIMEOUT;
+      }
+      if (rc != 0 && rc != ETIMEDOUT && !pool->idle_head) {
         pthread_mutex_unlock(&pool->lock);
         return CORM_ERR_GENERIC;
       }

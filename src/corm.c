@@ -387,6 +387,8 @@ const char *corm_err_string(corm_err_t err) {
     return "Out of bounds";
   case CORM_ERR_MISMATCH:
     return "Mismatch";
+  case CORM_ERR_TIMEOUT:
+    return "Timeout";
   default:
     return "Unknown error";
   }
