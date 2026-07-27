@@ -1,6 +1,14 @@
 #ifndef CORM_TYPES_H
 #define CORM_TYPES_H
 
+#ifdef __cplusplus
+extern "C" {
+
+#ifdef __cplusplus
+}
+#endif
+#endif
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

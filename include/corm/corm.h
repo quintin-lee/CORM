@@ -1,6 +1,10 @@
 #ifndef CORM_H
 #define CORM_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include "corm/backend.h"
 #include "corm/config.h"
 #include "corm/model.h"
@@ -206,4 +210,7 @@ static inline void corm_auto_db_cleanup(corm_t **dbp) {
 #define CORM_AUTO_DB corm_t *__attribute__((cleanup(corm_auto_db_cleanup)))
 #endif
 
+#ifdef __cplusplus
+}
+#endif
 #endif /* CORM_H */

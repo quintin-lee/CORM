@@ -1,6 +1,10 @@
 #ifndef CORM_RESULT_H
 #define CORM_RESULT_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include "types.h"
 
 /** Query result set. Use corm_result_release() when done. */
@@ -65,6 +69,10 @@ static inline void corm_auto_result_cleanup(corm_result_t **rp) {
 /** Automatic RAII cleanup macro for result set pointers. */
 #define CORM_AUTO_RESULT                                                       \
   corm_result_t *__attribute__((cleanup(corm_auto_result_cleanup)))
+
+#ifdef __cplusplus
+}
+#endif
 #endif
 
 #endif /* CORM_RESULT_H */

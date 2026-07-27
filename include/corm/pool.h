@@ -1,6 +1,10 @@
 #ifndef CORM_PUBLIC_POOL_H
 #define CORM_PUBLIC_POOL_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include "config.h"
 #include "types.h"
 
@@ -52,6 +56,10 @@ static inline void corm_auto_pool_cleanup(corm_pool_t **pp) {
 /** Automatic RAII cleanup macro for pool handles. */
 #define CORM_AUTO_POOL                                                         \
   corm_pool_t *__attribute__((cleanup(corm_auto_pool_cleanup)))
+
+#ifdef __cplusplus
+}
+#endif
 #endif
 
 #endif /* CORM_PUBLIC_POOL_H */

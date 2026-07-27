@@ -218,6 +218,17 @@ static const char *isolation_level_sql(corm_isolation_level_t level) {
 corm_err_t corm_set_isolation(corm_t *db, corm_isolation_level_t level) {
   if (!db || !db->backend)
     return CORM_ERR_NULL;
+
+  /* SQLite does not support SET TRANSACTION ISOLATION LEVEL syntax;
+   * its isolation model is based on transaction type
+   * (DEFERRED/IMMEDIATE/EXCLUSIVE). Return an error for SQLite to avoid
+   * misleading usage. */
+  if (db->backend->type == CORM_BACKEND_SQLITE) {
+    corm_set_err_msg(
+        db, "SQLite does not support explicit isolation level setting");
+    return CORM_ERR_BACKEND;
+  }
+
   const char *sql = isolation_level_sql(level);
   if (!sql) {
     corm_set_err_msg(db, "Invalid isolation level: %d", level);

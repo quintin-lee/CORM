@@ -1,6 +1,10 @@
 #ifndef CORM_QUERY_H
 #define CORM_QUERY_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include "internal/strbuf.h"
 #include "model.h"
 #include "result.h"
@@ -136,6 +140,10 @@ static inline void corm_auto_query_cleanup(corm_query_t **qp) {
 /** Automatic RAII cleanup macro for query builder pointers. */
 #define CORM_AUTO_QUERY                                                        \
   corm_query_t *__attribute__((cleanup(corm_auto_query_cleanup)))
+
+#ifdef __cplusplus
+}
+#endif
 #endif
 
 #endif /* CORM_QUERY_H */

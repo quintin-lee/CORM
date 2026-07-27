@@ -1,6 +1,14 @@
 #ifndef CORM_MODEL_H
 #define CORM_MODEL_H
 
+#ifdef __cplusplus
+extern "C" {
+
+#ifdef __cplusplus
+}
+#endif
+#endif
+
 #include "types.h"
 #include <stddef.h>
 

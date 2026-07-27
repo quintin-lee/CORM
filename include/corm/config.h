@@ -1,6 +1,14 @@
 #ifndef CORM_CONFIG_H
 #define CORM_CONFIG_H
 
+#ifdef __cplusplus
+extern "C" {
+
+#ifdef __cplusplus
+}
+#endif
+#endif
+
 #include <stdbool.h>
 #include <stdint.h>
 
