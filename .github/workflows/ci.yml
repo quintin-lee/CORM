@@ -16,10 +16,10 @@ jobs:
     strategy:
       matrix:
         config:
-          - { name: "gcc (Release)",       cc: gcc,   build_type: Release, asan: OFF }
-          - { name: "clang (Release)",     cc: clang, build_type: Release, asan: OFF }
-          - { name: "gcc (Debug + ASAN)",  cc: gcc,   build_type: Debug,   asan: ON  }
-          - { name: "clang (Debug + ASAN)",cc: clang, build_type: Debug,   asan: ON  }
+          - { name: "gcc (Release)",       cc: gcc,   build_type: Release, asan: OFF, ubsan: OFF }
+          - { name: "clang (Release)",     cc: clang, build_type: Release, asan: OFF, ubsan: OFF }
+          - { name: "gcc (Debug + ASAN)",  cc: gcc,   build_type: Debug,   asan: ON,  ubsan: ON  }
+          - { name: "clang (Debug + ASAN)",cc: clang, build_type: Debug,   asan: ON,  ubsan: ON  }
     steps:
       - uses: actions/checkout@v4
 
@@ -39,6 +39,7 @@ jobs:
           -DCORM_BUILD_TESTS=ON
           -DCORM_BUILD_EXAMPLES=ON
           -DCORM_ENABLE_ASAN=${{ matrix.config.asan }}
+          -DCORM_ENABLE_UBSAN=${{ matrix.config.ubsan }}
 
       - name: Build
         run: cmake --build build --parallel $(nproc)
@@ -46,6 +47,31 @@ jobs:
       - name: Run tests
         working-directory: build
         run: ctest --output-on-failure --timeout 30
+
+  clang-tidy:
+    name: Static analysis (clang-tidy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsqlite3-dev clang-tidy
+
+      - name: Configure CMake
+        run: >
+          cmake -B build
+          -DCMAKE_C_COMPILER=clang
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCORM_WITH_SQLITE3=ON
+          -DCORM_WITH_MYSQL=OFF
+          -DCORM_WITH_POSTGRES=OFF
+          -DCORM_BUILD_TESTS=ON
+          -DCORM_ENABLE_CLANG_TIDY=ON
+
+      - name: Run clang-tidy
+        run: cmake --build build --target check-tidy
 
   lint:
     name: Format check

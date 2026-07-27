@@ -9,23 +9,54 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# ── Options ──
-option(CORM_WITH_SQLITE3  "Build with SQLite3 support"  ON)
-option(CORM_WITH_MYSQL    "Build with MySQL support"    ON)
-option(CORM_WITH_POSTGRES "Build with PostgreSQL support" ON)
-option(CORM_BUILD_TESTS   "Build tests"                 ON)
-option(CORM_BUILD_EXAMPLES "Build examples"             ON)
-option(CORM_ENABLE_ASAN    "Enable AddressSanitizer"     OFF)
+# ── Source file list (for formatting / linting) ──
+file(GLOB_RECURSE CORM_ALL_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/*.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/corm/*.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/examples/*.c
+)
 
+# ── Options ──
+option(CORM_WITH_SQLITE3  "Build with SQLite3 support"           ON)
+option(CORM_WITH_MYSQL    "Build with MySQL support"             ON)
+option(CORM_WITH_POSTGRES "Build with PostgreSQL support"        ON)
+option(CORM_BUILD_TESTS   "Build tests"                          ON)
+option(CORM_BUILD_EXAMPLES "Build examples"                      ON)
+option(CORM_ENABLE_ASAN    "Enable AddressSanitizer"             OFF)
+option(CORM_ENABLE_UBSAN   "Enable UndefinedBehaviorSanitizer"   OFF)
+option(CORM_ENABLE_CLANG_TIDY "Enable clang-tidy static analysis" OFF)
+
+# ── Sanitizers (ASan / UBSan) ──
+set(CORM_SANITIZE_LIST "")
 if(CORM_ENABLE_ASAN)
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=address -fno-omit-frame-pointer")
-    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=address")
-    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -fsanitize=address")
-    execute_process(COMMAND gcc -print-file-name=libasan.so OUTPUT_VARIABLE ASAN_LIB_PATH OUTPUT_STRIP_TRAILING_WHITESPACE)
-    if(ASAN_LIB_PATH)
-        set(ENV{LD_PRELOAD} "${ASAN_LIB_PATH}")
-    endif()
-    message(STATUS "AddressSanitizer: ENABLED (${ASAN_LIB_PATH})")
+  set(CORM_SANITIZE_LIST "${CORM_SANITIZE_LIST},address")
+endif()
+if(CORM_ENABLE_UBSAN)
+  set(CORM_SANITIZE_LIST "${CORM_SANITIZE_LIST},undefined")
+endif()
+if(CORM_SANITIZE_LIST)
+  string(REGEX REPLACE "^," "" CORM_SANITIZE_LIST "${CORM_SANITIZE_LIST}")
+  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=${CORM_SANITIZE_LIST} -fno-omit-frame-pointer")
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=${CORM_SANITIZE_LIST}")
+  set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -fsanitize=${CORM_SANITIZE_LIST}")
+  message(STATUS "Sanitizers: ${CORM_SANITIZE_LIST}")
+endif()
+
+# ── clang-tidy static analysis ──
+if(CORM_ENABLE_CLANG_TIDY)
+  find_program(CLANG_TIDY clang-tidy)
+  if(CLANG_TIDY)
+    add_custom_target(check-tidy
+      COMMAND ${CLANG_TIDY} -p ${CMAKE_BINARY_DIR} --quiet ${CORM_ALL_SOURCES}
+      COMMENT "Running clang-tidy static analysis"
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    message(STATUS "clang-tidy: ${CLANG_TIDY}")
+  else()
+    message(STATUS "clang-tidy: NOT FOUND — install clang-tidy to enable")
+  endif()
 endif()
 
 # ── Find dependencies ──
@@ -81,22 +112,14 @@ endif()
 # ── Formatting ──
 find_program(CLANG_FORMAT clang-format)
 if(CLANG_FORMAT)
-    file(GLOB_RECURSE CORM_FORMAT_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/*.h
-        ${CMAKE_CURRENT_SOURCE_DIR}/include/corm/*.h
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/examples/*.c
-    )
-
     add_custom_target(format
-        COMMAND ${CLANG_FORMAT} -i --style=file ${CORM_FORMAT_SOURCES}
+        COMMAND ${CLANG_FORMAT} -i --style=file ${CORM_ALL_SOURCES}
         COMMENT "Formatting all source files with clang-format"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     )
 
     add_custom_target(check-format
-        COMMAND ${CLANG_FORMAT} --dry-run -Werror --style=file ${CORM_FORMAT_SOURCES}
+        COMMAND ${CLANG_FORMAT} --dry-run -Werror --style=file ${CORM_ALL_SOURCES}
         COMMENT "Checking source file formatting with clang-format"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     )

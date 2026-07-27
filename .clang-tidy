@@ -1,0 +1,23 @@
+---
+Checks: >
+  clang-diagnostic-*,
+  clang-analyzer-*,
+  bugprone-*,
+  performance-*,
+  readability-*,
+  modernize-*,
+  -modernize-use-trailing-return-type,
+  -modernize-return-braced-init-list,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  -readability-function-cognitive-complexity,
+  -readability-redundant-inline,
+  -readability-avoid-const-params-in-decls,
+  -bugprone-reserved-identifier,
+  -bugprone-suspicious-missing-comma,
+  -clang-analyzer-optin.performance.Padding,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+WarningsAsErrors: >
+  clang-diagnostic-*,
+  clang-analyzer-*
+...
