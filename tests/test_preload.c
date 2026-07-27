@@ -1,6 +1,7 @@
 #include "corm/corm.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 #ifdef __GNUC__
 #pragma GCC diagnostic push
@@ -39,12 +40,21 @@ static corm_field_t user_fields[] = {
     CORM_FIELD(PreloadUser, name, CORM_STRING, 0, NULL),
 };
 
+static corm_relation_t user_relations[] = {
+    {.name = "preload_orders",
+     .type = CORM_REL_HAS_MANY,
+     .target_table = "preload_orders",
+     .foreign_key = "user_id"},
+};
+
 static corm_model_t user_model = {
     .table_name = "preload_users",
     .struct_size = sizeof(PreloadUser),
     .fields = user_fields,
     .field_count = 2,
     .primary_key = &user_fields[0],
+    .relations = user_relations,
+    .relation_count = 1,
 };
 
 void test_relation_preload(void) {
@@ -71,6 +81,13 @@ void test_relation_preload(void) {
   corm_err_t err = corm_find(q, &res);
   assert(err == CORM_OK);
   assert(res->row_count == 1);
+
+  /* Verify preloaded orders for the first user */
+  corm_result_t *orders = corm_result_preloaded(res, 0);
+  assert(orders != NULL);
+  assert(orders->row_count == 2);
+  assert(strcmp(corm_result_string(orders, 0, 1), "Book") == 0);
+  assert(strcmp(corm_result_string(orders, 1, 1), "Pen") == 0);
 
   corm_result_release(res);
   corm_query_free(q);
