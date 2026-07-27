@@ -180,4 +180,19 @@ extern void corm_dialect_placeholder_str(corm_backend_type_t backend, int index,
 extern corm_err_t corm_build_sql(corm_query_t *q, corm_strbuf_t *sql,
                                  corm_backend_type_t bt);
 
+/* ── RAII Scope-Guard Macros ── */
+
+/** RAII scope guard cleanup function for corm_t pointers (corm_close). */
+static inline void corm_auto_db_cleanup(corm_t **dbp) {
+  if (dbp && *dbp) {
+    corm_close(*dbp);
+    *dbp = NULL;
+  }
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+/** Automatic RAII cleanup macro for database connection pointers. */
+#define CORM_AUTO_DB corm_t *__attribute__((cleanup(corm_auto_db_cleanup)))
+#endif
+
 #endif /* CORM_H */

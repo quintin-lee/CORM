@@ -38,4 +38,20 @@ extern corm_err_t corm_pool_release(corm_pool_t *pool, struct corm *db);
  * @param pool Pool handle (may be NULL) */
 extern void corm_pool_destroy(corm_pool_t *pool);
 
+/* ── RAII Scope-Guard Macros ── */
+
+/** RAII scope guard cleanup function for corm_pool_t pointers. */
+static inline void corm_auto_pool_cleanup(corm_pool_t **pp) {
+  if (pp && *pp) {
+    corm_pool_destroy(*pp);
+    *pp = NULL;
+  }
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+/** Automatic RAII cleanup macro for pool handles. */
+#define CORM_AUTO_POOL                                                         \
+  corm_pool_t *__attribute__((cleanup(corm_auto_pool_cleanup)))
+#endif
+
 #endif /* CORM_PUBLIC_POOL_H */
