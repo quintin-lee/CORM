@@ -35,7 +35,16 @@ struct corm {
   void *logger_user_data;
   corm_stmt_cache_t *stmt_cache;
   int64_t created_at_ms; /**< Monotonic timestamp at open, for
-                            conn_max_lifetime_ms */
+                             conn_max_lifetime_ms */
+
+  /* Custom memory allocator per connection (NULL = use global default) */
+  corm_malloc_fn malloc_fn;
+  corm_realloc_fn realloc_fn;
+  corm_free_fn free_fn;
+  corm_strdup_fn strdup_fn;
+
+  /* Track which pool owns this connection (for deadlock detection) */
+  corm_pool_t *owning_pool;
 };
 
 /** Set db->err_msg with truncation marker ("...") if the formatted message

@@ -125,6 +125,14 @@ extern corm_err_t corm_register_model(corm_t *db, corm_model_t *model);
 extern corm_err_t corm_dsn_parse(const char *dsn, corm_backend_type_t *out_type,
                                  const char **out_body);
 
+/** Set custom memory allocator for a specific connection.
+ *  If NULL, falls back to the global default allocator set via
+ * corm_set_allocator(). */
+extern void corm_set_connection_allocator(corm_t *db, corm_malloc_fn malloc_fn,
+                                          corm_realloc_fn realloc_fn,
+                                          corm_free_fn free_fn,
+                                          corm_strdup_fn strdup_fn);
+
 /** Find a registered model by table name. Returns NULL if not found. */
 extern corm_model_t *corm_find_model(corm_t *db, const char *table_name);
 

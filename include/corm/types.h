@@ -34,6 +34,7 @@ typedef enum {
   CORM_ERR_BOUNDS = -8,   /**< Index or array out of bounds */
   CORM_ERR_MISMATCH = -9, /**< Schema or model mismatch */
   CORM_ERR_TIMEOUT = -10, /**< Operation timed out (e.g. pool acquire) */
+  CORM_ERR_NESTED = -11,  /**< Recursive/nested operation not allowed */
 } corm_err_t;
 
 /** Supported database backends. */

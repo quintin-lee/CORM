@@ -34,7 +34,16 @@ corm_err_t corm_pool_acquire(corm_pool_t *pool, corm_t **out_db) {
     return CORM_ERR_NULL;
 
 retry_acquire:
-  pthread_mutex_lock(&pool->lock);
+  /* Try non-blocking lock to detect nested/reentrant calls from same thread */
+  int rc = pthread_mutex_trylock(&pool->lock);
+  if (rc == EBUSY) {
+    /* Same thread already holds the pool lock -> potential deadlock situation
+     */
+    return CORM_ERR_NESTED;
+  } else if (rc != 0) {
+    /* Other unexpected error */
+    return CORM_ERR_GENERIC;
+  }
 
   while (!pool->idle_head && pool->config.max_open_conns > 0 &&
          pool->current_open >= pool->config.max_open_conns) {
@@ -97,6 +106,7 @@ retry_acquire:
     }
 
     if (corm_ping(db) == CORM_OK) {
+      db->owning_pool = pool;
       *out_db = db;
       return CORM_OK;
     }
@@ -125,6 +135,7 @@ retry_acquire:
   } while (++retried < 3);
 
   if (err == CORM_OK) {
+    db->owning_pool = pool;
     *out_db = db;
     return CORM_OK;
   }
@@ -140,6 +151,12 @@ retry_acquire:
 corm_err_t corm_pool_release(corm_pool_t *pool, corm_t *db) {
   if (!pool || !db)
     return CORM_ERR_NULL;
+
+  /* Clear the owning_pool reference if this db belongs to this pool */
+  if (db->owning_pool == pool) {
+    db->owning_pool = NULL;
+  }
+
   pthread_mutex_lock(&pool->lock);
 
   int64_t now_ms = 0;

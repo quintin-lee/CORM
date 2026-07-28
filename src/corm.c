@@ -86,6 +86,13 @@ corm_err_t corm_open_with_config(const char *dsn, corm_config_t config,
   db->err_msg[0] = '\0';
   db->err_sql[0] = '\0';
 
+  /* Initialize per-connection allocators to global defaults */
+  db->malloc_fn = g_malloc_fn;
+  db->realloc_fn = g_realloc_fn;
+  db->free_fn = g_free_fn;
+  db->strdup_fn = g_strdup_fn;
+  db->owning_pool = NULL;
+
   /* Init model registry */
   corm_err_t err = corm_model_registry_init(&db->registry);
   if (err) {
@@ -412,6 +419,20 @@ corm_err_t corm_last_error(corm_t *db, char *buf, size_t bufsz) {
            db->err_msg[0] ? db->err_msg : "no details",
            db->err_sql[0] ? db->err_sql : "none");
   return db->last_err;
+}
+
+/** Set custom memory allocator for a specific connection.
+ *  If any function is NULL, the corresponding global default is used. */
+void corm_set_connection_allocator(corm_t *db, corm_malloc_fn malloc_fn,
+                                   corm_realloc_fn realloc_fn,
+                                   corm_free_fn free_fn,
+                                   corm_strdup_fn strdup_fn) {
+  if (!db)
+    return;
+  db->malloc_fn = malloc_fn ? malloc_fn : g_malloc_fn;
+  db->realloc_fn = realloc_fn ? realloc_fn : g_realloc_fn;
+  db->free_fn = free_fn ? free_fn : g_free_fn;
+  db->strdup_fn = strdup_fn ? strdup_fn : g_strdup_fn;
 }
 
 /* ── Backend initialization ── */
