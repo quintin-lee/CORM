@@ -143,6 +143,7 @@ set(CORM_SOURCES
     src/builder.c
     src/dialect.c
     src/datetime.c
+    src/migrator.c
     src/backend/backend.c
     src/backend/sqlite3.c
     src/backend/mysql.c
@@ -216,6 +217,10 @@ if(CORM_BUILD_TESTS)
         add_executable(test_upsert tests/test_upsert.c)
         target_link_libraries(test_upsert corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_upsert COMMAND test_upsert)
+
+        add_executable(test_migrator tests/test_migrator.c)
+        target_link_libraries(test_migrator corm ${CORM_EXTRA_LIBS})
+        add_test(NAME test_migrator COMMAND test_migrator)
 
         add_executable(test_query tests/test_query.c)
         target_link_libraries(test_query corm ${CORM_EXTRA_LIBS})

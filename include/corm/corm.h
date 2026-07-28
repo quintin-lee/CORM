@@ -7,6 +7,7 @@ extern "C" {
 
 #include "corm/backend.h"
 #include "corm/config.h"
+#include "corm/migrator.h"
 #include "corm/model.h"
 #include "corm/pool.h"
 #include "corm/query.h"
