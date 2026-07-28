@@ -159,6 +159,16 @@ bool corm_result_is_null(corm_result_t *r, int row, int col) {
   return !v || v->is_null;
 }
 
+/** Get a JSON or JSONB string value from the result set.
+ *  The caller must NOT free the returned pointer; it belongs to the result row.
+ */
+const char *corm_result_json(corm_result_t *r, int row, int col) {
+  corm_value_t *v = corm_result_value(r, row, col);
+  if (!v || v->is_null || (v->type != CORM_JSON && v->type != CORM_JSONB))
+    return NULL;
+  return v->v.s;
+}
+
 corm_result_t *corm_result_preloaded(corm_result_t *r, int row) {
   if (!r || !r->preloaded || row < 0 || row >= r->row_count)
     return NULL;

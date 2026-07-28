@@ -53,6 +53,11 @@ extern bool corm_result_bool(corm_result_t *r, int row, int col);
 /** Return true if the value at (row, col) is SQL NULL. */
 extern bool corm_result_is_null(corm_result_t *r, int row, int col);
 
+/** Get JSON/JSONB string value from result column. Returns NULL if not JSON
+ * type. The caller must NOT free the returned pointer; it belongs to the result
+ * row. */
+extern const char *corm_result_json(corm_result_t *r, int row, int col);
+
 /** Return the preloaded relation result for a given row, or NULL if no
  *  preloaded data exists or the row index is out of range. */
 extern corm_result_t *corm_result_preloaded(corm_result_t *r, int row);
