@@ -476,6 +476,165 @@ static void test_batch_create_multirow(void) {
   corm_close(db);
 }
 
+/* ── RETURNING clause tests ── */
+
+typedef struct {
+  int id;
+  char label[64];
+  int val;
+} RetRec;
+
+static corm_field_t ret_fields[] = {
+    CORM_FIELD(RetRec, id, CORM_INT, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC,
+               NULL),
+    CORM_FIELD(RetRec, label, CORM_STRING, 0, NULL),
+    CORM_FIELD(RetRec, val, CORM_INT, 0, NULL),
+};
+
+static corm_model_t ret_model = {
+    .table_name = "ret_test",
+    .struct_size = sizeof(RetRec),
+    .fields = ret_fields,
+    .field_count = 3,
+    .primary_key = &ret_fields[0],
+};
+
+static void test_returning_insert(void) {
+  corm_t *db = NULL;
+  corm_err_t err = corm_open("sqlite3://:memory:", &db);
+  if (err != CORM_OK) {
+    TEST("returning INSERT via query builder");
+    printf("SKIP (no sqlite3 backend)\n");
+    PASS();
+    return;
+  }
+
+  corm_register_model(db, &ret_model);
+  corm_model_t *models[] = {&ret_model};
+  corm_auto_migrate(db, models, 1);
+
+  TEST("returning INSERT produces valid SQL and returns id");
+  corm_query_t *q = corm_query_new(db, &ret_model);
+  corm_query_returning(q, "id");
+  RetRec rec = {.label = "returning-test", .val = 42};
+  int64_t inserted_id = -1;
+  err = corm_create(q, &rec, &inserted_id);
+  assert(err == CORM_OK);
+  assert(inserted_id == 1);
+  corm_query_free(q);
+
+  /* Verify row exists */
+  RetRec fetched;
+  memset(&fetched, 0, sizeof(fetched));
+  err = corm_find_one(db, &ret_model, "id = 1", &fetched);
+  assert(err == CORM_OK);
+  assert(strcmp(fetched.label, "returning-test") == 0);
+  assert(fetched.val == 42);
+
+  corm_close(db);
+  PASS();
+}
+
+static void test_returning_update(void) {
+  corm_t *db = NULL;
+  corm_err_t err = corm_open("sqlite3://:memory:", &db);
+  if (err != CORM_OK) {
+    TEST("returning UPDATE via query builder");
+    printf("SKIP (no sqlite3 backend)\n");
+    PASS();
+    return;
+  }
+
+  corm_register_model(db, &ret_model);
+  corm_model_t *models[] = {&ret_model};
+  corm_auto_migrate(db, models, 1);
+
+  RetRec rec = {.label = "original", .val = 10};
+  corm_create_one(db, &ret_model, &rec, NULL);
+
+  TEST("returning UPDATE produces valid SQL");
+  corm_query_t *q = corm_query_new(db, &ret_model);
+  corm_query_set(q, "val", ((corm_value_t){.type = CORM_INT, .v.i = 99}));
+  corm_query_set(q, "label",
+                 ((corm_value_t){.type = CORM_STRING, .v.s = "updated"}));
+  corm_query_where(q, "id = ?");
+  corm_query_bind(q, ((corm_value_t){.type = CORM_INT, .v.i = 1}));
+  corm_query_returning(q, "id, val");
+  int affected = 0;
+  err = corm_update(q, &affected);
+  assert(err == CORM_OK);
+  assert(affected == 1);
+  corm_query_free(q);
+
+  /* Verify via SELECT */
+  RetRec fetched;
+  memset(&fetched, 0, sizeof(fetched));
+  err = corm_find_one(db, &ret_model, "id = 1", &fetched);
+  assert(err == CORM_OK);
+  assert(strcmp(fetched.label, "updated") == 0);
+  assert(fetched.val == 99);
+
+  corm_close(db);
+  PASS();
+}
+
+static void test_returning_delete(void) {
+  corm_t *db = NULL;
+  corm_err_t err = corm_open("sqlite3://:memory:", &db);
+  if (err != CORM_OK) {
+    TEST("returning DELETE via query builder");
+    printf("SKIP (no sqlite3 backend)\n");
+    PASS();
+    return;
+  }
+
+  corm_register_model(db, &ret_model);
+  corm_model_t *models[] = {&ret_model};
+  corm_auto_migrate(db, models, 1);
+
+  RetRec rec = {.label = "delete-me", .val = 7};
+  corm_create_one(db, &ret_model, &rec, NULL);
+
+  TEST("returning DELETE produces valid SQL");
+  corm_query_t *q = corm_query_new(db, &ret_model);
+  corm_query_where(q, "id = ?");
+  corm_query_bind(q, ((corm_value_t){.type = CORM_INT, .v.i = 1}));
+  corm_query_returning(q, "*");
+  int affected = 0;
+  err = corm_delete(q, &affected);
+  assert(err == CORM_OK);
+  assert(affected == 1);
+  corm_query_free(q);
+
+  /* Verify deletion */
+  RetRec fetched;
+  memset(&fetched, 0, sizeof(fetched));
+  err = corm_find_one(db, &ret_model, "id = 1", &fetched);
+  assert(err != CORM_OK);
+
+  corm_close(db);
+  PASS();
+}
+
+static void test_returning_clear(void) {
+  TEST("corm_query_returning with NULL clears the clause");
+  corm_t *db = NULL;
+  corm_err_t err = corm_open("sqlite3://:memory:", &db);
+  if (err != CORM_OK) {
+    PASS();
+    return;
+  }
+
+  corm_query_t *q = corm_query_new(db, NULL);
+  corm_query_returning(q, "id");
+  assert(q->returning.len > 0);
+  corm_query_returning(q, NULL);
+  assert(q->returning.len == 0);
+  corm_query_free(q);
+  corm_close(db);
+  PASS();
+}
+
 int main(void) {
   printf("CORM API Tests\n");
   printf("══════════════\n\n");
@@ -486,6 +645,10 @@ int main(void) {
   test_find_one();
   test_count();
   test_batch_create_multirow();
+  test_returning_insert();
+  test_returning_update();
+  test_returning_delete();
+  test_returning_clear();
 
   printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
   return tests_failed > 0 ? 1 : 0;

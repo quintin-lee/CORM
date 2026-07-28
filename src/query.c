@@ -87,6 +87,7 @@ corm_query_t *corm_query_new(corm_t *db, corm_model_t *model) {
   corm_strbuf_init(&q->set_clause);
   corm_strbuf_init(&q->conflict_cols);
   corm_strbuf_init(&q->conflict_action);
+  corm_strbuf_init(&q->returning);
   return q;
 }
 
@@ -102,6 +103,7 @@ void corm_query_free(corm_query_t *q) {
   corm_strbuf_free(&q->set_clause);
   corm_strbuf_free(&q->conflict_cols);
   corm_strbuf_free(&q->conflict_action);
+  corm_strbuf_free(&q->returning);
   for (int i = 0; i < q->param_count; i++)
     corm_param_free(&q->params[i]);
   free(q->params);
@@ -128,6 +130,7 @@ void corm_query_reset(corm_query_t *q) {
   corm_strbuf_clear(&q->set_clause);
   corm_strbuf_clear(&q->conflict_cols);
   corm_strbuf_clear(&q->conflict_action);
+  corm_strbuf_clear(&q->returning);
 }
 
 corm_query_t *corm_query_op(corm_query_t *q, corm_query_op_t op) {
@@ -460,6 +463,16 @@ corm_query_t *corm_query_on_conflict(corm_query_t *q,
   }
   if (action) {
     corm_strbuf_append(&q->conflict_action, action);
+  }
+  return q;
+}
+
+corm_query_t *corm_query_returning(corm_query_t *q, const char *columns) {
+  if (!q)
+    return q;
+  corm_strbuf_clear(&q->returning);
+  if (columns) {
+    corm_strbuf_append(&q->returning, columns);
   }
   return q;
 }

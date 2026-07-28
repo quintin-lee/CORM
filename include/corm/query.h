@@ -43,6 +43,10 @@ struct corm_query {
   corm_strbuf_t
       conflict_action; /**< Action clause: "DO NOTHING", "DO UPDATE SET ...", or
                           "ON DUPLICATE KEY UPDATE ..." (dialect-raw) */
+
+  /* ── RETURNING clause ── */
+  corm_strbuf_t returning; /**< RETURNING columns (e.g. "id", "*"). Empty =
+                              none. Supported: SQLite 3.35+, PostgreSQL. */
 };
 typedef struct corm_query corm_query_t;
 
@@ -125,6 +129,10 @@ extern corm_query_t *corm_query_set_raw(corm_query_t *q, const char *clause);
 /** Preload relation by table name for eager loading. */
 extern corm_query_t *corm_query_preload(corm_query_t *q,
                                         const char *relation_name);
+/** Add a RETURNING clause to INSERT/UPDATE/DELETE.
+ *  \p columns is a comma-separated list of column names or "*".
+ *  Pass NULL to clear the clause. Supported: SQLite 3.35+, PostgreSQL. */
+extern corm_query_t *corm_query_returning(corm_query_t *q, const char *columns);
 /** Configure upsert behavior for INSERT.
  *  \p constraint_cols is a comma-separated list of conflict column(s) (e.g.
  *  "email" or "id"). \p action is the dialect-raw conflict action, e.g.

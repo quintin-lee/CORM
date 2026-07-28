@@ -112,11 +112,14 @@ corm_err_t corm_build_sql(corm_query_t *q, corm_strbuf_t *sql,
       }
     }
 
-    /* PostgreSQL: append RETURNING pk_col so last_insert_id works */
-    if (bt == CORM_BACKEND_POSTGRES) {
+    /* RETURNING clause — user-specified takes priority over PG auto */
+    if (q->returning.len > 0) {
+      corm_strbuf_appendf(sql, " RETURNING %s",
+                          corm_strbuf_cstr(&q->returning));
+    } else if (bt == CORM_BACKEND_POSTGRES) {
+      /* Auto-add RETURNING pk so last_insert_id works */
       const corm_model_t *m = q->model;
       if (m->primary_key_count > 0) {
-        /* Composite primary key — list all columns */
         corm_strbuf_append(sql, " RETURNING ");
         for (int i = 0; i < m->primary_key_count; i++) {
           if (i > 0)
@@ -124,7 +127,6 @@ corm_err_t corm_build_sql(corm_query_t *q, corm_strbuf_t *sql,
           qident(sql, bt, m->primary_keys[i]->name);
         }
       } else if (m->primary_key) {
-        /* Single primary key (backward compat) */
         corm_strbuf_append(sql, " RETURNING ");
         qident(sql, bt, m->primary_key->name);
       }
@@ -176,6 +178,10 @@ corm_err_t corm_build_sql(corm_query_t *q, corm_strbuf_t *sql,
       append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where),
                                where_offset);
     }
+    if (q->returning.len > 0) {
+      corm_strbuf_appendf(sql, " RETURNING %s",
+                          corm_strbuf_cstr(&q->returning));
+    }
     return CORM_OK;
   }
   case CORM_OP_DELETE: {
@@ -184,6 +190,10 @@ corm_err_t corm_build_sql(corm_query_t *q, corm_strbuf_t *sql,
     if (q->where.len > 0) {
       corm_strbuf_append(sql, " WHERE ");
       append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), 0);
+    }
+    if (q->returning.len > 0) {
+      corm_strbuf_appendf(sql, " RETURNING %s",
+                          corm_strbuf_cstr(&q->returning));
     }
     return CORM_OK;
   }
