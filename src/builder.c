@@ -94,6 +94,24 @@ corm_err_t corm_build_sql(corm_query_t *q, corm_strbuf_t *sql,
     }
     corm_strbuf_append(sql, ")");
 
+    /* ── Upsert / ON CONFLICT ── */
+    if (q->conflict_cols.len > 0 && q->conflict_action.len > 0) {
+      const char *cols = corm_strbuf_cstr(&q->conflict_cols);
+      const char *action = corm_strbuf_cstr(&q->conflict_action);
+      if (bt == CORM_BACKEND_MYSQL) {
+        /* MySQL uses ON DUPLICATE KEY UPDATE (no conflict cols, no excluded.)
+         */
+        corm_strbuf_append(sql, " ON DUPLICATE KEY UPDATE ");
+        corm_strbuf_append(sql, action);
+      } else {
+        /* SQLite / PostgreSQL: ON CONFLICT(cols) action */
+        corm_strbuf_append(sql, " ON CONFLICT(");
+        corm_strbuf_append(sql, cols);
+        corm_strbuf_append(sql, ") ");
+        corm_strbuf_append(sql, action);
+      }
+    }
+
     /* PostgreSQL: append RETURNING pk_col so last_insert_id works */
     if (bt == CORM_BACKEND_POSTGRES) {
       const corm_model_t *m = q->model;

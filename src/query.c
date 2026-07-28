@@ -85,6 +85,8 @@ corm_query_t *corm_query_new(corm_t *db, corm_model_t *model) {
   corm_strbuf_init(&q->having);
   corm_strbuf_init(&q->joins);
   corm_strbuf_init(&q->set_clause);
+  corm_strbuf_init(&q->conflict_cols);
+  corm_strbuf_init(&q->conflict_action);
   return q;
 }
 
@@ -98,6 +100,8 @@ void corm_query_free(corm_query_t *q) {
   corm_strbuf_free(&q->having);
   corm_strbuf_free(&q->joins);
   corm_strbuf_free(&q->set_clause);
+  corm_strbuf_free(&q->conflict_cols);
+  corm_strbuf_free(&q->conflict_action);
   for (int i = 0; i < q->param_count; i++)
     corm_param_free(&q->params[i]);
   free(q->params);
@@ -122,6 +126,8 @@ void corm_query_reset(corm_query_t *q) {
   corm_strbuf_clear(&q->having);
   corm_strbuf_clear(&q->joins);
   corm_strbuf_clear(&q->set_clause);
+  corm_strbuf_clear(&q->conflict_cols);
+  corm_strbuf_clear(&q->conflict_action);
 }
 
 corm_query_t *corm_query_op(corm_query_t *q, corm_query_op_t op) {
@@ -343,6 +349,22 @@ corm_query_t *corm_query_preload(corm_query_t *q, const char *relation_name) {
   if (!q || !relation_name || !corm_is_valid_identifier(relation_name))
     return q;
   snprintf(q->preload_rel, sizeof(q->preload_rel), "%s", relation_name);
+  return q;
+}
+
+corm_query_t *corm_query_on_conflict(corm_query_t *q,
+                                     const char *constraint_cols,
+                                     const char *action) {
+  if (!q)
+    return q;
+  corm_strbuf_clear(&q->conflict_cols);
+  corm_strbuf_clear(&q->conflict_action);
+  if (constraint_cols) {
+    corm_strbuf_append(&q->conflict_cols, constraint_cols);
+  }
+  if (action) {
+    corm_strbuf_append(&q->conflict_action, action);
+  }
   return q;
 }
 

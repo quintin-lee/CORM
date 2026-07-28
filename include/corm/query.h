@@ -36,6 +36,13 @@ struct corm_query {
   bool unscoped;        /**< Skip soft-delete WHERE clause when true */
   bool distinct;        /**< Enable DISTINCT for SELECT queries */
   char preload_rel[64]; /**< Target relation table name for eager preloading */
+
+  /* ── Upsert / ON CONFLICT ── */
+  corm_strbuf_t conflict_cols; /**< Conflict target column(s) for ON CONFLICT /
+                                  ON DUPLICATE KEY */
+  corm_strbuf_t
+      conflict_action; /**< Action clause: "DO NOTHING", "DO UPDATE SET ...", or
+                          "ON DUPLICATE KEY UPDATE ..." (dialect-raw) */
 };
 typedef struct corm_query corm_query_t;
 
@@ -97,6 +104,15 @@ extern corm_query_t *corm_query_set_raw(corm_query_t *q, const char *clause);
 /** Preload relation by table name for eager loading. */
 extern corm_query_t *corm_query_preload(corm_query_t *q,
                                         const char *relation_name);
+/** Configure upsert behavior for INSERT.
+ *  \p constraint_cols is a comma-separated list of conflict column(s) (e.g.
+ *  "email" or "id"). \p action is the dialect-raw conflict action, e.g.
+ *  "DO NOTHING", "DO UPDATE SET name=excluded.name, age=excluded.age".
+ *  For MySQL, the action is automatically wrapped in ON DUPLICATE KEY UPDATE.
+ *  Pass NULL for \p constraint_cols to clear the upsert clause. */
+extern corm_query_t *corm_query_on_conflict(corm_query_t *q,
+                                            const char *constraint_cols,
+                                            const char *action);
 /** Execute a SELECT and return a result set. */
 extern corm_err_t corm_find(corm_query_t *q, corm_result_t **out);
 /** Execute a SELECT and populate a single record (with WHERE LIMIT 1). */

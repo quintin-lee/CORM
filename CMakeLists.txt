@@ -213,6 +213,10 @@ if(CORM_BUILD_TESTS)
         target_link_libraries(test_jsonb corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_jsonb COMMAND test_jsonb)
 
+        add_executable(test_upsert tests/test_upsert.c)
+        target_link_libraries(test_upsert corm ${CORM_EXTRA_LIBS})
+        add_test(NAME test_upsert COMMAND test_upsert)
+
         add_executable(test_query tests/test_query.c)
         target_link_libraries(test_query corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_query COMMAND test_query)
