@@ -74,6 +74,9 @@ void corm_dialect_type_name_str(corm_backend_type_t backend,
     case CORM_JSON:
       strncpy(buf, "TEXT", bufsz);
       break;
+    case CORM_JSONB:
+      strncpy(buf, "TEXT", bufsz);
+      break;
     }
     break;
   case CORM_BACKEND_MYSQL:
@@ -109,6 +112,9 @@ void corm_dialect_type_name_str(corm_backend_type_t backend,
     case CORM_JSON:
       strncpy(buf, "JSON", bufsz);
       break;
+    case CORM_JSONB:
+      strncpy(buf, "JSON", bufsz);
+      break;
     }
     break;
   case CORM_BACKEND_POSTGRES:
@@ -142,6 +148,9 @@ void corm_dialect_type_name_str(corm_backend_type_t backend,
       strncpy(buf, "TIMESTAMP", bufsz);
       break;
     case CORM_JSON:
+      strncpy(buf, "JSONB", bufsz);
+      break;
+    case CORM_JSONB:
       strncpy(buf, "JSONB", bufsz);
       break;
     }

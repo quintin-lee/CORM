@@ -55,7 +55,8 @@ typedef enum {
   CORM_BLOB,     /**< Binary large object (inline buffer in struct) */
   CORM_BOOL,     /**< Boolean (stored as bool) */
   CORM_DATETIME, /**< Datetime (stored as int64_t Unix epoch seconds) */
-  CORM_JSON      /**< JSON string (stored as char *, same as TEXT) */
+  CORM_JSON,     /**< JSON string (stored as char *, same as TEXT) */
+  CORM_JSONB     /**< JSONB binary format (PostgreSQL/MySQL support) */
 } corm_field_type_t;
 
 /** Transaction isolation levels for corm_set_isolation(). */
