@@ -6,7 +6,7 @@
 
 static void corm_param_deep_copy(corm_value_t *val) {
   if (val->type == CORM_TEXT || val->type == CORM_STRING ||
-      val->type == CORM_JSON) {
+      val->type == CORM_JSON || val->type == CORM_JSONB) {
     if (val->v.s)
       val->v.s = strdup(val->v.s);
   } else if (val->type == CORM_BLOB) {
@@ -38,6 +38,7 @@ static bool corm_value_equal(const corm_value_t *a, const corm_value_t *b) {
   case CORM_STRING:
   case CORM_TEXT:
   case CORM_JSON:
+  case CORM_JSONB:
     if (!a->v.s || !b->v.s)
       return a->v.s == b->v.s;
     return strcmp(a->v.s, b->v.s) == 0;
