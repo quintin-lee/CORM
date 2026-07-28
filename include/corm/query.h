@@ -77,11 +77,32 @@ extern corm_query_t *corm_query_where_not_null(corm_query_t *q,
 /** Add a WHERE field IN (?, ?, ...) clause. */
 extern corm_query_t *corm_query_where_in(corm_query_t *q, const char *field,
                                          corm_value_t *vals, int count);
+/** Add a WHERE field IN (?, ?, ...) clause (OR conjunction). */
+extern corm_query_t *corm_query_or_where_in(corm_query_t *q, const char *field,
+                                            corm_value_t *vals, int count);
+/** Add a WHERE field NOT IN (?, ?, ...) clause. */
+extern corm_query_t *corm_query_where_not_in(corm_query_t *q, const char *field,
+                                             corm_value_t *vals, int count);
+/** Add a WHERE field NOT IN (?, ?, ...) clause (OR conjunction). */
+extern corm_query_t *corm_query_or_where_not_in(corm_query_t *q,
+                                                const char *field,
+                                                corm_value_t *vals, int count);
 /** Add a WHERE field BETWEEN ? AND ? clause. */
 extern corm_query_t *corm_query_where_between(corm_query_t *q,
                                               const char *field,
                                               corm_value_t min_val,
                                               corm_value_t max_val);
+/** Add a WHERE field BETWEEN ? AND ? clause (OR conjunction). */
+extern corm_query_t *corm_query_or_where_between(corm_query_t *q,
+                                                 const char *field,
+                                                 corm_value_t min_val,
+                                                 corm_value_t max_val);
+/** Add a WHERE field IS NULL clause (OR conjunction). */
+extern corm_query_t *corm_query_or_where_null(corm_query_t *q,
+                                              const char *field);
+/** Add a WHERE field IS NOT NULL clause (OR conjunction). */
+extern corm_query_t *corm_query_or_where_not_null(corm_query_t *q,
+                                                  const char *field);
 /** Add a JOIN clause: "LEFT JOIN orders ON orders.user_id = users.id". */
 extern corm_query_t *corm_query_join(corm_query_t *q, const char *join_clause);
 /** Add ORDER BY clause. */

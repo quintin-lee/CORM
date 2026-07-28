@@ -227,6 +227,102 @@ corm_query_t *corm_query_where_between(corm_query_t *q, const char *field,
   return q;
 }
 
+/* ── Helper: build IN/NOT-IN clause with configurable conjunction ── */
+
+static corm_query_t *where_in_with_conj(corm_query_t *q, const char *field,
+                                        corm_value_t *vals, int count,
+                                        const char *conj, int negate) {
+  if (!q || !field || !vals || count <= 0 || !corm_is_valid_identifier(field))
+    return q;
+  if (q->where.len > 0)
+    corm_strbuf_append(&q->where, conj);
+  corm_strbuf_append(&q->where, field);
+  corm_strbuf_append(&q->where, negate ? " NOT IN (" : " IN (");
+
+  corm_backend_type_t bt = q->db ? q->db->backend->type : CORM_BACKEND_SQLITE;
+  for (int i = 0; i < count; i++) {
+    if (i > 0)
+      corm_strbuf_append(&q->where, ", ");
+    char ph_buf[16];
+    corm_dialect_placeholder_str(bt, q->param_count, ph_buf, sizeof(ph_buf));
+    corm_strbuf_append(&q->where, ph_buf);
+    corm_query_bind(q, vals[i]);
+  }
+  corm_strbuf_append(&q->where, ")");
+  return q;
+}
+
+corm_query_t *corm_query_where_not_in(corm_query_t *q, const char *field,
+                                      corm_value_t *vals, int count) {
+  return where_in_with_conj(q, field, vals, count, " AND ", 1);
+}
+
+corm_query_t *corm_query_or_where_in(corm_query_t *q, const char *field,
+                                     corm_value_t *vals, int count) {
+  return where_in_with_conj(q, field, vals, count, " OR ", 0);
+}
+
+corm_query_t *corm_query_or_where_not_in(corm_query_t *q, const char *field,
+                                         corm_value_t *vals, int count) {
+  return where_in_with_conj(q, field, vals, count, " OR ", 1);
+}
+
+/* ── Helper: build BETWEEN clause with configurable conjunction ── */
+
+static corm_query_t *where_between_with_conj(corm_query_t *q, const char *field,
+                                             corm_value_t min_val,
+                                             corm_value_t max_val,
+                                             const char *conj) {
+  if (!q || !field || !corm_is_valid_identifier(field))
+    return q;
+  if (q->where.len > 0)
+    corm_strbuf_append(&q->where, conj);
+  corm_strbuf_append(&q->where, field);
+  corm_strbuf_append(&q->where, " BETWEEN ");
+
+  corm_backend_type_t bt = q->db ? q->db->backend->type : CORM_BACKEND_SQLITE;
+
+  char ph1[16], ph2[16];
+  corm_dialect_placeholder_str(bt, q->param_count, ph1, sizeof(ph1));
+  corm_strbuf_append(&q->where, ph1);
+  corm_query_bind(q, min_val);
+
+  corm_strbuf_append(&q->where, " AND ");
+
+  corm_dialect_placeholder_str(bt, q->param_count, ph2, sizeof(ph2));
+  corm_strbuf_append(&q->where, ph2);
+  corm_query_bind(q, max_val);
+
+  return q;
+}
+
+corm_query_t *corm_query_or_where_between(corm_query_t *q, const char *field,
+                                          corm_value_t min_val,
+                                          corm_value_t max_val) {
+  return where_between_with_conj(q, field, min_val, max_val, " OR ");
+}
+
+/* ── Helper: build IS NULL / IS NOT NULL with configurable conjunction ── */
+
+static corm_query_t *where_null_with_conj(corm_query_t *q, const char *field,
+                                          const char *conj, int negate) {
+  if (!q || !field || !corm_is_valid_identifier(field))
+    return q;
+  if (q->where.len > 0)
+    corm_strbuf_append(&q->where, conj);
+  corm_strbuf_append(&q->where, field);
+  corm_strbuf_append(&q->where, negate ? " IS NOT NULL" : " IS NULL");
+  return q;
+}
+
+corm_query_t *corm_query_or_where_null(corm_query_t *q, const char *field) {
+  return where_null_with_conj(q, field, " OR ", 0);
+}
+
+corm_query_t *corm_query_or_where_not_null(corm_query_t *q, const char *field) {
+  return where_null_with_conj(q, field, " OR ", 1);
+}
+
 corm_query_t *corm_query_join(corm_query_t *q, const char *join_clause) {
   if (!q || !join_clause)
     return q;
