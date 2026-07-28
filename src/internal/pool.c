@@ -34,16 +34,7 @@ corm_err_t corm_pool_acquire(corm_pool_t *pool, corm_t **out_db) {
     return CORM_ERR_NULL;
 
 retry_acquire:
-  /* Try non-blocking lock to detect nested/reentrant calls from same thread */
-  int rc = pthread_mutex_trylock(&pool->lock);
-  if (rc == EBUSY) {
-    /* Same thread already holds the pool lock -> potential deadlock situation
-     */
-    return CORM_ERR_NESTED;
-  } else if (rc != 0) {
-    /* Other unexpected error */
-    return CORM_ERR_GENERIC;
-  }
+  pthread_mutex_lock(&pool->lock);
 
   while (!pool->idle_head && pool->config.max_open_conns > 0 &&
          pool->current_open >= pool->config.max_open_conns) {
