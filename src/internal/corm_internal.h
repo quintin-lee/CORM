@@ -79,4 +79,7 @@ static inline bool corm_is_valid_identifier(const char *name) {
   return true;
 }
 
+corm_err_t corm_update_internal(corm_query_t *q, int *affected, void *record);
+corm_err_t corm_delete_internal(corm_query_t *q, int *affected, void *record);
+
 #endif

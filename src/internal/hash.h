@@ -44,8 +44,34 @@ static inline size_t corm_hash_str(const char *key, size_t bucket_count) {
   return h % bucket_count;
 }
 
+static inline corm_err_t corm_hash_rehash(corm_hash_t *ht, size_t new_size) {
+  corm_hash_entry_t **new_buckets =
+      (corm_hash_entry_t **)corm_calloc(new_size, sizeof(corm_hash_entry_t *));
+  if (!new_buckets)
+    return CORM_ERR_NOMEM;
+
+  for (size_t i = 0; i < ht->size; i++) {
+    corm_hash_entry_t *entry = ht->buckets[i];
+    while (entry) {
+      corm_hash_entry_t *next = entry->next;
+      size_t new_idx = corm_hash_str(entry->key, new_size);
+      entry->next = new_buckets[new_idx];
+      new_buckets[new_idx] = entry;
+      entry = next;
+    }
+  }
+
+  corm_free(ht->buckets);
+  ht->buckets = new_buckets;
+  ht->size = new_size;
+  return CORM_OK;
+}
+
 static inline corm_err_t corm_hash_insert(corm_hash_t *ht, const char *key,
                                           void *value) {
+  if (ht->size > 0 && ht->count * 4 >= ht->size * 3) {
+    corm_hash_rehash(ht, ht->size * 2);
+  }
   size_t idx = corm_hash_str(key, ht->size);
   corm_hash_entry_t *entry =
       (corm_hash_entry_t *)corm_malloc(sizeof(corm_hash_entry_t));

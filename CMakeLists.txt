@@ -138,6 +138,8 @@ set(CORM_SOURCES
     src/corm.c
     src/model.c
     src/query.c
+    src/query_exec.c
+    src/query_batch.c
     src/result.c
     src/migration.c
     src/builder.c
@@ -153,7 +155,7 @@ set(CORM_SOURCES
 )
 
 # ── Library ──
-add_library(corm STATIC ${CORM_SOURCES})
+add_library(corm ${CORM_SOURCES})
 if(CORM_EXTRA_LIBS)
     target_link_libraries(corm PUBLIC ${CORM_EXTRA_LIBS})
 endif()

@@ -302,14 +302,20 @@ void corm_set_logger(corm_t *db, corm_logger_fn logger, void *user_data) {
   db->logger_user_data = user_data;
 }
 
-corm_err_t corm_exec(corm_t *db, const char *sql) {
+typedef corm_err_t (*corm_backend_op_fn)(corm_t *db, const char *sql,
+                                         corm_value_t *params, int param_count,
+                                         void *out_arg);
+
+static corm_err_t corm_exec_scaffold(corm_t *db, const char *sql,
+                                     corm_value_t *params, int param_count,
+                                     corm_backend_op_fn op, void *out_arg) {
   if (!db || !db->backend)
     return CORM_ERR_NULL;
 
   struct timespec start, end;
   clock_gettime(CLOCK_MONOTONIC, &start);
 
-  corm_err_t err = db->backend->exec(db, sql, NULL, 0);
+  corm_err_t err = op(db, sql, params, param_count, out_arg);
 
   clock_gettime(CLOCK_MONOTONIC, &end);
   uint64_t elapsed_us = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000 +
@@ -326,86 +332,40 @@ corm_err_t corm_exec(corm_t *db, const char *sql) {
   }
 
   return err;
+}
+
+static corm_err_t op_exec_adaptor(corm_t *db, const char *sql,
+                                  corm_value_t *params, int param_count,
+                                  void *unused) {
+  (void)unused;
+  return db->backend->exec(db, sql, params, param_count);
+}
+
+static corm_err_t op_query_adaptor(corm_t *db, const char *sql,
+                                   corm_value_t *params, int param_count,
+                                   void *out) {
+  return db->backend->query(db, sql, params, param_count,
+                            (corm_result_t **)out);
+}
+
+corm_err_t corm_exec(corm_t *db, const char *sql) {
+  return corm_exec_scaffold(db, sql, NULL, 0, op_exec_adaptor, NULL);
 }
 
 corm_err_t corm_exec_params(corm_t *db, const char *sql, corm_value_t *params,
                             int param_count) {
-  if (!db || !db->backend)
-    return CORM_ERR_NULL;
-
-  struct timespec start, end;
-  clock_gettime(CLOCK_MONOTONIC, &start);
-
-  corm_err_t err = db->backend->exec(db, sql, params, param_count);
-
-  clock_gettime(CLOCK_MONOTONIC, &end);
-  uint64_t elapsed_us = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000 +
-                        (uint64_t)(end.tv_nsec - start.tv_nsec) / 1000;
-
-  db->last_err = err;
-  if (err) {
-    corm_set_err_sql(db, sql);
-  }
-
-  if (db->logger) {
-    corm_log_level_t lvl = err ? CORM_LOG_ERROR : CORM_LOG_INFO;
-    db->logger(lvl, sql, elapsed_us, db->logger_user_data);
-  }
-
-  return err;
+  return corm_exec_scaffold(db, sql, params, param_count, op_exec_adaptor,
+                            NULL);
 }
 
 corm_err_t corm_raw(corm_t *db, const char *sql, corm_result_t **out) {
-  if (!db || !db->backend)
-    return CORM_ERR_NULL;
-
-  struct timespec start, end;
-  clock_gettime(CLOCK_MONOTONIC, &start);
-
-  corm_err_t err = db->backend->query(db, sql, NULL, 0, out);
-
-  clock_gettime(CLOCK_MONOTONIC, &end);
-  uint64_t elapsed_us = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000 +
-                        (uint64_t)(end.tv_nsec - start.tv_nsec) / 1000;
-
-  db->last_err = err;
-  if (err) {
-    corm_set_err_sql(db, sql);
-  }
-
-  if (db->logger) {
-    corm_log_level_t lvl = err ? CORM_LOG_ERROR : CORM_LOG_INFO;
-    db->logger(lvl, sql, elapsed_us, db->logger_user_data);
-  }
-
-  return err;
+  return corm_exec_scaffold(db, sql, NULL, 0, op_query_adaptor, out);
 }
 
 corm_err_t corm_raw_params(corm_t *db, const char *sql, corm_value_t *params,
                            int param_count, corm_result_t **out) {
-  if (!db || !db->backend)
-    return CORM_ERR_NULL;
-
-  struct timespec start, end;
-  clock_gettime(CLOCK_MONOTONIC, &start);
-
-  corm_err_t err = db->backend->query(db, sql, params, param_count, out);
-
-  clock_gettime(CLOCK_MONOTONIC, &end);
-  uint64_t elapsed_us = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000 +
-                        (uint64_t)(end.tv_nsec - start.tv_nsec) / 1000;
-
-  db->last_err = err;
-  if (err) {
-    corm_set_err_sql(db, sql);
-  }
-
-  if (db->logger) {
-    corm_log_level_t lvl = err ? CORM_LOG_ERROR : CORM_LOG_INFO;
-    db->logger(lvl, sql, elapsed_us, db->logger_user_data);
-  }
-
-  return err;
+  return corm_exec_scaffold(db, sql, params, param_count, op_query_adaptor,
+                            out);
 }
 
 /* ── Utility ── */

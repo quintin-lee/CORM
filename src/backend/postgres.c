@@ -122,80 +122,110 @@ static corm_err_t pg_ping(corm_t *db) {
   return CORM_OK;
 }
 
+typedef struct {
+  const char **values;
+  int *lengths;
+  int *formats;
+  char **tmp_strs;
+  int count;
+} pg_prepared_params_t;
+
+static void pg_free_params(pg_prepared_params_t *p) {
+  if (!p)
+    return;
+  if (p->tmp_strs) {
+    for (int i = 0; i < p->count; i++) {
+      if (p->tmp_strs[i])
+        corm_free(p->tmp_strs[i]);
+    }
+    corm_free(p->tmp_strs);
+  }
+  if (p->values)
+    corm_free((void *)p->values);
+  if (p->lengths)
+    corm_free(p->lengths);
+  if (p->formats)
+    corm_free(p->formats);
+  memset(p, 0, sizeof(*p));
+}
+
+static corm_err_t pg_bind_params(const corm_value_t *params, int count,
+                                 pg_prepared_params_t *out) {
+  out->count = count;
+  out->values = (const char **)corm_calloc((size_t)count, sizeof(char *));
+  out->lengths = (int *)corm_calloc((size_t)count, sizeof(int));
+  out->formats = (int *)corm_calloc((size_t)count, sizeof(int));
+  out->tmp_strs = (char **)corm_calloc((size_t)count, sizeof(char *));
+
+  if (!out->values || !out->lengths || !out->formats || !out->tmp_strs) {
+    pg_free_params(out);
+    return CORM_ERR_NOMEM;
+  }
+
+  for (int i = 0; i < count; i++) {
+    out->formats[i] = 0; /* text format by default */
+    if (params[i].is_null) {
+      out->values[i] = NULL;
+      out->lengths[i] = 0;
+    } else {
+      switch (params[i].type) {
+      case CORM_INT:
+      case CORM_INT64: {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%" PRId64, params[i].v.i);
+        out->tmp_strs[i] = corm_strdup(buf);
+        out->values[i] = out->tmp_strs[i];
+        out->lengths[i] = (int)strlen(out->tmp_strs[i]);
+        break;
+      }
+      case CORM_FLOAT:
+      case CORM_DOUBLE: {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%.15g", params[i].v.f);
+        out->tmp_strs[i] = corm_strdup(buf);
+        out->values[i] = out->tmp_strs[i];
+        out->lengths[i] = (int)strlen(out->tmp_strs[i]);
+        break;
+      }
+      case CORM_STRING:
+      case CORM_TEXT:
+      case CORM_JSON:
+      case CORM_JSONB:
+        out->values[i] = params[i].v.s;
+        out->lengths[i] = params[i].v.s ? (int)strlen(params[i].v.s) : 0;
+        break;
+      case CORM_DATETIME: {
+        char iso_buf[32];
+        corm_datetime_to_iso(params[i].v.i, iso_buf, sizeof(iso_buf));
+        out->tmp_strs[i] = corm_strdup(iso_buf);
+        out->values[i] = out->tmp_strs[i];
+        out->lengths[i] = (int)strlen(out->tmp_strs[i]);
+        break;
+      }
+      case CORM_BOOL:
+        out->values[i] = params[i].v.b ? "t" : "f";
+        out->lengths[i] = 1;
+        break;
+      case CORM_BLOB:
+        out->formats[i] = 1; /* binary format */
+        out->values[i] = (const char *)params[i].v.blob.data;
+        out->lengths[i] = (int)params[i].v.blob.len;
+        break;
+      }
+    }
+  }
+  return CORM_OK;
+}
+
 static corm_err_t pg_exec(corm_t *db, const char *sql, corm_value_t *params,
                           int param_count) {
   PGconn *handle = (PGconn *)db->conn;
 
   if (param_count > 0) {
-    /* Parameterized execution */
-    const char **param_values =
-        (const char **)malloc((size_t)param_count * sizeof(char *));
-    int *param_lengths = (int *)malloc((size_t)param_count * sizeof(int));
-    int *param_formats = (int *)malloc((size_t)param_count * sizeof(int));
-    char **tmp_strs = (char **)calloc((size_t)param_count, sizeof(char *));
-
-    if (!param_values || !param_lengths || !param_formats || !tmp_strs) {
-      free((void *)param_values);
-      free(param_lengths);
-      free(param_formats);
-      for (int i = 0; i < param_count; i++)
-        free(tmp_strs[i]);
-      free(tmp_strs);
-      return CORM_ERR_NOMEM;
-    }
-
-    /* Build param arrays */
-    for (int i = 0; i < param_count; i++) {
-      param_formats[i] = 0; /* text format */
-      if (params[i].is_null) {
-        param_values[i] = NULL;
-        param_lengths[i] = 0;
-      } else {
-        switch (params[i].type) {
-        case CORM_INT:
-        case CORM_INT64: {
-          char buf[32];
-          snprintf(buf, sizeof(buf), "%" PRId64, params[i].v.i);
-          tmp_strs[i] = strdup(buf);
-          param_values[i] = tmp_strs[i];
-          param_lengths[i] = (int)strlen(tmp_strs[i]);
-          break;
-        }
-        case CORM_FLOAT:
-        case CORM_DOUBLE: {
-          char buf[64];
-          snprintf(buf, sizeof(buf), "%.15g", params[i].v.f);
-          tmp_strs[i] = strdup(buf);
-          param_values[i] = tmp_strs[i];
-          param_lengths[i] = (int)strlen(tmp_strs[i]);
-          break;
-        }
-        case CORM_STRING:
-        case CORM_TEXT:
-        case CORM_JSON:
-          param_values[i] = params[i].v.s;
-          param_lengths[i] = (int)strlen(params[i].v.s);
-          break;
-        case CORM_DATETIME: {
-          char iso_buf[32];
-          corm_datetime_to_iso(params[i].v.i, iso_buf, sizeof(iso_buf));
-          tmp_strs[i] = strdup(iso_buf);
-          param_values[i] = tmp_strs[i];
-          param_lengths[i] = (int)strlen(tmp_strs[i]);
-          break;
-        }
-        case CORM_BOOL:
-          param_values[i] = params[i].v.b ? "t" : "f";
-          param_lengths[i] = 1;
-          break;
-        case CORM_BLOB:
-          param_formats[i] = 1; /* binary */
-          param_values[i] = (const char *)params[i].v.blob.data;
-          param_lengths[i] = (int)params[i].v.blob.len;
-          break;
-        }
-      }
-    }
+    pg_prepared_params_t p = {0};
+    corm_err_t berr = pg_bind_params(params, param_count, &p);
+    if (berr != CORM_OK)
+      return berr;
 
     /* Use prepared statement via stmt_cache */
     char stmt_name[64];
@@ -212,28 +242,17 @@ static corm_err_t pg_exec(corm_t *db, const char *sql, corm_value_t *params,
       if (PQresultStatus(pp) != PGRES_COMMAND_OK) {
         corm_set_err_msg(db, "%s", PQerrorMessage(handle));
         PQclear(pp);
-        free((void *)param_values);
-        free(param_lengths);
-        free(param_formats);
-        for (int i = 0; i < param_count; i++)
-          free(tmp_strs[i]);
-        free(tmp_strs);
+        pg_free_params(&p);
         return CORM_ERR_BACKEND;
       }
       PQclear(pp);
-      corm_stmt_cache_put(db->stmt_cache, stmt_name, strdup(stmt_name));
+      corm_stmt_cache_put(db->stmt_cache, stmt_name, corm_strdup(stmt_name));
     }
 
-    PGresult *pgres =
-        PQexecPrepared(handle, stmt_name, param_count, param_values,
-                       param_lengths, param_formats, 0);
+    PGresult *pgres = PQexecPrepared(handle, stmt_name, param_count, p.values,
+                                     p.lengths, p.formats, 0);
 
-    free((void *)param_values);
-    free(param_lengths);
-    free(param_formats);
-    for (int i = 0; i < param_count; i++)
-      free(tmp_strs[i]);
-    free(tmp_strs);
+    pg_free_params(&p);
 
     ExecStatusType status = PQresultStatus(pgres);
     if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) {
@@ -242,13 +261,10 @@ static corm_err_t pg_exec(corm_t *db, const char *sql, corm_value_t *params,
       return CORM_ERR_BACKEND;
     }
     db->rows_affected_val = PQcmdTuples(pgres) ? atoi(PQcmdTuples(pgres)) : 0;
-    if (db->rows_affected_val > 0) {
-      /* For INSERT, try to get last insert ID from the result */
-      if (PQntuples(pgres) == 1 && PQnfields(pgres) >= 1) {
-        char *oid_str = PQgetvalue(pgres, 0, 0);
-        if (oid_str && oid_str[0]) {
-          db->last_insert_id_val = strtoll(oid_str, NULL, 10);
-        }
+    if (PQntuples(pgres) == 1 && PQnfields(pgres) >= 1) {
+      char *oid_str = PQgetvalue(pgres, 0, 0);
+      if (oid_str && oid_str[0]) {
+        db->last_insert_id_val = strtoll(oid_str, NULL, 10);
       }
     }
     PQclear(pgres);
@@ -261,12 +277,10 @@ static corm_err_t pg_exec(corm_t *db, const char *sql, corm_value_t *params,
       return CORM_ERR_BACKEND;
     }
     db->rows_affected_val = PQcmdTuples(pgres) ? atoi(PQcmdTuples(pgres)) : 0;
-    if (db->rows_affected_val > 0) {
-      if (PQntuples(pgres) == 1 && PQnfields(pgres) >= 1) {
-        char *oid_str = PQgetvalue(pgres, 0, 0);
-        if (oid_str && oid_str[0]) {
-          db->last_insert_id_val = strtoll(oid_str, NULL, 10);
-        }
+    if (PQntuples(pgres) == 1 && PQnfields(pgres) >= 1) {
+      char *oid_str = PQgetvalue(pgres, 0, 0);
+      if (oid_str && oid_str[0]) {
+        db->last_insert_id_val = strtoll(oid_str, NULL, 10);
       }
     }
     PQclear(pgres);
@@ -281,73 +295,10 @@ static corm_err_t pg_query(corm_t *db, const char *sql, corm_value_t *params,
   PGresult *pgres;
 
   if (param_count > 0) {
-    const char **param_values =
-        (const char **)malloc((size_t)param_count * sizeof(char *));
-    int *param_lengths = (int *)malloc((size_t)param_count * sizeof(int));
-    int *param_formats = (int *)malloc((size_t)param_count * sizeof(int));
-    char **tmp_strs = (char **)calloc((size_t)param_count, sizeof(char *));
-
-    if (!param_values || !param_lengths || !param_formats || !tmp_strs) {
-      free((void *)param_values);
-      free(param_lengths);
-      free(param_formats);
-      for (int i = 0; i < param_count; i++)
-        free(tmp_strs[i]);
-      free(tmp_strs);
-      return CORM_ERR_NOMEM;
-    }
-
-    for (int i = 0; i < param_count; i++) {
-      param_formats[i] = 0;
-      if (params[i].is_null) {
-        param_values[i] = NULL;
-        param_lengths[i] = 0;
-      } else {
-        switch (params[i].type) {
-        case CORM_INT:
-        case CORM_INT64: {
-          tmp_strs[i] = malloc(sizeof(int64_t));
-          memcpy(tmp_strs[i], &params[i].v.i, sizeof(int64_t));
-          param_values[i] = tmp_strs[i];
-          param_lengths[i] = sizeof(int64_t);
-          param_formats[i] = 1; /* binary */
-          break;
-        }
-        case CORM_FLOAT:
-        case CORM_DOUBLE: {
-          tmp_strs[i] = malloc(sizeof(double));
-          memcpy(tmp_strs[i], &params[i].v.f, sizeof(double));
-          param_values[i] = tmp_strs[i];
-          param_lengths[i] = sizeof(double);
-          param_formats[i] = 1; /* binary */
-          break;
-        }
-        case CORM_STRING:
-        case CORM_TEXT:
-        case CORM_JSON:
-          param_values[i] = params[i].v.s;
-          param_lengths[i] = (int)strlen(params[i].v.s);
-          break;
-        case CORM_DATETIME: {
-          char iso_buf[32];
-          corm_datetime_to_iso(params[i].v.i, iso_buf, sizeof(iso_buf));
-          tmp_strs[i] = strdup(iso_buf);
-          param_values[i] = tmp_strs[i];
-          param_lengths[i] = (int)strlen(tmp_strs[i]);
-          break;
-        }
-        case CORM_BOOL:
-          param_values[i] = params[i].v.b ? "t" : "f";
-          param_lengths[i] = 1;
-          break;
-        case CORM_BLOB:
-          param_formats[i] = 1;
-          param_values[i] = (const char *)params[i].v.blob.data;
-          param_lengths[i] = (int)params[i].v.blob.len;
-          break;
-        }
-      }
-    }
+    pg_prepared_params_t p = {0};
+    corm_err_t berr = pg_bind_params(params, param_count, &p);
+    if (berr != CORM_OK)
+      return berr;
 
     /* Use prepared statement via stmt_cache */
     char stmt_name[64];
@@ -364,27 +315,17 @@ static corm_err_t pg_query(corm_t *db, const char *sql, corm_value_t *params,
       if (PQresultStatus(pp) != PGRES_COMMAND_OK) {
         corm_set_err_msg(db, "%s", PQerrorMessage(handle));
         PQclear(pp);
-        free((void *)param_values);
-        free(param_lengths);
-        free(param_formats);
-        for (int i = 0; i < param_count; i++)
-          free(tmp_strs[i]);
-        free(tmp_strs);
+        pg_free_params(&p);
         return CORM_ERR_BACKEND;
       }
       PQclear(pp);
-      corm_stmt_cache_put(db->stmt_cache, stmt_name, strdup(stmt_name));
+      corm_stmt_cache_put(db->stmt_cache, stmt_name, corm_strdup(stmt_name));
     }
 
-    pgres = PQexecPrepared(handle, stmt_name, param_count, param_values,
-                           param_lengths, param_formats, 0);
+    pgres = PQexecPrepared(handle, stmt_name, param_count, p.values, p.lengths,
+                           p.formats, 0);
 
-    free((void *)param_values);
-    free(param_lengths);
-    free(param_formats);
-    for (int i = 0; i < param_count; i++)
-      free(tmp_strs[i]);
-    free(tmp_strs);
+    pg_free_params(&p);
   } else {
     pgres = PQexec(handle, sql);
   }
