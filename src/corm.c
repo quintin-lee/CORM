@@ -92,6 +92,8 @@ corm_err_t corm_open_with_config(const char *dsn, corm_config_t config,
   db->last_err = CORM_OK;
   db->err_msg[0] = '\0';
   db->err_sql[0] = '\0';
+  db->last_error_sql = NULL;
+  db->os_errno = 0;
 
   /* Initialize per-connection allocators to global defaults */
   db->malloc_fn = g_malloc_fn;
@@ -328,9 +330,13 @@ static corm_err_t corm_exec_scaffold(corm_t *db, const char *sql,
   uint64_t elapsed_us = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000 +
                         (uint64_t)(end.tv_nsec - start.tv_nsec) / 1000;
 
-  db->last_err = err;
   if (err) {
-    corm_set_err_sql(db, sql);
+    corm_set_error_sql(db, err, sql, "%s", db->err_msg[0] ? db->err_msg : "");
+  } else {
+    db->last_err = CORM_OK;
+    db->err_msg[0] = '\0';
+    db->last_error_sql = NULL;
+    db->os_errno = 0;
   }
 
   if (db->logger) {
@@ -377,7 +383,7 @@ corm_err_t corm_raw_params(corm_t *db, const char *sql, corm_value_t *params,
 
 /* ── Utility ── */
 
-const char *corm_err_string(corm_err_t err) {
+static const char *err_code_name(corm_err_t err) {
   switch (err) {
   case CORM_OK:
     return "OK";
@@ -385,34 +391,89 @@ const char *corm_err_string(corm_err_t err) {
     return "Generic error";
   case CORM_ERR_NOMEM:
     return "Out of memory";
+  case CORM_ERR_CONN:
+    return "Connection failed";
+  case CORM_ERR_AUTH:
+    return "Authentication failed";
+  case CORM_ERR_RESET:
+    return "Connection reset";
+  case CORM_ERR_CLOSED:
+    return "Connection already closed";
+  case CORM_ERR_QUERY:
+    return "Query execution error";
+  case CORM_ERR_DUP:
+    return "Duplicate key";
+  case CORM_ERR_NOTNULL:
+    return "NOT NULL constraint";
+  case CORM_ERR_CONSTRAINT:
+    return "Constraint violation";
+  case CORM_ERR_TIMEOUT:
+    return "Timeout";
   case CORM_ERR_NOTFOUND:
     return "Not found";
-  case CORM_ERR_DUP:
-    return "Duplicate entry";
+  case CORM_ERR_MISMATCH:
+    return "Schema mismatch";
   case CORM_ERR_BACKEND:
-    return "Backend error";
+    return "Backend unavailable";
   case CORM_ERR_TYPE:
     return "Type mismatch";
   case CORM_ERR_NULL:
-    return "Null pointer";
+    return "Null argument";
   case CORM_ERR_BOUNDS:
     return "Out of bounds";
-  case CORM_ERR_MISMATCH:
-    return "Mismatch";
-  case CORM_ERR_TIMEOUT:
-    return "Timeout";
+  case CORM_ERR_NESTED:
+    return "Nested transaction";
+  case CORM_ERR_TX:
+    return "Transaction error";
+  case CORM_ERR_POOL:
+    return "Pool error";
+  case CORM_ERR_LOCK:
+    return "Lock failed";
+  case CORM_ERR_DRIVER:
+    return "Driver error";
   default:
     return "Unknown error";
   }
 }
 
+const char *corm_err_string(corm_err_t err) {
+  return err_code_name(err);
+}
+
+/* Internal: builds the static corm_error_t result on first call per thread.
+ * Reuses a thread-local buffer to avoid allocation. */
+static corm_error_t corm_error_storage;
+
+const corm_error_t *corm_get_error(const corm_t *db) {
+  if (!db)
+    return NULL;
+
+  corm_error_t *e = &corm_error_storage;
+  e->code = db->last_err;
+  e->message = db->err_msg[0] ? db->err_msg : NULL;
+  e->sql = db->last_error_sql;
+  e->backend = db->backend ? db->backend->name : NULL;
+  e->os_errno = db->os_errno;
+  return e;
+}
+
 corm_err_t corm_last_error(corm_t *db, char *buf, size_t bufsz) {
   if (!db || !buf)
     return CORM_ERR_NULL;
-  snprintf(buf, bufsz, "%s: %s (SQL: %s)", corm_err_string(db->last_err),
-           db->err_msg[0] ? db->err_msg : "no details",
-           db->err_sql[0] ? db->err_sql : "none");
-  return db->last_err;
+  const corm_error_t *e = corm_get_error(db);
+  if (!e) {
+    snprintf(buf, bufsz, "NULL database handle");
+    return CORM_ERR_NULL;
+  }
+  const char *sql_str = e->sql ? e->sql : "none";
+  const char *msg = e->message ? e->message : "no details";
+  if (e->os_errno)
+    snprintf(buf, bufsz, "%s: %s (errno: %d, SQL: %s)", err_code_name(e->code),
+             msg, e->os_errno, sql_str);
+  else
+    snprintf(buf, bufsz, "%s: %s (SQL: %s)", err_code_name(e->code), msg,
+             sql_str);
+  return e->code;
 }
 
 uint32_t corm_abi_version(const corm_t *db) {

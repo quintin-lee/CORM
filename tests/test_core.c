@@ -28,9 +28,23 @@ static void test_error_codes(void) {
   assert(CORM_OK == 0);
   PASS();
 
-  TEST("error codes are negative");
-  assert(CORM_ERR_GENERIC < 0);
-  assert(CORM_ERR_NOMEM < 0);
+  TEST("error codes are non-zero for errors");
+  assert(CORM_ERR_GENERIC != 0);
+  assert(CORM_ERR_NOMEM != 0);
+  assert(CORM_ERR_BACKEND != 0);
+  assert(CORM_ERR_TYPE != 0);
+  PASS();
+
+  TEST("corm_get_error returns structured error");
+  corm_t *db = NULL;
+  corm_err_t err = corm_open("sqlite3://:memory:", &db);
+  assert(err == CORM_OK);
+  assert(corm_get_error(db) != NULL);
+  assert(corm_get_error(db)->code == CORM_OK);
+  assert(corm_get_error(db)->message == NULL);
+  assert(corm_get_error(db)->sql == NULL);
+  assert(corm_get_error(db)->os_errno == 0);
+  corm_close(db);
   PASS();
 
   TEST("corm_err_string returns non-NULL");

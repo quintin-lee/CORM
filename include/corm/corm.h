@@ -94,7 +94,14 @@ extern corm_err_t corm_raw_params(corm_t *db, const char *sql,
 /** Return a static error string for an error code. */
 extern const char *corm_err_string(corm_err_t err);
 
-/** Copy the last error message from the connection into buf. */
+/** Retrieve the last error from a connection into a corm_error_t struct.
+ *  Returns a pointer to an internal error object; valid until the next
+ *  corm call on the same connection. Returns NULL if db is NULL.
+ *  The message/sql/backend fields must NOT be freed. */
+extern const corm_error_t *corm_get_error(const corm_t *db);
+
+/** Retrieve the last error as a formatted string.
+ *  DEPRECATED — prefer corm_get_error() for structured access. */
 extern corm_err_t corm_last_error(corm_t *db, char *buf, size_t bufsz);
 
 /** Auto-migrate: create missing tables and add missing columns for the given

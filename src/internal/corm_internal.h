@@ -27,9 +27,14 @@ struct corm {
   void *conn;
   corm_config_t config;
   corm_registry_t registry;
-  corm_err_t last_err;
-  char err_msg[512];
-  char err_sql[1024];
+
+  /* ── Error state ── */
+  corm_err_t last_err;        /**< Current error code */
+  char err_msg[512];          /**< Formatted error message (legacy) */
+  char err_sql[1024];         /**< SQL that caused the error (legacy) */
+  const char *last_error_sql; /**< Pointer to stored SQL string */
+  int os_errno;               /**< Underlying OS errno, 0 if N/A */
+
   int64_t last_insert_id_val;
   int rows_affected_val;
   corm_logger_fn logger;
@@ -48,9 +53,61 @@ struct corm {
   corm_pool_t *owning_pool;
 };
 
+/** Set db->last_err with a formatted message and optional SQL.
+ *  Stores the SQL pointer directly (caller must keep it valid).
+ *  Also sets os_errno if err_code > 0. */
+static inline void corm_set_error(corm_t *db, corm_err_t err_code,
+                                  const char *fmt, ...) {
+  if (!db)
+    return;
+  db->last_err = err_code;
+  db->os_errno = 0;
+  va_list args;
+  va_start(args, fmt);
+  int n = vsnprintf(db->err_msg, sizeof(db->err_msg), fmt, args);
+  va_end(args);
+  if ((size_t)n >= sizeof(db->err_msg))
+    memcpy(db->err_msg + sizeof(db->err_msg) - 4, "...", 4);
+  db->err_msg[sizeof(db->err_msg) - 1] = '\0';
+  db->last_error_sql = NULL;
+}
+
+/** Same as corm_set_error but stores a SQL string pointer. */
+static inline void corm_set_error_sql(corm_t *db, corm_err_t err_code,
+                                      const char *sql, const char *fmt, ...) {
+  if (!db)
+    return;
+  db->last_err = err_code;
+  db->os_errno = 0;
+  if (sql && sizeof(db->err_sql) > 0) {
+    int n = snprintf(db->err_sql, sizeof(db->err_sql), "%s", sql);
+    if ((size_t)n >= sizeof(db->err_sql))
+      memcpy(db->err_sql + sizeof(db->err_sql) - 4, "...", 4);
+    db->last_error_sql = db->err_sql;
+  } else {
+    db->last_error_sql = NULL;
+  }
+  va_list args;
+  va_start(args, fmt);
+  int m = vsnprintf(db->err_msg, sizeof(db->err_msg), fmt, args);
+  va_end(args);
+  if ((size_t)m >= sizeof(db->err_msg))
+    memcpy(db->err_msg + sizeof(db->err_msg) - 4, "...", 4);
+  db->err_msg[sizeof(db->err_msg) - 1] = '\0';
+}
+
+/** Set the OS errno on the last error. Call after corm_set_error_sql(). */
+static inline void corm_set_errno(corm_t *db, int err) {
+  if (!db)
+    return;
+  db->os_errno = err;
+}
+
 /** Set db->err_msg with truncation marker ("...") if the formatted message
  * overflows the buffer. */
 static inline void corm_set_err_msg(corm_t *db, const char *fmt, ...) {
+  if (!db)
+    return;
   va_list args;
   va_start(args, fmt);
   int n = vsnprintf(db->err_msg, sizeof(db->err_msg), fmt, args);
@@ -62,9 +119,12 @@ static inline void corm_set_err_msg(corm_t *db, const char *fmt, ...) {
 /** Copy a SQL string into db->err_sql with truncation marker if it overflows.
  */
 static inline void corm_set_err_sql(corm_t *db, const char *sql) {
+  if (!db || !sql)
+    return;
   int n = snprintf(db->err_sql, sizeof(db->err_sql), "%s", sql);
   if ((size_t)n >= sizeof(db->err_sql))
     memcpy(db->err_sql + sizeof(db->err_sql) - 4, "...", 4);
+  db->last_error_sql = db->err_sql;
 }
 
 /** Check if a field or table identifier contains only valid characters

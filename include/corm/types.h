@@ -24,21 +24,67 @@ extern "C" {
  * change in a way that breaks binary compatibility. */
 #define CORM_ABI_VERSION 1
 
-/** Error codes returned by all CORM functions.
- *  CORM_OK (0) indicates success; negative values indicate errors. */
+/* ── Error codes ──
+ *
+ * Format: 0xXYZZ
+ *   XY = category  ZZ = specific condition
+ *   Zero value = success (CORM_OK)
+ *   Positive = error; application should check err != CORM_OK
+ *
+ * Categories:
+ *   0x00 = generic / success
+ *   0x01 = memory
+ *   0x02 = connection
+ *   0x03 = query / execution
+ *   0x04 = schema / model
+ *   0x05 = type / value
+ *   0x06 = transaction
+ *   0x07 = pool / resource
+ *   0x08 = backend driver
+ */
 typedef enum {
-  CORM_OK = 0,            /**< Success */
-  CORM_ERR_GENERIC = -1,  /**< Unspecified error */
-  CORM_ERR_NOMEM = -2,    /**< Memory allocation failure */
-  CORM_ERR_NOTFOUND = -3, /**< Record or resource not found */
-  CORM_ERR_DUP = -4,      /**< Duplicate entry (unique constraint) */
-  CORM_ERR_BACKEND = -5,  /**< Database backend error */
-  CORM_ERR_TYPE = -6,     /**< Type mismatch */
-  CORM_ERR_NULL = -7,     /**< NULL argument provided where prohibited */
-  CORM_ERR_BOUNDS = -8,   /**< Index or array out of bounds */
-  CORM_ERR_MISMATCH = -9, /**< Schema or model mismatch */
-  CORM_ERR_TIMEOUT = -10, /**< Operation timed out (e.g. pool acquire) */
-  CORM_ERR_NESTED = -11,  /**< Recursive/nested operation not allowed */
+  /* Success */
+  CORM_OK = 0x0000, /**< Success */
+
+  /* Memory (0x01xx) */
+  CORM_ERR_NOMEM = 0x0100, /**< Memory allocation failure */
+
+  /* Connection (0x02xx) */
+  CORM_ERR_CONN = 0x0200,   /**< Connection failed */
+  CORM_ERR_AUTH = 0x0201,   /**< Authentication failed */
+  CORM_ERR_RESET = 0x0202,  /**< Connection reset */
+  CORM_ERR_CLOSED = 0x0203, /**< Connection already closed */
+
+  /* Query / execution (0x03xx) */
+  CORM_ERR_QUERY = 0x0300,      /**< Generic query execution error */
+  CORM_ERR_DUP = 0x0301,        /**< Duplicate key / unique constraint */
+  CORM_ERR_NOTNULL = 0x0302,    /**< NOT NULL constraint violation */
+  CORM_ERR_CONSTRAINT = 0x0303, /**< Generic constraint violation */
+  CORM_ERR_TIMEOUT = 0x0304,    /**< Query execution timeout */
+
+  /* Schema / model (0x04xx) */
+  CORM_ERR_NOTFOUND = 0x0400, /**< Table / record not found */
+  CORM_ERR_MISMATCH = 0x0401, /**< Schema/model mismatch */
+  CORM_ERR_BACKEND = 0x0402,  /**< Backend unavailable or unsupported */
+
+  /* Type / value (0x05xx) */
+  CORM_ERR_TYPE = 0x0500,   /**< Type mismatch */
+  CORM_ERR_NULL = 0x0501,   /**< NULL argument where prohibited */
+  CORM_ERR_BOUNDS = 0x0502, /**< Index or array out of bounds */
+
+  /* Transaction (0x06xx) */
+  CORM_ERR_NESTED = 0x0600, /**< Nested transaction not allowed */
+  CORM_ERR_TX = 0x0601,     /**< Transaction error */
+
+  /* Pool / resource (0x07xx) */
+  CORM_ERR_POOL = 0x0700, /**< Pool error */
+  CORM_ERR_LOCK = 0x0701, /**< Lock acquisition failed */
+
+  /* Backend driver (0x08xx) */
+  CORM_ERR_DRIVER = 0x0800, /**< Driver registration/initialization error */
+
+  /* Generic fallback */
+  CORM_ERR_GENERIC = 0xFF00, /**< Unspecified / catch-all error */
 } corm_err_t;
 
 /** Supported database backends. */
@@ -113,5 +159,25 @@ extern int64_t corm_datetime_from_iso(const char *s, corm_err_t *err);
 /** Format Unix epoch seconds as ISO-8601 string "YYYY-MM-DDTHH:MM:SSZ".
  *  Returns buf on success, NULL if bufsz < 24. */
 extern char *corm_datetime_to_iso(int64_t ts, char *buf, size_t bufsz);
+
+/* ── Error structure ── */
+
+/**
+ * Rich error information — mirrors PostgreSQL's PGresult-style error struct.
+ * All pointer fields are owned by the library; do NOT free them.
+ *
+ *   code       — error code (CORM_ERR_*); zero means no error
+ *   message    — human-readable description (may be NULL)
+ *   sql        — the SQL statement that caused the error (may be NULL)
+ *   backend    — backend name that reported the error (may be NULL)
+ *   os_errno   — underlying OS errno (0 if not applicable)
+ */
+typedef struct corm_error {
+  corm_err_t code;
+  const char *message;
+  const char *sql;
+  const char *backend;
+  int os_errno;
+} corm_error_t;
 
 #endif /* CORM_TYPES_H */
