@@ -76,6 +76,10 @@ typedef struct corm_backend {
   corm_err_t (*describe_indexes)(
       struct corm *db, const char *table_name, corm_index_info_t **out,
       int *count); /**< Introspect existing indexes */
+  corm_err_t (*advisory_lock)(struct corm *db,
+                              int64_t lock_id); /**< Acquire distributed lock */
+  corm_err_t (*advisory_unlock)(
+      struct corm *db, int64_t lock_id); /**< Release distributed lock */
 } corm_backend_t;
 
 #endif /* CORM_BACKEND_H */

@@ -460,6 +460,18 @@ static int sqlite_affected(corm_t *db) {
   return sqlite3_changes(handle);
 }
 
+static corm_err_t sqlite_advisory_lock(corm_t *db, int64_t lock_id) {
+  (void)db;
+  (void)lock_id;
+  return CORM_OK;
+}
+
+static corm_err_t sqlite_advisory_unlock(corm_t *db, int64_t lock_id) {
+  (void)db;
+  (void)lock_id;
+  return CORM_OK;
+}
+
 static corm_backend_t sqlite3_backend = {
     .name = "sqlite3",
     .type = CORM_BACKEND_SQLITE,
@@ -476,6 +488,8 @@ static corm_backend_t sqlite3_backend = {
     .rows_affected = sqlite_affected,
     .describe_table = sqlite_describe_table,
     .describe_indexes = sqlite_describe_indexes,
+    .advisory_lock = sqlite_advisory_lock,
+    .advisory_unlock = sqlite_advisory_unlock,
 };
 
 /* Constructor — auto-register on load */

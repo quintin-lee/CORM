@@ -2,6 +2,79 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* djb2 hash — fast, good distribution for SQL strings */
+static inline size_t stmt_hash(const char *sql) {
+  size_t h = 5381;
+  while (*sql)
+    h = h * 33 + (unsigned char)*sql++;
+  return h & (CORM_STMT_HASH_BUCKETS - 1);
+}
+
+/* Insert entry into hash bucket chain */
+static inline void hash_insert(corm_stmt_cache_t *cache,
+                               corm_stmt_entry_t *entry) {
+  size_t idx = stmt_hash(entry->sql);
+  entry->hash_next = cache->buckets[idx];
+  cache->buckets[idx] = entry;
+}
+
+/* Remove entry from hash bucket chain */
+static inline void hash_remove(corm_stmt_cache_t *cache,
+                               corm_stmt_entry_t *entry) {
+  size_t idx = stmt_hash(entry->sql);
+  corm_stmt_entry_t **pp = &cache->buckets[idx];
+  while (*pp) {
+    if (*pp == entry) {
+      *pp = entry->hash_next;
+      entry->hash_next = NULL;
+      return;
+    }
+    pp = &(*pp)->hash_next;
+  }
+}
+
+/* Find entry in hash bucket — O(1) amortized */
+static inline corm_stmt_entry_t *hash_find(corm_stmt_cache_t *cache,
+                                           const char *sql) {
+  size_t idx = stmt_hash(sql);
+  corm_stmt_entry_t *e = cache->buckets[idx];
+  while (e) {
+    if (strcmp(e->sql, sql) == 0)
+      return e;
+    e = e->hash_next;
+  }
+  return NULL;
+}
+
+/* Unlink entry from LRU doubly-linked list */
+static inline void lru_unlink(corm_stmt_cache_t *cache,
+                              corm_stmt_entry_t *entry) {
+  if (entry->prev)
+    entry->prev->next = entry->next;
+  if (entry->next)
+    entry->next->prev = entry->prev;
+  if (cache->head == entry)
+    cache->head = entry->next;
+  if (cache->tail == entry)
+    cache->tail = entry->prev;
+  entry->prev = NULL;
+  entry->next = NULL;
+}
+
+/* Move entry to head of LRU list (most recently used) */
+static inline void lru_move_to_head(corm_stmt_cache_t *cache,
+                                    corm_stmt_entry_t *entry) {
+  if (cache->head == entry)
+    return;
+  lru_unlink(cache, entry);
+  entry->next = cache->head;
+  if (cache->head)
+    cache->head->prev = entry;
+  cache->head = entry;
+  if (!cache->tail)
+    cache->tail = entry;
+}
+
 corm_err_t corm_stmt_cache_create(size_t capacity,
                                   corm_stmt_cache_t **out_cache) {
   if (!out_cache || capacity == 0)
@@ -20,27 +93,10 @@ static void *corm_stmt_cache_get_unlocked(corm_stmt_cache_t *cache,
                                           const char *sql) {
   if (!cache || !sql)
     return NULL;
-  corm_stmt_entry_t *curr = cache->head;
-  while (curr) {
-    if (strcmp(curr->sql, sql) == 0) {
-      // Move to head (LRU)
-      if (curr != cache->head) {
-        if (curr->prev)
-          curr->prev->next = curr->next;
-        if (curr->next)
-          curr->next->prev = curr->prev;
-        if (curr == cache->tail)
-          cache->tail = curr->prev;
-
-        curr->next = cache->head;
-        curr->prev = NULL;
-        if (cache->head)
-          cache->head->prev = curr;
-        cache->head = curr;
-      }
-      return curr->stmt;
-    }
-    curr = curr->next;
+  corm_stmt_entry_t *entry = hash_find(cache, sql);
+  if (entry) {
+    lru_move_to_head(cache, entry);
+    return entry->stmt;
   }
   return NULL;
 }
@@ -71,11 +127,8 @@ corm_err_t corm_stmt_cache_put(corm_stmt_cache_t *cache, const char *sql,
   // Evict tail if full
   if (cache->size >= cache->capacity && cache->tail) {
     corm_stmt_entry_t *evict = cache->tail;
-    if (evict->prev)
-      evict->prev->next = NULL;
-    cache->tail = evict->prev;
-    if (cache->head == evict)
-      cache->head = NULL;
+    lru_unlink(cache, evict);
+    hash_remove(cache, evict);
 
     if (cache->entry_destroy_fn && evict->stmt)
       cache->entry_destroy_fn(evict->stmt);
@@ -98,12 +151,16 @@ corm_err_t corm_stmt_cache_put(corm_stmt_cache_t *cache, const char *sql,
   }
   entry->stmt = stmt;
 
+  /* Insert at LRU head */
   entry->next = cache->head;
   if (cache->head)
     cache->head->prev = entry;
   cache->head = entry;
   if (!cache->tail)
     cache->tail = entry;
+
+  /* Insert into hash index */
+  hash_insert(cache, entry);
 
   cache->size++;
   pthread_mutex_unlock(&cache->lock);
@@ -123,27 +180,19 @@ void *corm_stmt_cache_remove(corm_stmt_cache_t *cache, const char *sql) {
   if (!cache || !sql)
     return NULL;
   pthread_mutex_lock(&cache->lock);
-  corm_stmt_entry_t *curr = cache->head;
-  while (curr) {
-    if (strcmp(curr->sql, sql) == 0) {
-      void *stmt = curr->stmt;
-      /* Unlink */
-      if (curr->prev)
-        curr->prev->next = curr->next;
-      if (curr->next)
-        curr->next->prev = curr->prev;
-      if (curr == cache->head)
-        cache->head = curr->next;
-      if (curr == cache->tail)
-        cache->tail = curr->prev;
-      free(curr->sql);
-      free(curr);
-      cache->size--;
-      pthread_mutex_unlock(&cache->lock);
-      return stmt;
-    }
-    curr = curr->next;
+
+  corm_stmt_entry_t *entry = hash_find(cache, sql);
+  if (entry) {
+    void *stmt = entry->stmt;
+    lru_unlink(cache, entry);
+    hash_remove(cache, entry);
+    free(entry->sql);
+    free(entry);
+    cache->size--;
+    pthread_mutex_unlock(&cache->lock);
+    return stmt;
   }
+
   pthread_mutex_unlock(&cache->lock);
   return NULL;
 }

@@ -5,20 +5,25 @@
 #include <pthread.h>
 #include <stddef.h>
 
+/* Hash bucket count for O(1) lookup — must be power of 2 */
+#define CORM_STMT_HASH_BUCKETS 64
+
 typedef struct corm_stmt_entry {
   char *sql;
   void *stmt;
-  struct corm_stmt_entry *prev;
-  struct corm_stmt_entry *next;
+  struct corm_stmt_entry *prev;      /* LRU doubly-linked list */
+  struct corm_stmt_entry *next;      /* LRU doubly-linked list */
+  struct corm_stmt_entry *hash_next; /* hash bucket chain */
 } corm_stmt_entry_t;
 
 typedef struct {
   size_t capacity;
   size_t size;
-  corm_stmt_entry_t *head;
-  corm_stmt_entry_t *tail;
+  corm_stmt_entry_t *head; /* LRU list: most recently used */
+  corm_stmt_entry_t *tail; /* LRU list: least recently used */
   void (*entry_destroy_fn)(void *stmt);
   pthread_mutex_t lock;
+  corm_stmt_entry_t *buckets[CORM_STMT_HASH_BUCKETS]; /* hash index */
 } corm_stmt_cache_t;
 
 corm_err_t corm_stmt_cache_create(size_t capacity,

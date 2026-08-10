@@ -99,13 +99,29 @@ corm_err_t corm_migrator_add(corm_migrator_t *m, corm_migration_t migration) {
   return CORM_OK;
 }
 
+#define CORM_MIGRATION_LOCK_ID 0x434F524D /* 'CORM' */
+
+static void lock_migrations(corm_t *db) {
+  if (db && db->backend && db->backend->advisory_lock)
+    db->backend->advisory_lock(db, CORM_MIGRATION_LOCK_ID);
+}
+
+static void unlock_migrations(corm_t *db) {
+  if (db && db->backend && db->backend->advisory_unlock)
+    db->backend->advisory_unlock(db, CORM_MIGRATION_LOCK_ID);
+}
+
 corm_err_t corm_migrator_up(corm_migrator_t *m, int steps) {
   if (!m)
     return CORM_ERR_NULL;
 
+  lock_migrations(m->db);
+
   corm_err_t err = corm_begin(m->db);
-  if (err != CORM_OK)
+  if (err != CORM_OK) {
+    unlock_migrations(m->db);
     return err;
+  }
 
   /* Build parameterized INSERT SQL once */
   char ph1[16], ph2[16];
@@ -127,6 +143,7 @@ corm_err_t corm_migrator_up(corm_migrator_t *m, int steps) {
     if (already < 0) {
       corm_strbuf_free(&insert_sql);
       corm_rollback(m->db);
+      unlock_migrations(m->db);
       return CORM_ERR_GENERIC;
     }
     if (already)
@@ -137,6 +154,7 @@ corm_err_t corm_migrator_up(corm_migrator_t *m, int steps) {
     if (err != CORM_OK) {
       corm_strbuf_free(&insert_sql);
       corm_rollback(m->db);
+      unlock_migrations(m->db);
       return err;
     }
 
@@ -151,6 +169,7 @@ corm_err_t corm_migrator_up(corm_migrator_t *m, int steps) {
     if (err != CORM_OK) {
       corm_strbuf_free(&insert_sql);
       corm_rollback(m->db);
+      unlock_migrations(m->db);
       return err;
     }
 
@@ -158,16 +177,22 @@ corm_err_t corm_migrator_up(corm_migrator_t *m, int steps) {
   }
 
   corm_strbuf_free(&insert_sql);
-  return corm_commit(m->db);
+  corm_err_t commit_err = corm_commit(m->db);
+  unlock_migrations(m->db);
+  return commit_err;
 }
 
 corm_err_t corm_migrator_down(corm_migrator_t *m, int steps) {
   if (!m || steps <= 0)
     return CORM_ERR_NULL;
 
+  lock_migrations(m->db);
+
   corm_err_t err = corm_begin(m->db);
-  if (err != CORM_OK)
+  if (err != CORM_OK) {
+    unlock_migrations(m->db);
     return err;
+  }
 
   /* Query the most recently applied migration names, ordered most recent first
    */
@@ -182,12 +207,14 @@ corm_err_t corm_migrator_down(corm_migrator_t *m, int steps) {
   corm_strbuf_free(&sql);
   if (err != CORM_OK) {
     corm_rollback(m->db);
+    unlock_migrations(m->db);
     return err;
   }
 
   if (!res || res->row_count == 0) {
     corm_result_release(res);
     corm_commit(m->db);
+    unlock_migrations(m->db);
     return CORM_OK; /* nothing to roll back */
   }
 
@@ -219,6 +246,7 @@ corm_err_t corm_migrator_down(corm_migrator_t *m, int steps) {
       corm_strbuf_free(&del_sql);
       corm_result_release(res);
       corm_rollback(m->db);
+      unlock_migrations(m->db);
       return CORM_ERR_TYPE; /* irreversible migration */
     }
 
@@ -228,6 +256,7 @@ corm_err_t corm_migrator_down(corm_migrator_t *m, int steps) {
       corm_strbuf_free(&del_sql);
       corm_result_release(res);
       corm_rollback(m->db);
+      unlock_migrations(m->db);
       return err;
     }
 
@@ -239,13 +268,16 @@ corm_err_t corm_migrator_down(corm_migrator_t *m, int steps) {
       corm_strbuf_free(&del_sql);
       corm_result_release(res);
       corm_rollback(m->db);
+      unlock_migrations(m->db);
       return err;
     }
   }
 
   corm_strbuf_free(&del_sql);
   corm_result_release(res);
-  return corm_commit(m->db);
+  corm_err_t commit_err = corm_commit(m->db);
+  unlock_migrations(m->db);
+  return commit_err;
 }
 
 corm_err_t corm_migrator_status(corm_migrator_t *m, corm_migration_info_t **out,

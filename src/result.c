@@ -37,18 +37,18 @@ corm_result_t *corm_result_new(int column_count, int row_count) {
       corm_free(r);
       return NULL;
     }
+    /* Single contiguous block for all row data — reduces N allocations to 1 */
+    r->_data_block = (corm_value_t *)corm_calloc(
+        (size_t)row_count * (size_t)column_count, sizeof(corm_value_t));
+    if (!r->_data_block) {
+      corm_free(r->rows);
+      corm_free(r->column_types);
+      corm_free(r->column_names);
+      corm_free(r);
+      return NULL;
+    }
     for (int i = 0; i < row_count; i++) {
-      r->rows[i] = (corm_value_t *)corm_calloc((size_t)column_count,
-                                               sizeof(corm_value_t));
-      if (!r->rows[i]) {
-        for (int j = 0; j < i; j++)
-          corm_free(r->rows[j]);
-        corm_free(r->rows);
-        corm_free(r->column_types);
-        corm_free(r->column_names);
-        corm_free(r);
-        return NULL;
-      }
+      r->rows[i] = r->_data_block + i * column_count;
     }
   }
 
@@ -77,9 +77,9 @@ void corm_result_release(corm_result_t *r) {
         if (v->type == CORM_BLOB && v->v.blob.data)
           corm_free(v->v.blob.data);
       }
-      corm_free(r->rows[i]);
     }
   }
+  corm_free(r->_data_block);
   corm_free(r->rows);
   for (int j = 0; j < r->column_count; j++) {
     corm_free(r->column_names[j]);

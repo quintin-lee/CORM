@@ -67,12 +67,11 @@ extern corm_query_t *corm_query_op(corm_query_t *q, corm_query_op_t op);
 /** Set columns for SELECT: "id, name, age" or "*". */
 extern corm_query_t *corm_query_select(corm_query_t *q, const char *columns);
 /** Add a WHERE condition. Use ? placeholders and corm_query_bind() for values.
- *  Variadic params are intentionally unsupported. */
-extern corm_query_t *corm_query_where(corm_query_t *q, const char *condition,
-                                      ...);
+ */
+extern corm_query_t *corm_query_where(corm_query_t *q, const char *condition);
 /** Add an OR WHERE condition. */
-extern corm_query_t *corm_query_or_where(corm_query_t *q, const char *condition,
-                                         ...);
+extern corm_query_t *corm_query_or_where(corm_query_t *q,
+                                         const char *condition);
 /** Add a WHERE field IS NULL clause. */
 extern corm_query_t *corm_query_where_null(corm_query_t *q, const char *field);
 /** Add a WHERE field IS NOT NULL clause. */

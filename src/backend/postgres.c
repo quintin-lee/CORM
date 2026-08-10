@@ -620,6 +620,24 @@ static corm_err_t pg_describe_indexes(corm_t *db, const char *table_name,
   return CORM_OK;
 }
 
+static corm_err_t pg_advisory_lock(corm_t *db, int64_t lock_id) {
+  char buf[128];
+  snprintf(buf, sizeof(buf), "SELECT pg_advisory_lock(%" PRId64 ")", lock_id);
+  corm_result_t *res = NULL;
+  corm_err_t err = pg_query(db, buf, NULL, 0, &res);
+  corm_result_release(res);
+  return err;
+}
+
+static corm_err_t pg_advisory_unlock(corm_t *db, int64_t lock_id) {
+  char buf[128];
+  snprintf(buf, sizeof(buf), "SELECT pg_advisory_unlock(%" PRId64 ")", lock_id);
+  corm_result_t *res = NULL;
+  corm_err_t err = pg_query(db, buf, NULL, 0, &res);
+  corm_result_release(res);
+  return err;
+}
+
 static corm_backend_t postgres_backend = {
     .name = "postgres",
     .type = CORM_BACKEND_POSTGRES,
@@ -636,6 +654,8 @@ static corm_backend_t postgres_backend = {
     .rows_affected = pg_affected,
     .describe_table = pg_describe_table,
     .describe_indexes = pg_describe_indexes,
+    .advisory_lock = pg_advisory_lock,
+    .advisory_unlock = pg_advisory_unlock,
 };
 
 __attribute__((constructor)) static void pg_register(void) {

@@ -727,6 +727,26 @@ static corm_err_t mysql_describe_indexes(corm_t *db, const char *table_name,
   return CORM_OK;
 }
 
+static corm_err_t mysql_advisory_lock(corm_t *db, int64_t lock_id) {
+  char buf[128];
+  snprintf(buf, sizeof(buf), "SELECT GET_LOCK('corm_lock_%" PRId64 "', 30)",
+           lock_id);
+  corm_result_t *res = NULL;
+  corm_err_t err = corm_mysql_query(db, buf, NULL, 0, &res);
+  corm_result_release(res);
+  return err;
+}
+
+static corm_err_t mysql_advisory_unlock(corm_t *db, int64_t lock_id) {
+  char buf[128];
+  snprintf(buf, sizeof(buf), "SELECT RELEASE_LOCK('corm_lock_%" PRId64 "')",
+           lock_id);
+  corm_result_t *res = NULL;
+  corm_err_t err = corm_mysql_query(db, buf, NULL, 0, &res);
+  corm_result_release(res);
+  return err;
+}
+
 static corm_backend_t mysql_backend = {
     .name = "mysql",
     .type = CORM_BACKEND_MYSQL,
@@ -743,6 +763,8 @@ static corm_backend_t mysql_backend = {
     .rows_affected = mysql_affected,
     .describe_table = mysql_describe_table,
     .describe_indexes = mysql_describe_indexes,
+    .advisory_lock = mysql_advisory_lock,
+    .advisory_unlock = mysql_advisory_unlock,
 };
 
 __attribute__((constructor)) static void mysql_register(void) {

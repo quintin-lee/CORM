@@ -18,6 +18,8 @@ struct corm_result {
   int refcount;    /**< Shared-ownership reference count */
   struct corm_result *
       *preloaded; /**< Per-row preloaded relation results (NULL if unused) */
+  corm_value_t
+      *_data_block; /**< Single block allocation for all row data (internal) */
 };
 typedef struct corm_result corm_result_t;
 

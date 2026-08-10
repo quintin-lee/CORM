@@ -95,7 +95,8 @@ int main(void) {
   printf("6. Querying records (Query Builder + Count)...\n");
   {
     CORM_AUTO_QUERY q = corm_query_new(db, &product_model);
-    corm_query_where(q, "price > ?", 50.0);
+    corm_query_where(q, "price > ?");
+    corm_query_bind(q, (corm_value_t){.type = CORM_DOUBLE, .v.f = 50.0});
     corm_query_order(q, "price DESC");
 
     int64_t count = 0;
