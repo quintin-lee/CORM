@@ -4,22 +4,23 @@ A lightweight, GORM-inspired ORM/query builder for C with multi-backend support 
 
 ## Features
 
-- **Multi-backend**: SQLite3, MySQL, PostgreSQL via vtable dispatch
-- **Auto-migration**: Create tables and missing columns from model definitions via dynamic buffer SQL generation
+- **Multi-backend**: SQLite3, MySQL, PostgreSQL via vtable dispatch with distributed advisory locking (`pg_advisory_lock`, `GET_LOCK`)
+- **Auto-migration**: Create tables and missing columns from model definitions via dynamic buffer SQL generation with parameterized tracking queries
 - **Index Management**: Explicit index creation (`corm_create_index`), deletion (`corm_drop_index`), schema introspection (`corm_describe_indexes`), and auto-migration (`corm_auto_migrate_indexes`)
 - **Query builder**: Fluent API for SELECT/INSERT/UPDATE/DELETE with SQL injection prevention, aggregate functions (SUM, AVG, MIN, MAX), and set expressions
 - **Model hooks**: Before/after callbacks for Create/Update/Delete/Find operations
 - **Soft delete**: Mark rows as deleted without physical removal, auto-filtered on queries
 - **Connection pool**: High-performance connection reuse with lock granularity optimization (I/O executed outside mutex), idle timeout reclamation, and leak-free node management
-- **Prepared statement cache**: Thread-safe LRU cache with configurable capacity and mutex protection (with PostgreSQL `PQprepare` support)
+- **Prepared statement cache**: Thread-safe O(1) hash + LRU cache with configurable capacity and mutex protection (with PostgreSQL `PQprepare` support)
 - **Type-safe records**: Field offsets computed at compile time, automatic value mapping via `corm_value_t` tagged union (supporting DATETIME and JSON)
 - **Transaction support**: BEGIN/COMMIT/ROLLBACK + named savepoints and transaction closure helpers (`corm_transaction`)
+- **Contiguous Result Allocation**: Efficient single-block memory layout (`_data_block`) reducing N row heap allocations to 1
 - **Result iterator**: Forward-only cursor with typed accessors and reference counting
 - **Relation Preload**: Eager loading for `BELONGS_TO`, `HAS_ONE`, and `HAS_MANY` relations using batch `IN`-clause queries
-- **Automatic Batch Sharding**: `corm_create_batch` caps batch sizes based on database parameter limits (SQLite: 900, PostgreSQL: 10000, MySQL: 65535)
-- **Dialect-aware**: Identifier quoting, placeholder format, type mapping, LIMIT/OFFSET per backend
+- **Automatic Batch Sharding**: `corm_create_batch` and fast-path `corm_delete_batch` capping batch sizes based on database parameter limits (SQLite: 900, PostgreSQL: 10000, MySQL: 65535)
+- **Dialect-aware**: Identifier quoting, placeholder format, quote-aware placeholder parsing, type mapping, LIMIT/OFFSET per backend
 - **Pluggable logger**: Intercept all SQL execution with timing, error codes, and log levels
-- **Static linking & C++ Compatibility**: Backend registration via constructor or explicit calls, with full C++ `extern "C"` header guards
+- **Static linking & C++ Compatibility**: Backend registration via constructor or explicit calls, with full C++ `extern "C"` header guards and optional shared library build (`BUILD_SHARED_LIBS=ON`)
 - **Format-at-build**: `clang-format` runs automatically on every source file before compilation
 
 ## Project Structure
@@ -39,28 +40,33 @@ crom/
 │   ├── backend.h               # Backend vtable type & index introspection
 │   └── pool.h                  # Connection pool API
 ├── src/                        # Implementation
-│   ├── corm.c                  # Core: DSN parsing, open/close/tx/exec/raw
+│   ├── corm.c                  # Core: DSN parsing, open/close/tx/exec/raw/raw_params
 │   ├── model.c                 # Model registry & field value helpers
-│   ├── query.c                 # Query builder & execution
-│   ├── builder.c               # SQL generation from query state
+│   ├── query.c                 # Query builder state management
+│   ├── query_exec.c            # Query execution, relation preloading, aggregates
+│   ├── query_batch.c           # Batch operations (corm_create_batch, update_batch, delete_batch)
+│   ├── builder.c               # SQL generation & quote-aware placeholder scanner
 │   ├── dialect.c               # Backend-specific SQL fragments
 │   ├── migration.c             # Auto-migration (CREATE TABLE & INDEX)
-│   ├── result.c                # Result set management
+│   ├── migrator.c              # Schema migrations with advisory locking
+│   ├── result.c                # Result set single-block memory management
 │   ├── internal/               # Internal implementation details
 │   │   ├── corm_internal.h     # struct corm definition, registry type
 │   │   ├── strbuf.h            # Dynamic string buffer
-│   │   ├── hash.h              # String-keyed hash table (djb2)
+│   │   ├── hash.h              # String-keyed hash table (djb2 + dynamic rehash)
 │   │   ├── pool.c / pool.h     # Connection pool internals
-│   │   └── stmt_cache.c / .h   # Prepared statement LRU cache
+│   │   └── stmt_cache.c / .h   # O(1) hash + LRU prepared statement cache
 │   └── backend/                # Database drivers
 │       ├── backend.c           # Registry
 │       ├── sqlite3.c           # SQLite3 driver
-│       ├── mysql.c             # MySQL driver (prepared statements)
-│       └── postgres.c          # PostgreSQL driver (PQexecParams / PQprepare)
+│       ├── mysql.c             # MySQL driver (prepared statements & advisory locks)
+│       └── postgres.c          # PostgreSQL driver (PQexecParams, PQprepare & advisory locks)
 ├── fuzzers/                    # LLVM fuzzer targets (fuzz_builder, fuzz_dialect)
-├── tests/                      # 16 CTest suites + benchmarks & integration tests
+├── tests/                      # 17 CTest suites + benchmarks & integration tests
 ├── examples/                   # Usage examples (basic.c, sqlite_full.c, mysql_example.c, postgres_example.c)
-└── docs/                       # Architecture & design specifications
+└── docs/                       # Architecture, Driver Guide & design specifications
+    ├── ARCHITECTURE.md         # Internal architecture & design details
+    └── BACKEND_DRIVER_GUIDE.md # Custom database backend driver implementation guide
 ```
 
 ## Quick Start
@@ -145,7 +151,9 @@ Supported scheme prefixes: `sqlite3://`, `sqlite://`, `mysql://`, `postgres://`,
 | Function | Description |
 |---|---|
 | `corm_exec(db, sql)` | Execute raw SQL (no result set) |
+| `corm_exec_params(db, sql, params, n)` | Execute raw SQL with bound parameters |
 | `corm_raw(db, sql, &result)` | Execute query, get result set |
+| `corm_raw_params(db, sql, params, n, &result)` | Execute query with bound parameters, get result set |
 
 ### Transactions
 
@@ -239,9 +247,14 @@ Logger callback signature: `void (*)(void *user_data, corm_log_level_t level, co
 | `corm_update_batch(db, model, records, count, &affected)` | Batch UPDATE by primary key |
 | `corm_delete_batch(db, model, records, count, &affected)` | Batch DELETE (or soft delete) by primary key |
 
-Safety: savepoint names are restricted to `[a-zA-Z0-9_-]` to prevent SQL injection.
-
 Batch functions (`corm_create_batch`, `corm_update_batch`, `corm_delete_batch`) each process records inside a transaction, updating or deleting by primary key. `corm_create_batch` automatically shards operations into chunks if total placeholders exceed backend maximum parameter limits (SQLite: 900, PostgreSQL: 10000, MySQL: 65535). `corm_delete_batch` detects `CORM_FLAG_SOFT_DELETE` and issues an UPDATE instead.
+
+> [!WARNING]
+> **SQL Injection Safety Warning**: Always use parameterized binding (`corm_query_where`, `corm_query_set`, `corm_exec_params`, `corm_raw_params`) when interpolating user data.
+> Raw SQL helper APIs (`corm_query_set_expr`, `corm_query_set_raw`, `corm_query_join`, `corm_exec`, `corm_raw`) append strings directly into generated SQL statements without quoting. Never pass unsanitized user input into these raw functions.
+
+> [!NOTE]
+> **MySQL DDL Transaction Behavior**: In MySQL, DDL statements (`CREATE TABLE`, `ALTER TABLE`, `DROP TABLE`) cause an implicit transaction commit. Schema migrations performed via `corm_auto_migrate` or `corm_migrator_up` on MySQL cannot roll back structural DDL changes if a subsequent step fails.
 
 ### High-Level Convenience
 

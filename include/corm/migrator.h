@@ -47,13 +47,14 @@ extern corm_err_t corm_migrator_create(struct corm *db, corm_migrator_t **out);
 extern corm_err_t corm_migrator_add(corm_migrator_t *m,
                                     corm_migration_t migration);
 
-/** Run pending migrations.
- *  \p steps limits the number of migrations to apply (0 = all pending). */
+/** Run pending migrations inside a transaction with distributed advisory locking.
+  * \p steps limits the number of migrations to apply (0 = all pending).
+  * \note On MySQL, DDL statements cause implicit transaction commits. */
 extern corm_err_t corm_migrator_up(corm_migrator_t *m, int steps);
 
-/** Rollback migrations.
- *  \p steps is the number of applied migrations to roll back (must be >0).
- *  Migrations without down_sql are skipped with CORM_ERR_TYPE. */
+/** Rollback migrations inside a transaction with distributed advisory locking.
+  * \p steps is the number of applied migrations to roll back (must be >0).
+  * Migrations without down_sql return CORM_ERR_TYPE (irreversible). */
 extern corm_err_t corm_migrator_down(corm_migrator_t *m, int steps);
 
 /** Return the current migration status for all registered migrations.
