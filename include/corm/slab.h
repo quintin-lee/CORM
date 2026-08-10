@@ -26,34 +26,34 @@ typedef struct corm_slab corm_slab_t;
 /**
  * Create a new slab allocator.
  */
-int corm_slab_create(corm_slab_t **out_slab);
+int corm_slab_create(corm_slab_t** out_slab);
 
 /**
  * Destroy the slab allocator and free all memory.
  */
-void corm_slab_destroy(corm_slab_t *slab);
+void corm_slab_destroy(corm_slab_t* slab);
 
 /**
  * Allocate an object of at least `size` bytes from the smallest fitting
  * size class. Returns NULL on OOM.
  */
-void *corm_slab_alloc(corm_slab_t *slab, size_t size);
+void* corm_slab_alloc(corm_slab_t* slab, size_t size);
 
 /**
  * Free an object back to its size-class free list.
  */
-void corm_slab_free(corm_slab_t *slab, void *ptr);
+void corm_slab_free(corm_slab_t* slab, void* ptr);
 
 /**
  * Reset all free lists — all objects return to pools at once. O(1).
  * Does NOT free underlying memory.
  */
-void corm_slab_reset(corm_slab_t *slab);
+void corm_slab_reset(corm_slab_t* slab);
 
 /**
  * Returns total number of objects currently allocated across all size classes.
  */
-size_t corm_slab_used(const corm_slab_t *slab);
+size_t corm_slab_used(const corm_slab_t* slab);
 
 #ifdef __cplusplus
 }

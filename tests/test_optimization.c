@@ -8,19 +8,19 @@
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST(name)                                                             \
-  do {                                                                         \
-    printf("  TEST: %s ... ", name);                                           \
-  } while (0)
-#define PASS()                                                                 \
-  do {                                                                         \
-    printf("PASS\n");                                                          \
-    tests_passed++;                                                            \
-  } while (0)
+#define TEST(name)                                                                                 \
+    do {                                                                                           \
+        printf("  TEST: %s ... ", name);                                                           \
+    } while (0)
+#define PASS()                                                                                     \
+    do {                                                                                           \
+        printf("PASS\n");                                                                          \
+        tests_passed++;                                                                            \
+    } while (0)
 
 typedef struct {
-  int id;
-  char name[64];
+    int  id;
+    char name[64];
 } ItemRec;
 
 static corm_field_t item_fields[] = {
@@ -36,102 +36,112 @@ static corm_model_t item_model = {
     .primary_key = &item_fields[0],
 };
 
-static void test_raw_params(void) {
-  TEST("corm_raw_params parameterized SELECT");
-  corm_t *db = NULL;
-  corm_open("sqlite3://:memory:", &db);
-  corm_auto_migrate(db, (corm_model_t *[]){&item_model}, 1);
+static void
+test_raw_params(void)
+{
+    TEST("corm_raw_params parameterized SELECT");
+    corm_t* db = NULL;
+    corm_open("sqlite3://:memory:", &db);
+    corm_auto_migrate(db, (corm_model_t*[]){&item_model}, 1);
 
-  corm_exec(db, "INSERT INTO opt_items (id, name) VALUES (1, 'Alice')");
-  corm_exec(db, "INSERT INTO opt_items (id, name) VALUES (2, 'Bob')");
+    corm_exec(db, "INSERT INTO opt_items (id, name) VALUES (1, 'Alice')");
+    corm_exec(db, "INSERT INTO opt_items (id, name) VALUES (2, 'Bob')");
 
-  corm_value_t p = {.type = CORM_INT, .is_null = false, .v.i = 1};
-  corm_result_t *res = NULL;
-  corm_err_t err = corm_raw_params(
-      db, "SELECT name FROM opt_items WHERE id = ?", &p, 1, &res);
-  assert(err == CORM_OK);
-  assert(res != NULL);
-  assert(corm_result_row_count(res) == 1);
-  assert(strcmp(corm_result_string(res, 0, 0), "Alice") == 0);
-  corm_result_release(res);
+    corm_value_t   p = {.type = CORM_INT, .is_null = false, .v.i = 1};
+    corm_result_t* res = NULL;
+    corm_err_t err = corm_raw_params(db, "SELECT name FROM opt_items WHERE id = ?", &p, 1, &res);
+    assert(err == CORM_OK);
+    assert(res != NULL);
+    assert(corm_result_row_count(res) == 1);
+    assert(strcmp(corm_result_string(res, 0, 0), "Alice") == 0);
+    corm_result_release(res);
 
-  corm_close(db);
-  PASS();
+    corm_close(db);
+    PASS();
 }
 
-static void test_hash_rehash(void) {
-  TEST("corm_hash_t dynamic rehash on load factor > 0.75");
-  corm_hash_t ht = CORM_HASH_INIT;
-  corm_hash_init(&ht, 4);
+static void
+test_hash_rehash(void)
+{
+    TEST("corm_hash_t dynamic rehash on load factor > 0.75");
+    corm_hash_t ht = CORM_HASH_INIT;
+    corm_hash_init(&ht, 4);
 
-  char keys[20][16];
-  for (int i = 0; i < 20; i++) {
-    snprintf(keys[i], sizeof(keys[i]), "key_%d", i);
-    corm_hash_insert(&ht, keys[i], (void *)(uintptr_t)(i + 1));
-  }
+    char keys[20][16];
+    for (int i = 0; i < 20; i++) {
+        snprintf(keys[i], sizeof(keys[i]), "key_%d", i);
+        corm_hash_insert(&ht, keys[i], (void*)(uintptr_t)(i + 1));
+    }
 
-  assert(ht.size >= 32); /* Size should have doubled multiple times */
-  for (int i = 0; i < 20; i++) {
-    void *val = corm_hash_find(&ht, keys[i]);
-    assert((uintptr_t)val == (uintptr_t)(i + 1));
-  }
+    assert(ht.size >= 32); /* Size should have doubled multiple times */
+    for (int i = 0; i < 20; i++) {
+        void* val = corm_hash_find(&ht, keys[i]);
+        assert((uintptr_t)val == (uintptr_t)(i + 1));
+    }
 
-  corm_hash_free(&ht);
-  PASS();
+    corm_hash_free(&ht);
+    PASS();
 }
 
-static void test_batch_fast_delete(void) {
-  TEST("corm_delete_batch fast path with IN clause");
-  corm_t *db = NULL;
-  corm_open("sqlite3://:memory:", &db);
-  corm_auto_migrate(db, (corm_model_t *[]){&item_model}, 1);
+static void
+test_batch_fast_delete(void)
+{
+    TEST("corm_delete_batch fast path with IN clause");
+    corm_t* db = NULL;
+    corm_open("sqlite3://:memory:", &db);
+    corm_auto_migrate(db, (corm_model_t*[]){&item_model}, 1);
 
-  ItemRec items[5] = {{1, "Item 1"},
-                      {2, "Item 2"},
-                      {3, "Item 3"},
-                      {4, "Item 4"},
-                      {5, "Item 5"}};
-  for (int i = 0; i < 5; i++) {
-    corm_create_one(db, &item_model, &items[i], NULL);
-  }
+    ItemRec items[5] = {
+        {1, "Item 1"},
+        {2, "Item 2"},
+        {3, "Item 3"},
+        {4, "Item 4"},
+        {5, "Item 5"}
+    };
+    for (int i = 0; i < 5; i++) {
+        corm_create_one(db, &item_model, &items[i], NULL);
+    }
 
-  int count = 0;
-  corm_count(db, &item_model, NULL, &count);
-  assert(count == 5);
+    int count = 0;
+    corm_count(db, &item_model, NULL, &count);
+    assert(count == 5);
 
-  int affected = 0;
-  corm_err_t err = corm_delete_batch(db, &item_model, items, 3, &affected);
-  assert(err == CORM_OK);
-  assert(affected == 3);
+    int        affected = 0;
+    corm_err_t err = corm_delete_batch(db, &item_model, items, 3, &affected);
+    assert(err == CORM_OK);
+    assert(affected == 3);
 
-  corm_count(db, &item_model, NULL, &count);
-  assert(count == 2);
+    corm_count(db, &item_model, NULL, &count);
+    assert(count == 2);
 
-  corm_close(db);
-  PASS();
+    corm_close(db);
+    PASS();
 }
 
-static void test_timegm_validation(void) {
-  TEST("corm_datetime_from_iso validation");
-  corm_err_t err = CORM_OK;
-  int64_t ts = corm_datetime_from_iso("2026-01-15T12:00:00Z", &err);
-  assert(err == CORM_OK);
-  assert(ts > 0);
+static void
+test_timegm_validation(void)
+{
+    TEST("corm_datetime_from_iso validation");
+    corm_err_t err = CORM_OK;
+    int64_t    ts = corm_datetime_from_iso("2026-01-15T12:00:00Z", &err);
+    assert(err == CORM_OK);
+    assert(ts > 0);
 
-  corm_err_t err_bad = CORM_OK;
-  int64_t ts_bad = corm_datetime_from_iso("invalid date string", &err_bad);
-  assert(err_bad == CORM_ERR_TYPE);
-  assert(ts_bad == 0);
-  PASS();
+    corm_err_t err_bad = CORM_OK;
+    int64_t    ts_bad = corm_datetime_from_iso("invalid date string", &err_bad);
+    assert(err_bad == CORM_ERR_TYPE);
+    assert(ts_bad == 0);
+    PASS();
 }
 
-int main(void) {
-  printf("Running CORM Optimization Suite Tests...\n");
-  test_raw_params();
-  test_hash_rehash();
-  test_batch_fast_delete();
-  test_timegm_validation();
-  printf("Optimization Suite Results: %d passed, %d failed\n", tests_passed,
-         tests_failed);
-  return tests_failed == 0 ? 0 : 1;
+int
+main(void)
+{
+    printf("Running CORM Optimization Suite Tests...\n");
+    test_raw_params();
+    test_hash_rehash();
+    test_batch_fast_delete();
+    test_timegm_validation();
+    printf("Optimization Suite Results: %d passed, %d failed\n", tests_passed, tests_failed);
+    return tests_failed == 0 ? 0 : 1;
 }

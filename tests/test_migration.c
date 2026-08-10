@@ -3,8 +3,8 @@
 #include <stdio.h>
 
 typedef struct {
-  int id;
-  char name[64];
+    int  id;
+    char name[64];
 } UserV1;
 
 static corm_field_t u1_fields[] = {
@@ -21,9 +21,9 @@ static corm_model_t model_v1 = {
 };
 
 typedef struct {
-  int id;
-  char name[64];
-  char email[128];
+    int  id;
+    char name[64];
+    char email[128];
 } UserV2;
 
 static corm_field_t u2_fields[] = {
@@ -40,26 +40,28 @@ static corm_model_t model_v2 = {
     .primary_key = &u2_fields[0],
 };
 
-void test_incremental_migration(void) {
-  corm_t *db;
-  corm_open("sqlite3://:memory:", &db);
-  corm_register_model(db, &model_v1);
+void
+test_incremental_migration(void)
+{
+    corm_t* db;
+    corm_open("sqlite3://:memory:", &db);
+    corm_register_model(db, &model_v1);
 
-  corm_model_t *m1[] = {&model_v1};
-  assert(corm_auto_migrate(db, m1, 1) == CORM_OK);
+    corm_model_t* m1[] = {&model_v1};
+    assert(corm_auto_migrate(db, m1, 1) == CORM_OK);
 
-  // Migrate to V2 (adds email column)
-  corm_register_model(db, &model_v2);
-  corm_model_t *m2[] = {&model_v2};
-  assert(corm_auto_migrate(db, m2, 1) == CORM_OK);
+    // Migrate to V2 (adds email column)
+    corm_register_model(db, &model_v2);
+    corm_model_t* m2[] = {&model_v2};
+    assert(corm_auto_migrate(db, m2, 1) == CORM_OK);
 
-  corm_close(db);
-  printf("test_incremental_migration PASSED\n");
+    corm_close(db);
+    printf("test_incremental_migration PASSED\n");
 }
 
 typedef struct {
-  int id;
-  char group[64];
+    int  id;
+    char group[64];
 } ReservedModel;
 
 static corm_field_t reserved_fields[] = {
@@ -75,39 +77,43 @@ static corm_model_t reserved_model = {
     .primary_key = &reserved_fields[0],
 };
 
-void test_alter_table_with_reserved_word(void) {
-  corm_t *db;
-  corm_err_t err = corm_open("sqlite3://:memory:", &db);
-  if (err != CORM_OK) {
-    printf("SKIP (no sqlite3 backend)\n");
-    return;
-  }
+void
+test_alter_table_with_reserved_word(void)
+{
+    corm_t*    db;
+    corm_err_t err = corm_open("sqlite3://:memory:", &db);
+    if (err != CORM_OK) {
+        printf("SKIP (no sqlite3 backend)\n");
+        return;
+    }
 
-  /* Create table with just the PK, then auto_migrate attempts ADD COLUMN
+    /* Create table with just the PK, then auto_migrate attempts ADD COLUMN
    * "group". Without identifier quoting, 'group' is a reserved word and SQLite
    * rejects it. */
-  corm_exec(db, "CREATE TABLE IF NOT EXISTS reserved_test ("
-                "id INTEGER PRIMARY KEY AUTOINCREMENT)");
+    corm_exec(db,
+              "CREATE TABLE IF NOT EXISTS reserved_test ("
+              "id INTEGER PRIMARY KEY AUTOINCREMENT)");
 
-  corm_model_t *models[] = {&reserved_model};
-  err = corm_auto_migrate(db, models, 1);
-  assert(err == CORM_OK);
+    corm_model_t* models[] = {&reserved_model};
+    err = corm_auto_migrate(db, models, 1);
+    assert(err == CORM_OK);
 
-  /* Verify the column was actually added */
-  corm_result_t *res = NULL;
-  corm_raw(db, "SELECT group FROM reserved_test WHERE id = 1", &res);
-  if (res)
-    corm_result_release(res);
+    /* Verify the column was actually added */
+    corm_result_t* res = NULL;
+    corm_raw(db, "SELECT group FROM reserved_test WHERE id = 1", &res);
+    if (res) {
+        corm_result_release(res);
+    }
 
-  corm_close(db);
-  printf("test_alter_table_with_reserved_word PASSED\n");
+    corm_close(db);
+    printf("test_alter_table_with_reserved_word PASSED\n");
 }
 
 /* ── Index creation test ── */
 
 typedef struct {
-  int id;
-  char email[64];
+    int  id;
+    char email[64];
 } IndexedModel;
 
 static corm_field_t indexed_fields[] = {
@@ -123,38 +129,40 @@ static corm_model_t indexed_model = {
     .primary_key = &indexed_fields[0],
 };
 
-static void test_index_creation(void) {
-  corm_t *db = NULL;
-  corm_err_t err = corm_open("sqlite3://:memory:", &db);
-  if (err != CORM_OK) {
-    printf("SKIP (no sqlite3 backend)\n");
-    return;
-  }
+static void
+test_index_creation(void)
+{
+    corm_t*    db = NULL;
+    corm_err_t err = corm_open("sqlite3://:memory:", &db);
+    if (err != CORM_OK) {
+        printf("SKIP (no sqlite3 backend)\n");
+        return;
+    }
 
-  corm_model_t *models[] = {&indexed_model};
-  assert(corm_auto_migrate(db, models, 1) == CORM_OK);
+    corm_model_t* models[] = {&indexed_model};
+    assert(corm_auto_migrate(db, models, 1) == CORM_OK);
 
-  /* Verify index was created via sqlite_master */
-  corm_result_t *res = NULL;
-  err = corm_raw(db,
-                 "SELECT name FROM sqlite_master WHERE type='index' "
-                 "AND tbl_name='indexed_test' "
-                 "AND name='idx_indexed_test_email'",
-                 &res);
-  assert(err == CORM_OK);
-  assert(res != NULL);
-  assert(res->row_count == 1);
-  corm_result_release(res);
+    /* Verify index was created via sqlite_master */
+    corm_result_t* res = NULL;
+    err = corm_raw(db,
+                   "SELECT name FROM sqlite_master WHERE type='index' "
+                   "AND tbl_name='indexed_test' "
+                   "AND name='idx_indexed_test_email'",
+                   &res);
+    assert(err == CORM_OK);
+    assert(res != NULL);
+    assert(res->row_count == 1);
+    corm_result_release(res);
 
-  corm_close(db);
-  printf("test_index_creation PASSED\n");
+    corm_close(db);
+    printf("test_index_creation PASSED\n");
 }
 
 /* ── Foreign key test ── */
 
 typedef struct {
-  int id;
-  char name[64];
+    int  id;
+    char name[64];
 } DeptModel;
 
 static corm_field_t dept_fields[] = {
@@ -171,9 +179,9 @@ static corm_model_t dept_model = {
 };
 
 typedef struct {
-  int id;
-  int dept_id;
-  char name[64];
+    int  id;
+    int  dept_id;
+    char name[64];
 } EmpModel;
 
 static corm_field_t emp_fields[] = {
@@ -190,55 +198,53 @@ static corm_model_t emp_model = {
     .primary_key = &emp_fields[0],
 };
 
-static void test_foreign_key(void) {
-  corm_t *db = NULL;
-  corm_err_t err = corm_open("sqlite3://:memory:", &db);
-  if (err != CORM_OK) {
-    printf("SKIP (no sqlite3 backend)\n");
-    return;
-  }
+static void
+test_foreign_key(void)
+{
+    corm_t*    db = NULL;
+    corm_err_t err = corm_open("sqlite3://:memory:", &db);
+    if (err != CORM_OK) {
+        printf("SKIP (no sqlite3 backend)\n");
+        return;
+    }
 
-  /* Enable FK enforcement */
-  corm_exec(db, "PRAGMA foreign_keys = ON");
+    /* Enable FK enforcement */
+    corm_exec(db, "PRAGMA foreign_keys = ON");
 
-  /* Set up FK reference on dept_id field */
-  emp_fields[1].fk_ref = "fk_dept.id";
+    /* Set up FK reference on dept_id field */
+    emp_fields[1].fk_ref = "fk_dept.id";
 
-  corm_model_t *models[] = {&dept_model, &emp_model};
-  assert(corm_auto_migrate(db, models, 2) == CORM_OK);
+    corm_model_t* models[] = {&dept_model, &emp_model};
+    assert(corm_auto_migrate(db, models, 2) == CORM_OK);
 
-  /* Insert a department */
-  assert(corm_exec(db, "INSERT INTO fk_dept (name) VALUES ('Engineering')") ==
-         CORM_OK);
+    /* Insert a department */
+    assert(corm_exec(db, "INSERT INTO fk_dept (name) VALUES ('Engineering')") == CORM_OK);
 
-  /* Insert employee with valid FK reference */
-  assert(
-      corm_exec(db, "INSERT INTO fk_emp (dept_id, name) VALUES (1, 'Alice')") ==
-      CORM_OK);
+    /* Insert employee with valid FK reference */
+    assert(corm_exec(db, "INSERT INTO fk_emp (dept_id, name) VALUES (1, 'Alice')") == CORM_OK);
 
-  /* Insert employee with invalid FK reference should fail */
-  err = corm_exec(db, "INSERT INTO fk_emp (dept_id, name) VALUES (999, 'Bob')");
-  assert(err != CORM_OK);
+    /* Insert employee with invalid FK reference should fail */
+    err = corm_exec(db, "INSERT INTO fk_emp (dept_id, name) VALUES (999, 'Bob')");
+    assert(err != CORM_OK);
 
-  /* Clean up fk_ref for next run */
-  emp_fields[1].fk_ref = NULL;
+    /* Clean up fk_ref for next run */
+    emp_fields[1].fk_ref = NULL;
 
-  corm_close(db);
-  printf("test_foreign_key PASSED\n");
+    corm_close(db);
+    printf("test_foreign_key PASSED\n");
 }
 
 /* ── ALTER TABLE constraint propagation test ── */
 
 typedef struct {
-  int id;
-  char label[64];
-  int status;
+    int  id;
+    char label[64];
+    int  status;
 } ConstraintAddModel;
 
 static corm_field_t constraint_add_fields[] = {
     CORM_FIELD(ConstraintAddModel, id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
-    CORM_FIELD(ConstraintAddModel, label, CORM_STRING, CORM_FLAG_NOT_NULL,
-               NULL),
+    CORM_FIELD(ConstraintAddModel, label, CORM_STRING, CORM_FLAG_NOT_NULL, NULL),
     CORM_FIELD(ConstraintAddModel, status, CORM_INT, 0, "0"),
 };
 
@@ -250,93 +256,98 @@ static corm_model_t constraint_add_model = {
     .primary_key = &constraint_add_fields[0],
 };
 
-static void test_alter_add_constraints(void) {
-  corm_t *db = NULL;
-  corm_err_t err = corm_open("sqlite3://:memory:", &db);
-  if (err != CORM_OK) {
-    printf("SKIP (no sqlite3 backend)\n");
-    return;
-  }
+static void
+test_alter_add_constraints(void)
+{
+    corm_t*    db = NULL;
+    corm_err_t err = corm_open("sqlite3://:memory:", &db);
+    if (err != CORM_OK) {
+        printf("SKIP (no sqlite3 backend)\n");
+        return;
+    }
 
-  /* Create table with only PK */
-  corm_exec(db, "CREATE TABLE IF NOT EXISTS constraint_add_test ("
-                "id INTEGER PRIMARY KEY AUTOINCREMENT)");
+    /* Create table with only PK */
+    corm_exec(db,
+              "CREATE TABLE IF NOT EXISTS constraint_add_test ("
+              "id INTEGER PRIMARY KEY AUTOINCREMENT)");
 
-  /* Auto-migrate adds: label TEXT NOT NULL, status INTEGER DEFAULT 0 */
-  corm_model_t *models[] = {&constraint_add_model};
-  assert(corm_auto_migrate(db, models, 1) == CORM_OK);
+    /* Auto-migrate adds: label TEXT NOT NULL, status INTEGER DEFAULT 0 */
+    corm_model_t* models[] = {&constraint_add_model};
+    assert(corm_auto_migrate(db, models, 1) == CORM_OK);
 
-  /* Verify DEFAULT works: insert with no status, check default */
-  assert(corm_exec(db, "INSERT INTO constraint_add_test (label) "
-                       "VALUES ('test')") == CORM_OK);
+    /* Verify DEFAULT works: insert with no status, check default */
+    assert(corm_exec(db,
+                     "INSERT INTO constraint_add_test (label) "
+                     "VALUES ('test')") == CORM_OK);
 
-  corm_result_t *res = NULL;
-  corm_raw(db, "SELECT status FROM constraint_add_test WHERE id = 1", &res);
-  assert(res != NULL);
-  assert(res->row_count == 1);
-  assert(res->rows[0][0].type == CORM_INT ||
-         res->rows[0][0].type == CORM_INT64);
-  assert(res->rows[0][0].v.i == 0);
-  corm_result_release(res);
+    corm_result_t* res = NULL;
+    corm_raw(db, "SELECT status FROM constraint_add_test WHERE id = 1", &res);
+    assert(res != NULL);
+    assert(res->row_count == 1);
+    assert(res->rows[0][0].type == CORM_INT || res->rows[0][0].type == CORM_INT64);
+    assert(res->rows[0][0].v.i == 0);
+    corm_result_release(res);
 
-  corm_close(db);
-  printf("test_alter_add_constraints PASSED\n");
+    corm_close(db);
+    printf("test_alter_add_constraints PASSED\n");
 }
 
-static void test_composite_primary_key(void) {
-  corm_t *db = NULL;
-  corm_err_t err = corm_open("sqlite3://:memory:", &db);
-  if (err != CORM_OK) {
-    printf("SKIP (no sqlite3 backend)\n");
-    return;
-  }
+static void
+test_composite_primary_key(void)
+{
+    corm_t*    db = NULL;
+    corm_err_t err = corm_open("sqlite3://:memory:", &db);
+    if (err != CORM_OK) {
+        printf("SKIP (no sqlite3 backend)\n");
+        return;
+    }
 
-  typedef struct {
-    int tenant_id;
-    int user_id;
-    char role[32];
-  } UserRoleModel;
+    typedef struct {
+        int  tenant_id;
+        int  user_id;
+        char role[32];
+    } UserRoleModel;
 
-  corm_field_t user_role_fields[] = {
-      CORM_FIELD(UserRoleModel, tenant_id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
-      CORM_FIELD(UserRoleModel, user_id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
-      CORM_FIELD(UserRoleModel, role, CORM_STRING, 0, NULL),
-  };
+    corm_field_t user_role_fields[] = {
+        CORM_FIELD(UserRoleModel, tenant_id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+        CORM_FIELD(UserRoleModel, user_id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+        CORM_FIELD(UserRoleModel, role, CORM_STRING, 0, NULL),
+    };
 
-  corm_field_t *pk_fields[] = {&user_role_fields[0], &user_role_fields[1]};
-  corm_model_t user_role_model = {
-      .table_name = "user_roles",
-      .struct_size = sizeof(UserRoleModel),
-      .fields = user_role_fields,
-      .field_count = 3,
-      .primary_key = NULL,
-      .primary_keys = pk_fields,
-      .primary_key_count = 2,
-  };
+    corm_field_t* pk_fields[] = {&user_role_fields[0], &user_role_fields[1]};
+    corm_model_t  user_role_model = {
+        .table_name = "user_roles",
+        .struct_size = sizeof(UserRoleModel),
+        .fields = user_role_fields,
+        .field_count = 3,
+        .primary_key = NULL,
+        .primary_keys = pk_fields,
+        .primary_key_count = 2,
+    };
 
-  corm_model_t *models[] = {&user_role_model};
-  assert(corm_auto_migrate(db, models, 1) == CORM_OK);
+    corm_model_t* models[] = {&user_role_model};
+    assert(corm_auto_migrate(db, models, 1) == CORM_OK);
 
-  corm_result_t *res = NULL;
-  err = corm_raw(db,
-                 "SELECT sql FROM sqlite_master WHERE type='table' AND "
-                 "tbl_name='user_roles'",
-                 &res);
-  assert(err == CORM_OK);
-  assert(res != NULL && res->row_count == 1);
-  const char *sql_str = res->rows[0][0].v.s;
-  assert(strstr(sql_str, "PRIMARY KEY") != NULL);
-  corm_result_release(res);
+    corm_result_t* res = NULL;
+    err = corm_raw(db,
+                   "SELECT sql FROM sqlite_master WHERE type='table' AND "
+                   "tbl_name='user_roles'",
+                   &res);
+    assert(err == CORM_OK);
+    assert(res != NULL && res->row_count == 1);
+    const char* sql_str = res->rows[0][0].v.s;
+    assert(strstr(sql_str, "PRIMARY KEY") != NULL);
+    corm_result_release(res);
 
-  corm_close(db);
-  printf("test_composite_primary_key PASSED\n");
+    corm_close(db);
+    printf("test_composite_primary_key PASSED\n");
 }
 
 /* ── DATETIME type test ── */
 
 typedef struct {
-  int id;
-  int64_t created_at;
+    int     id;
+    int64_t created_at;
 } DatetimeModel;
 
 static corm_field_t datetime_fields[] = {
@@ -352,38 +363,41 @@ static corm_model_t datetime_model = {
     .primary_key = &datetime_fields[0],
 };
 
-static void test_datetime_type(void) {
-  corm_t *db = NULL;
-  corm_err_t err = corm_open("sqlite3://:memory:", &db);
-  if (err != CORM_OK) {
-    printf("SKIP (no sqlite3 backend)\n");
-    return;
-  }
+static void
+test_datetime_type(void)
+{
+    corm_t*    db = NULL;
+    corm_err_t err = corm_open("sqlite3://:memory:", &db);
+    if (err != CORM_OK) {
+        printf("SKIP (no sqlite3 backend)\n");
+        return;
+    }
 
-  corm_model_t *models[] = {&datetime_model};
-  assert(corm_auto_migrate(db, models, 1) == CORM_OK);
+    corm_model_t* models[] = {&datetime_model};
+    assert(corm_auto_migrate(db, models, 1) == CORM_OK);
 
-  /* Insert a datetime value via raw SQL */
-  assert(corm_exec(db, "INSERT INTO datetime_test (created_at) "
-                       "VALUES ('2025-06-15T10:30:00Z')") == CORM_OK);
+    /* Insert a datetime value via raw SQL */
+    assert(corm_exec(db,
+                     "INSERT INTO datetime_test (created_at) "
+                     "VALUES ('2025-06-15T10:30:00Z')") == CORM_OK);
 
-  /* Read back as raw text */
-  corm_result_t *res = NULL;
-  err = corm_raw(db, "SELECT created_at FROM datetime_test WHERE id = 1", &res);
-  assert(err == CORM_OK);
-  assert(res != NULL && res->row_count == 1);
-  assert(strcmp(res->rows[0][0].v.s, "2025-06-15T10:30:00Z") == 0);
-  corm_result_release(res);
+    /* Read back as raw text */
+    corm_result_t* res = NULL;
+    err = corm_raw(db, "SELECT created_at FROM datetime_test WHERE id = 1", &res);
+    assert(err == CORM_OK);
+    assert(res != NULL && res->row_count == 1);
+    assert(strcmp(res->rows[0][0].v.s, "2025-06-15T10:30:00Z") == 0);
+    corm_result_release(res);
 
-  corm_close(db);
-  printf("test_datetime_type PASSED\n");
+    corm_close(db);
+    printf("test_datetime_type PASSED\n");
 }
 
 /* ── JSON type test ── */
 
 typedef struct {
-  int id;
-  char metadata[256];
+    int  id;
+    char metadata[256];
 } JsonModel;
 
 static corm_field_t json_fields[] = {
@@ -399,100 +413,104 @@ static corm_model_t json_model = {
     .primary_key = &json_fields[0],
 };
 
-static void test_json_type(void) {
-  corm_t *db = NULL;
-  corm_err_t err = corm_open("sqlite3://:memory:", &db);
-  if (err != CORM_OK) {
-    printf("SKIP (no sqlite3 backend)\n");
-    return;
-  }
+static void
+test_json_type(void)
+{
+    corm_t*    db = NULL;
+    corm_err_t err = corm_open("sqlite3://:memory:", &db);
+    if (err != CORM_OK) {
+        printf("SKIP (no sqlite3 backend)\n");
+        return;
+    }
 
-  corm_model_t *models[] = {&json_model};
-  assert(corm_auto_migrate(db, models, 1) == CORM_OK);
+    corm_model_t* models[] = {&json_model};
+    assert(corm_auto_migrate(db, models, 1) == CORM_OK);
 
-  /* Insert a JSON value */
-  assert(corm_exec(db,
-                   "INSERT INTO json_test (metadata) "
-                   "VALUES ('{\"key\": \"val\", \"num\": 42}')") == CORM_OK);
+    /* Insert a JSON value */
+    assert(corm_exec(db,
+                     "INSERT INTO json_test (metadata) "
+                     "VALUES ('{\"key\": \"val\", \"num\": 42}')") == CORM_OK);
 
-  /* Read back */
-  corm_result_t *res = NULL;
-  err = corm_raw(db, "SELECT metadata FROM json_test WHERE id = 1", &res);
-  assert(err == CORM_OK);
-  assert(res != NULL && res->row_count == 1);
-  assert(strcmp(res->rows[0][0].v.s, "{\"key\": \"val\", \"num\": 42}") == 0);
-  corm_result_release(res);
+    /* Read back */
+    corm_result_t* res = NULL;
+    err = corm_raw(db, "SELECT metadata FROM json_test WHERE id = 1", &res);
+    assert(err == CORM_OK);
+    assert(res != NULL && res->row_count == 1);
+    assert(strcmp(res->rows[0][0].v.s, "{\"key\": \"val\", \"num\": 42}") == 0);
+    corm_result_release(res);
 
-  corm_close(db);
-  printf("test_json_type PASSED\n");
+    corm_close(db);
+    printf("test_json_type PASSED\n");
 }
 
 /* ── Standalone index API tests ── */
 
-static void test_create_index_api(void) {
-  corm_t *db = NULL;
-  corm_err_t err = corm_open("sqlite3://:memory:", &db);
-  if (err != CORM_OK) {
-    printf("SKIP (no sqlite3 backend)\n");
-    return;
-  }
+static void
+test_create_index_api(void)
+{
+    corm_t*    db = NULL;
+    corm_err_t err = corm_open("sqlite3://:memory:", &db);
+    if (err != CORM_OK) {
+        printf("SKIP (no sqlite3 backend)\n");
+        return;
+    }
 
-  /* Create a table first */
-  assert(corm_exec(db, "CREATE TABLE idx_test (id INTEGER, email TEXT)") ==
-         CORM_OK);
+    /* Create a table first */
+    assert(corm_exec(db, "CREATE TABLE idx_test (id INTEGER, email TEXT)") == CORM_OK);
 
-  /* Create an index using the API */
-  assert(corm_create_index(db, "idx_test", "email", NULL, 0) == CORM_OK);
+    /* Create an index using the API */
+    assert(corm_create_index(db, "idx_test", "email", NULL, 0) == CORM_OK);
 
-  /* Verify via sqlite_master */
-  corm_result_t *res = NULL;
-  err = corm_raw(db,
-                 "SELECT name FROM sqlite_master WHERE type='index' "
-                 "AND tbl_name='idx_test' AND name='idx_idx_test_email'",
-                 &res);
-  assert(err == CORM_OK);
-  assert(res != NULL && res->row_count == 1);
-  corm_result_release(res);
+    /* Verify via sqlite_master */
+    corm_result_t* res = NULL;
+    err = corm_raw(db,
+                   "SELECT name FROM sqlite_master WHERE type='index' "
+                   "AND tbl_name='idx_test' AND name='idx_idx_test_email'",
+                   &res);
+    assert(err == CORM_OK);
+    assert(res != NULL && res->row_count == 1);
+    corm_result_release(res);
 
-  corm_close(db);
-  printf("test_create_index_api PASSED\n");
+    corm_close(db);
+    printf("test_create_index_api PASSED\n");
 }
 
-static void test_drop_index_api(void) {
-  corm_t *db = NULL;
-  corm_err_t err = corm_open("sqlite3://:memory:", &db);
-  if (err != CORM_OK) {
-    printf("SKIP (no sqlite3 backend)\n");
-    return;
-  }
+static void
+test_drop_index_api(void)
+{
+    corm_t*    db = NULL;
+    corm_err_t err = corm_open("sqlite3://:memory:", &db);
+    if (err != CORM_OK) {
+        printf("SKIP (no sqlite3 backend)\n");
+        return;
+    }
 
-  assert(corm_exec(db, "CREATE TABLE idx_drop (id INTEGER, email TEXT)") ==
-         CORM_OK);
-  assert(corm_create_index(db, "idx_drop", "email", NULL, 0) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE idx_drop (id INTEGER, email TEXT)") == CORM_OK);
+    assert(corm_create_index(db, "idx_drop", "email", NULL, 0) == CORM_OK);
 
-  /* Drop the index */
-  assert(corm_drop_index(db, "idx_idx_drop_email") == CORM_OK);
+    /* Drop the index */
+    assert(corm_drop_index(db, "idx_idx_drop_email") == CORM_OK);
 
-  /* Verify it's gone */
-  corm_result_t *res = NULL;
-  err = corm_raw(db,
-                 "SELECT name FROM sqlite_master WHERE type='index' "
-                 "AND tbl_name='idx_drop' AND name='idx_idx_drop_email'",
-                 &res);
-  assert(err == CORM_OK);
-  assert(res != NULL && res->row_count == 0);
-  corm_result_release(res);
+    /* Verify it's gone */
+    corm_result_t* res = NULL;
+    err = corm_raw(db,
+                   "SELECT name FROM sqlite_master WHERE type='index' "
+                   "AND tbl_name='idx_drop' AND name='idx_idx_drop_email'",
+                   &res);
+    assert(err == CORM_OK);
+    assert(res != NULL && res->row_count == 0);
+    corm_result_release(res);
 
-  corm_close(db);
-  printf("test_drop_index_api PASSED\n");
+    corm_close(db);
+    printf("test_drop_index_api PASSED\n");
 }
 
 /* ── Auto-migrate index drop test ── */
 
 typedef struct {
-  int id;
-  char email[64];
-  char phone[32];
+    int  id;
+    char email[64];
+    char phone[32];
 } FullIndexModel;
 
 static corm_field_t full_idx_fields[] = {
@@ -510,8 +528,8 @@ static corm_model_t full_idx_model = {
 };
 
 typedef struct {
-  int id;
-  char email[64];
+    int  id;
+    char email[64];
 } ReducedIndexModel;
 
 static corm_field_t reduced_idx_fields[] = {
@@ -527,111 +545,113 @@ static corm_model_t reduced_idx_model = {
     .primary_key = &reduced_idx_fields[0],
 };
 
-static void test_auto_migrate_index_drop(void) {
-  corm_t *db = NULL;
-  corm_err_t err = corm_open("sqlite3://:memory:", &db);
-  if (err != CORM_OK) {
-    printf("SKIP (no sqlite3 backend)\n");
-    return;
-  }
+static void
+test_auto_migrate_index_drop(void)
+{
+    corm_t*    db = NULL;
+    corm_err_t err = corm_open("sqlite3://:memory:", &db);
+    if (err != CORM_OK) {
+        printf("SKIP (no sqlite3 backend)\n");
+        return;
+    }
 
-  /* Create with full model (email + phone indexes) */
-  corm_model_t *full[] = {&full_idx_model};
-  assert(corm_auto_migrate(db, full, 1) == CORM_OK);
+    /* Create with full model (email + phone indexes) */
+    corm_model_t* full[] = {&full_idx_model};
+    assert(corm_auto_migrate(db, full, 1) == CORM_OK);
 
-  /* Verify both indexes exist */
-  corm_result_t *res = NULL;
-  err = corm_raw(
-      db,
-      "SELECT name FROM sqlite_master WHERE type='index' "
-      "AND tbl_name='auto_idx_drop' AND name='idx_auto_idx_drop_phone'",
-      &res);
-  assert(err == CORM_OK);
-  assert(res != NULL && res->row_count == 1);
-  corm_result_release(res);
+    /* Verify both indexes exist */
+    corm_result_t* res = NULL;
+    err = corm_raw(db,
+                   "SELECT name FROM sqlite_master WHERE type='index' "
+                   "AND tbl_name='auto_idx_drop' AND name='idx_auto_idx_drop_phone'",
+                   &res);
+    assert(err == CORM_OK);
+    assert(res != NULL && res->row_count == 1);
+    corm_result_release(res);
 
-  err = corm_raw(
-      db,
-      "SELECT name FROM sqlite_master WHERE type='index' "
-      "AND tbl_name='auto_idx_drop' AND name='idx_auto_idx_drop_email'",
-      &res);
-  assert(err == CORM_OK);
-  assert(res != NULL && res->row_count == 1);
-  corm_result_release(res);
+    err = corm_raw(db,
+                   "SELECT name FROM sqlite_master WHERE type='index' "
+                   "AND tbl_name='auto_idx_drop' AND name='idx_auto_idx_drop_email'",
+                   &res);
+    assert(err == CORM_OK);
+    assert(res != NULL && res->row_count == 1);
+    corm_result_release(res);
 
-  /* Migrate with reduced model (only email) */
-  corm_model_t *reduced[] = {&reduced_idx_model};
-  assert(corm_auto_migrate(db, reduced, 1) == CORM_OK);
+    /* Migrate with reduced model (only email) */
+    corm_model_t* reduced[] = {&reduced_idx_model};
+    assert(corm_auto_migrate(db, reduced, 1) == CORM_OK);
 
-  /* Verify phone index was dropped */
-  err = corm_raw(
-      db,
-      "SELECT name FROM sqlite_master WHERE type='index' "
-      "AND tbl_name='auto_idx_drop' AND name='idx_auto_idx_drop_phone'",
-      &res);
-  assert(err == CORM_OK);
-  assert(res != NULL && res->row_count == 0);
-  corm_result_release(res);
+    /* Verify phone index was dropped */
+    err = corm_raw(db,
+                   "SELECT name FROM sqlite_master WHERE type='index' "
+                   "AND tbl_name='auto_idx_drop' AND name='idx_auto_idx_drop_phone'",
+                   &res);
+    assert(err == CORM_OK);
+    assert(res != NULL && res->row_count == 0);
+    corm_result_release(res);
 
-  /* Verify email index still exists */
-  err = corm_raw(
-      db,
-      "SELECT name FROM sqlite_master WHERE type='index' "
-      "AND tbl_name='auto_idx_drop' AND name='idx_auto_idx_drop_email'",
-      &res);
-  assert(err == CORM_OK);
-  assert(res != NULL && res->row_count == 1);
-  corm_result_release(res);
+    /* Verify email index still exists */
+    err = corm_raw(db,
+                   "SELECT name FROM sqlite_master WHERE type='index' "
+                   "AND tbl_name='auto_idx_drop' AND name='idx_auto_idx_drop_email'",
+                   &res);
+    assert(err == CORM_OK);
+    assert(res != NULL && res->row_count == 1);
+    corm_result_release(res);
 
-  corm_close(db);
-  printf("test_auto_migrate_index_drop PASSED\n");
+    corm_close(db);
+    printf("test_auto_migrate_index_drop PASSED\n");
 }
 
 /* ── Datetime conversion helper tests ── */
 
-static void test_datetime_conversion_helpers(void) {
-  /* Test corm_datetime_from_iso with valid string */
-  corm_err_t err = CORM_OK;
-  int64_t ts = corm_datetime_from_iso("2025-06-15T10:30:00Z", &err);
-  assert(err == CORM_OK);
-  /* 2025-06-15T10:30:00Z = 1749983400 (approx) */
-  assert(ts > 0);
+static void
+test_datetime_conversion_helpers(void)
+{
+    /* Test corm_datetime_from_iso with valid string */
+    corm_err_t err = CORM_OK;
+    int64_t    ts = corm_datetime_from_iso("2025-06-15T10:30:00Z", &err);
+    assert(err == CORM_OK);
+    /* 2025-06-15T10:30:00Z = 1749983400 (approx) */
+    assert(ts > 0);
 
-  /* Test round-trip */
-  char buf[32];
-  const char *iso = corm_datetime_to_iso(ts, buf, sizeof(buf));
-  assert(iso != NULL);
-  assert(strcmp(iso, "2025-06-15T10:30:00Z") == 0);
+    /* Test round-trip */
+    char        buf[32];
+    const char* iso = corm_datetime_to_iso(ts, buf, sizeof(buf));
+    assert(iso != NULL);
+    assert(strcmp(iso, "2025-06-15T10:30:00Z") == 0);
 
-  /* Test with space separator instead of T */
-  ts = corm_datetime_from_iso("2024-01-01 00:00:00", &err);
-  assert(err == CORM_OK);
-  assert(ts > 0);
+    /* Test with space separator instead of T */
+    ts = corm_datetime_from_iso("2024-01-01 00:00:00", &err);
+    assert(err == CORM_OK);
+    assert(ts > 0);
 
-  /* Test with invalid string */
-  err = CORM_OK;
-  ts = corm_datetime_from_iso("not-a-date", &err);
-  assert(err != CORM_OK);
-  assert(ts == 0);
+    /* Test with invalid string */
+    err = CORM_OK;
+    ts = corm_datetime_from_iso("not-a-date", &err);
+    assert(err != CORM_OK);
+    assert(ts == 0);
 
-  corm_datetime_to_iso(0, buf, sizeof(buf));
-  assert(buf[0] == '1' || buf[0] == '0'); /* 1970-01-01 or whatever */
+    corm_datetime_to_iso(0, buf, sizeof(buf));
+    assert(buf[0] == '1' || buf[0] == '0'); /* 1970-01-01 or whatever */
 
-  printf("test_datetime_conversion_helpers PASSED\n");
+    printf("test_datetime_conversion_helpers PASSED\n");
 }
 
-int main(void) {
-  test_incremental_migration();
-  test_alter_table_with_reserved_word();
-  test_index_creation();
-  test_foreign_key();
-  test_alter_add_constraints();
-  test_composite_primary_key();
-  test_datetime_type();
-  test_json_type();
-  test_create_index_api();
-  test_drop_index_api();
-  test_auto_migrate_index_drop();
-  test_datetime_conversion_helpers();
-  return 0;
+int
+main(void)
+{
+    test_incremental_migration();
+    test_alter_table_with_reserved_word();
+    test_index_creation();
+    test_foreign_key();
+    test_alter_add_constraints();
+    test_composite_primary_key();
+    test_datetime_type();
+    test_json_type();
+    test_create_index_api();
+    test_drop_index_api();
+    test_auto_migrate_index_drop();
+    test_datetime_conversion_helpers();
+    return 0;
 }

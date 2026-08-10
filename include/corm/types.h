@@ -43,79 +43,78 @@ extern "C" {
  *   0x08 = backend driver
  */
 typedef enum {
-  /* Success */
-  CORM_OK = 0x0000, /**< Success */
+    /* Success */
+    CORM_OK = 0x0000, /**< Success */
 
-  /* Memory (0x01xx) */
-  CORM_ERR_NOMEM = 0x0100, /**< Memory allocation failure */
+    /* Memory (0x01xx) */
+    CORM_ERR_NOMEM = 0x0100, /**< Memory allocation failure */
 
-  /* Connection (0x02xx) */
-  CORM_ERR_CONN = 0x0200,   /**< Connection failed */
-  CORM_ERR_AUTH = 0x0201,   /**< Authentication failed */
-  CORM_ERR_RESET = 0x0202,  /**< Connection reset */
-  CORM_ERR_CLOSED = 0x0203, /**< Connection already closed */
+    /* Connection (0x02xx) */
+    CORM_ERR_CONN = 0x0200,   /**< Connection failed */
+    CORM_ERR_AUTH = 0x0201,   /**< Authentication failed */
+    CORM_ERR_RESET = 0x0202,  /**< Connection reset */
+    CORM_ERR_CLOSED = 0x0203, /**< Connection already closed */
 
-  /* Query / execution (0x03xx) */
-  CORM_ERR_QUERY = 0x0300,      /**< Generic query execution error */
-  CORM_ERR_DUP = 0x0301,        /**< Duplicate key / unique constraint */
-  CORM_ERR_NOTNULL = 0x0302,    /**< NOT NULL constraint violation */
-  CORM_ERR_CONSTRAINT = 0x0303, /**< Generic constraint violation */
-  CORM_ERR_TIMEOUT = 0x0304,    /**< Query execution timeout */
+    /* Query / execution (0x03xx) */
+    CORM_ERR_QUERY = 0x0300,      /**< Generic query execution error */
+    CORM_ERR_DUP = 0x0301,        /**< Duplicate key / unique constraint */
+    CORM_ERR_NOTNULL = 0x0302,    /**< NOT NULL constraint violation */
+    CORM_ERR_CONSTRAINT = 0x0303, /**< Generic constraint violation */
+    CORM_ERR_TIMEOUT = 0x0304,    /**< Query execution timeout */
 
-  /* Schema / model (0x04xx) */
-  CORM_ERR_NOTFOUND = 0x0400, /**< Table / record not found */
-  CORM_ERR_MISMATCH = 0x0401, /**< Schema/model mismatch */
-  CORM_ERR_BACKEND = 0x0402,  /**< Backend unavailable or unsupported */
+    /* Schema / model (0x04xx) */
+    CORM_ERR_NOTFOUND = 0x0400, /**< Table / record not found */
+    CORM_ERR_MISMATCH = 0x0401, /**< Schema/model mismatch */
+    CORM_ERR_BACKEND = 0x0402,  /**< Backend unavailable or unsupported */
 
-  /* Type / value (0x05xx) */
-  CORM_ERR_TYPE = 0x0500,   /**< Type mismatch */
-  CORM_ERR_NULL = 0x0501,   /**< NULL argument where prohibited */
-  CORM_ERR_BOUNDS = 0x0502, /**< Index or array out of bounds */
+    /* Type / value (0x05xx) */
+    CORM_ERR_TYPE = 0x0500,   /**< Type mismatch */
+    CORM_ERR_NULL = 0x0501,   /**< NULL argument where prohibited */
+    CORM_ERR_BOUNDS = 0x0502, /**< Index or array out of bounds */
 
-  /* Transaction (0x06xx) */
-  CORM_ERR_NESTED = 0x0600, /**< Nested transaction not allowed */
-  CORM_ERR_TX = 0x0601,     /**< Transaction error */
+    /* Transaction (0x06xx) */
+    CORM_ERR_NESTED = 0x0600, /**< Nested transaction not allowed */
+    CORM_ERR_TX = 0x0601,     /**< Transaction error */
 
-  /* Pool / resource (0x07xx) */
-  CORM_ERR_POOL = 0x0700, /**< Pool error */
-  CORM_ERR_LOCK = 0x0701, /**< Lock acquisition failed */
+    /* Pool / resource (0x07xx) */
+    CORM_ERR_POOL = 0x0700, /**< Pool error */
+    CORM_ERR_LOCK = 0x0701, /**< Lock acquisition failed */
 
-  /* Backend driver (0x08xx) */
-  CORM_ERR_DRIVER = 0x0800, /**< Driver registration/initialization error */
+    /* Backend driver (0x08xx) */
+    CORM_ERR_DRIVER = 0x0800, /**< Driver registration/initialization error */
 
-  /* Generic fallback */
-  CORM_ERR_GENERIC = 0xFF00, /**< Unspecified / catch-all error */
+    /* Generic fallback */
+    CORM_ERR_GENERIC = 0xFF00, /**< Unspecified / catch-all error */
 } corm_err_t;
 
 /** Supported database backends. */
 typedef enum {
-  CORM_BACKEND_SQLITE,  /**< SQLite3 */
-  CORM_BACKEND_MYSQL,   /**< MySQL / MariaDB */
-  CORM_BACKEND_POSTGRES /**< PostgreSQL */
+    CORM_BACKEND_SQLITE,  /**< SQLite3 */
+    CORM_BACKEND_MYSQL,   /**< MySQL / MariaDB */
+    CORM_BACKEND_POSTGRES /**< PostgreSQL */
 } corm_backend_type_t;
 
 /** Field data types used in model definitions and result sets. */
 typedef enum {
-  CORM_INT,      /**< 32-bit integer (stored as int in struct) */
-  CORM_INT64,    /**< 64-bit integer */
-  CORM_FLOAT,    /**< 32-bit float */
-  CORM_DOUBLE,   /**< 64-bit double */
-  CORM_STRING,   /**< Fixed-size char array (embedded in struct) */
-  CORM_TEXT,     /**< Variable-length char pointer (char * in struct) */
-  CORM_BLOB,     /**< Binary large object (inline buffer in struct) */
-  CORM_BOOL,     /**< Boolean (stored as bool) */
-  CORM_DATETIME, /**< Datetime (stored as int64_t Unix epoch seconds) */
-  CORM_JSON,     /**< JSON string (stored as char *, same as TEXT) */
-  CORM_JSONB     /**< JSONB binary format (PostgreSQL/MySQL support) */
+    CORM_INT,      /**< 32-bit integer (stored as int in struct) */
+    CORM_INT64,    /**< 64-bit integer */
+    CORM_FLOAT,    /**< 32-bit float */
+    CORM_DOUBLE,   /**< 64-bit double */
+    CORM_STRING,   /**< Fixed-size char array (embedded in struct) */
+    CORM_TEXT,     /**< Variable-length char pointer (char * in struct) */
+    CORM_BLOB,     /**< Binary large object (inline buffer in struct) */
+    CORM_BOOL,     /**< Boolean (stored as bool) */
+    CORM_DATETIME, /**< Datetime (stored as int64_t Unix epoch seconds) */
+    CORM_JSON,     /**< JSON string (stored as char *, same as TEXT) */
+    CORM_JSONB     /**< JSONB binary format (PostgreSQL/MySQL support) */
 } corm_field_type_t;
 
 /** Transaction isolation levels for corm_set_isolation(). */
 typedef enum {
-  CORM_ISOLATION_READ_UNCOMMITTED =
-      0,                          /**< Lowest isolation (dirty reads allowed) */
-  CORM_ISOLATION_READ_COMMITTED,  /**< Default for PostgreSQL */
-  CORM_ISOLATION_REPEATABLE_READ, /**< Default for MySQL/SQLite */
-  CORM_ISOLATION_SERIALIZABLE     /**< Highest isolation */
+    CORM_ISOLATION_READ_UNCOMMITTED = 0, /**< Lowest isolation (dirty reads allowed) */
+    CORM_ISOLATION_READ_COMMITTED,       /**< Default for PostgreSQL */
+    CORM_ISOLATION_REPEATABLE_READ,      /**< Default for MySQL/SQLite */
+    CORM_ISOLATION_SERIALIZABLE          /**< Highest isolation */
 } corm_isolation_level_t;
 
 /** Runtime value used to pass data between the library and user code.
@@ -124,41 +123,41 @@ typedef enum {
  *  from the struct (ownership unspecified). For CORM_BLOB, `v.blob` contains
  *  a pointer and length. */
 typedef struct {
-  corm_field_type_t type; /**< discriminator */
-  bool is_null;           /**< true if the value is SQL NULL */
-  union {
-    int64_t i; /**< used by CORM_INT, CORM_INT64 */
-    double f;  /**< used by CORM_FLOAT, CORM_DOUBLE */
-    char *s;   /**< used by CORM_STRING, CORM_TEXT */
-    struct {
-      void *data;
-      size_t len;
-    } blob; /**< used by CORM_BLOB */
-    bool b; /**< used by CORM_BOOL */
-  } v;
+    corm_field_type_t type;    /**< discriminator */
+    bool              is_null; /**< true if the value is SQL NULL */
+    union {
+        int64_t i;             /**< used by CORM_INT, CORM_INT64 */
+        double  f;             /**< used by CORM_FLOAT, CORM_DOUBLE */
+        char*   s;             /**< used by CORM_STRING, CORM_TEXT */
+        struct {
+            void*  data;
+            size_t len;
+        } blob; /**< used by CORM_BLOB */
+        bool b; /**< used by CORM_BOOL */
+    } v;
 } corm_value_t;
 
 /** Custom memory allocator hooks. Set to NULL to restore system defaults. */
-typedef void *(*corm_malloc_fn)(size_t size);
-typedef void *(*corm_realloc_fn)(void *ptr, size_t size);
-typedef void (*corm_free_fn)(void *ptr);
-typedef char *(*corm_strdup_fn)(const char *s);
+typedef void* (*corm_malloc_fn)(size_t size);
+typedef void* (*corm_realloc_fn)(void* ptr, size_t size);
+typedef void (*corm_free_fn)(void* ptr);
+typedef char* (*corm_strdup_fn)(const char* s);
 
 /** Internal allocator wrappers used throughout CORM. */
-extern void *corm_malloc(size_t size);
-extern void *corm_realloc(void *ptr, size_t size);
-extern void corm_free(void *ptr);
-extern char *corm_strdup(const char *s);
-extern void *corm_calloc(size_t num, size_t size);
+extern void* corm_malloc(size_t size);
+extern void* corm_realloc(void* ptr, size_t size);
+extern void  corm_free(void* ptr);
+extern char* corm_strdup(const char* s);
+extern void* corm_calloc(size_t num, size_t size);
 
 /** Convert ISO-8601 datetime string to Unix epoch seconds (int64_t).
  *  Accepts "YYYY-MM-DDTHH:MM:SSZ" or "YYYY-MM-DD HH:MM:SS".
  *  On parse failure, returns 0 and sets *err to CORM_ERR_TYPE (if err != NULL).
  */
-extern int64_t corm_datetime_from_iso(const char *s, corm_err_t *err);
+extern int64_t corm_datetime_from_iso(const char* s, corm_err_t* err);
 /** Format Unix epoch seconds as ISO-8601 string "YYYY-MM-DDTHH:MM:SSZ".
  *  Returns buf on success, NULL if bufsz < 24. */
-extern char *corm_datetime_to_iso(int64_t ts, char *buf, size_t bufsz);
+extern char* corm_datetime_to_iso(int64_t ts, char* buf, size_t bufsz);
 
 /* ── Error structure ── */
 
@@ -173,11 +172,11 @@ extern char *corm_datetime_to_iso(int64_t ts, char *buf, size_t bufsz);
  *   os_errno   — underlying OS errno (0 if not applicable)
  */
 typedef struct corm_error {
-  corm_err_t code;
-  const char *message;
-  const char *sql;
-  const char *backend;
-  int os_errno;
+    corm_err_t  code;
+    const char* message;
+    const char* sql;
+    const char* backend;
+    int         os_errno;
 } corm_error_t;
 
 #endif /* CORM_TYPES_H */

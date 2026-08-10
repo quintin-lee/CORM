@@ -9,73 +9,72 @@ extern "C" {
 
 /** Query result set. Use corm_result_release() when done. */
 struct corm_result {
-  int column_count;                /**< Number of columns */
-  char **column_names;             /**< Array of column name strings (owned) */
-  corm_field_type_t *column_types; /**< Array of column type enums */
-  corm_value_t **rows;             /**< 2D array: rows[row][col] */
-  int row_count;                   /**< Number of rows in the result set */
-  int current_row; /**< Iterator position for corm_result_next() */
-  int refcount;    /**< Shared-ownership reference count */
-  struct corm_result *
-      *preloaded; /**< Per-row preloaded relation results (NULL if unused) */
-  corm_value_t
-      *_data_block; /**< Single block allocation for all row data (internal) */
+    int                  column_count; /**< Number of columns */
+    char**               column_names; /**< Array of column name strings (owned) */
+    corm_field_type_t*   column_types; /**< Array of column type enums */
+    corm_value_t**       rows;         /**< 2D array: rows[row][col] */
+    int                  row_count;    /**< Number of rows in the result set */
+    int                  current_row;  /**< Iterator position for corm_result_next() */
+    int                  refcount;     /**< Shared-ownership reference count */
+    struct corm_result** preloaded;    /**< Per-row preloaded relation results (NULL if unused) */
+    corm_value_t*        _data_block;  /**< Single block allocation for all row data (internal) */
 };
 typedef struct corm_result corm_result_t;
 
 /** Allocate a new result container (internal). Use backends to populate. */
-extern corm_result_t *corm_result_new(int column_count, int row_count);
+extern corm_result_t* corm_result_new(int column_count, int row_count);
 /** Increment reference count. */
-extern void corm_result_retain(corm_result_t *r);
+extern void corm_result_retain(corm_result_t* r);
 /** Decrement reference count and free when it reaches zero. */
-extern void corm_result_release(corm_result_t *r);
+extern void corm_result_release(corm_result_t* r);
 /** Return number of rows in the result set. */
-extern int corm_result_row_count(corm_result_t *r);
+extern int corm_result_row_count(corm_result_t* r);
 /** Return number of columns in the result set. */
-extern int corm_result_col_count(corm_result_t *r);
+extern int corm_result_col_count(corm_result_t* r);
 /** Return the name of column `col` (0-indexed), or NULL on invalid index. */
-extern const char *corm_result_col_name(corm_result_t *r, int col);
+extern const char* corm_result_col_name(corm_result_t* r, int col);
 /** Return the field type of column `col` (0-indexed). */
-extern corm_field_type_t corm_result_col_type(corm_result_t *r, int col);
+extern corm_field_type_t corm_result_col_type(corm_result_t* r, int col);
 /** Return a pointer to the value at (row, col). */
-extern corm_value_t *corm_result_value(corm_result_t *r, int row, int col);
+extern corm_value_t* corm_result_value(corm_result_t* r, int row, int col);
 /** Advance to the next row. Returns true if a row is available, false at end.
  */
-extern bool corm_result_next(corm_result_t *r);
+extern bool corm_result_next(corm_result_t* r);
 /** Reset iterator to before the first row. */
-extern void corm_result_reset(corm_result_t *r);
+extern void corm_result_reset(corm_result_t* r);
 /** Convenience: return integer value at (row, col). */
-extern int64_t corm_result_int(corm_result_t *r, int row, int col);
+extern int64_t corm_result_int(corm_result_t* r, int row, int col);
 /** Convenience: return double value at (row, col). */
-extern double corm_result_double(corm_result_t *r, int row, int col);
+extern double corm_result_double(corm_result_t* r, int row, int col);
 /** Convenience: return string value at (row, col), or NULL if NULL. */
-extern const char *corm_result_string(corm_result_t *r, int row, int col);
+extern const char* corm_result_string(corm_result_t* r, int row, int col);
 /** Convenience: return boolean value at (row, col). */
-extern bool corm_result_bool(corm_result_t *r, int row, int col);
+extern bool corm_result_bool(corm_result_t* r, int row, int col);
 /** Return true if the value at (row, col) is SQL NULL. */
-extern bool corm_result_is_null(corm_result_t *r, int row, int col);
+extern bool corm_result_is_null(corm_result_t* r, int row, int col);
 
 /** Get JSON/JSONB string value from result column. Returns NULL if not JSON
  * type. The caller must NOT free the returned pointer; it belongs to the result
  * row. */
-extern const char *corm_result_json(corm_result_t *r, int row, int col);
+extern const char* corm_result_json(corm_result_t* r, int row, int col);
 
 /** Return the preloaded relation result for a given row, or NULL if no
  *  preloaded data exists or the row index is out of range. */
-extern corm_result_t *corm_result_preloaded(corm_result_t *r, int row);
+extern corm_result_t* corm_result_preloaded(corm_result_t* r, int row);
 
 /** RAII scope guard cleanup function for corm_result_t pointers. */
-static inline void corm_auto_result_cleanup(corm_result_t **rp) {
-  if (rp && *rp) {
-    corm_result_release(*rp);
-    *rp = NULL;
-  }
+static inline void
+corm_auto_result_cleanup(corm_result_t** rp)
+{
+    if (rp && *rp) {
+        corm_result_release(*rp);
+        *rp = NULL;
+    }
 }
 
 #if defined(__GNUC__) || defined(__clang__)
 /** Automatic RAII cleanup macro for result set pointers. */
-#define CORM_AUTO_RESULT                                                       \
-  corm_result_t *__attribute__((cleanup(corm_auto_result_cleanup)))
+#define CORM_AUTO_RESULT corm_result_t* __attribute__((cleanup(corm_auto_result_cleanup)))
 
 #ifdef __cplusplus
 }

@@ -1,75 +1,80 @@
 #include "corm/arena_result.h"
 #include <string.h>
 
-corm_arena_result_t *corm_arena_result_new(int column_count, int row_count,
-                                           size_t initial_arena_cap) {
-  corm_arena_t *arena;
-  if (corm_arena_create(initial_arena_cap, &arena) != 0)
-    return NULL;
-
-  /* Allocate the struct from the arena so it survives arena destroy */
-  corm_arena_result_t *ar = (corm_arena_result_t *)corm_arena_calloc(
-      arena, 1, sizeof(corm_arena_result_t));
-  if (!ar) {
-    corm_arena_destroy(arena);
-    return NULL;
-  }
-  ar->arena = arena;
-
-  corm_result_t *r = &ar->base;
-  r->column_count = column_count;
-  r->row_count = row_count;
-  r->current_row = -1;
-  r->refcount = 1;
-  r->preloaded = NULL;
-  r->_data_block = NULL;
-
-  /* column_names array */
-  r->column_names =
-      (char **)corm_arena_alloc(arena, (size_t)column_count * sizeof(char *));
-  if (!r->column_names) {
-    corm_arena_destroy(arena);
-    return NULL;
-  }
-  for (int i = 0; i < column_count; i++)
-    r->column_names[i] = NULL;
-
-  /* column_types array */
-  r->column_types = (corm_field_type_t *)corm_arena_alloc(
-      arena, (size_t)column_count * sizeof(corm_field_type_t));
-  if (!r->column_types) {
-    corm_arena_destroy(arena);
-    return NULL;
-  }
-
-  if (row_count > 0) {
-    /* rows pointer array */
-    r->rows = (corm_value_t **)corm_arena_alloc(
-        arena, (size_t)row_count * sizeof(corm_value_t *));
-    if (!r->rows) {
-      corm_arena_destroy(arena);
-      return NULL;
+corm_arena_result_t*
+corm_arena_result_new(int column_count, int row_count, size_t initial_arena_cap)
+{
+    corm_arena_t* arena;
+    if (corm_arena_create(initial_arena_cap, &arena) != 0) {
+        return NULL;
     }
-    /* Single contiguous block for all row data */
-    r->_data_block = (corm_value_t *)corm_arena_calloc(
-        arena, (size_t)row_count * (size_t)column_count, sizeof(corm_value_t));
-    if (!r->_data_block) {
-      corm_arena_destroy(arena);
-      return NULL;
-    }
-    for (int i = 0; i < row_count; i++) {
-      r->rows[i] = r->_data_block + i * column_count;
-    }
-  }
 
-  return ar;
+    /* Allocate the struct from the arena so it survives arena destroy */
+    corm_arena_result_t* ar =
+        (corm_arena_result_t*)corm_arena_calloc(arena, 1, sizeof(corm_arena_result_t));
+    if (!ar) {
+        corm_arena_destroy(arena);
+        return NULL;
+    }
+    ar->arena = arena;
+
+    corm_result_t* r = &ar->base;
+    r->column_count = column_count;
+    r->row_count = row_count;
+    r->current_row = -1;
+    r->refcount = 1;
+    r->preloaded = NULL;
+    r->_data_block = NULL;
+
+    /* column_names array */
+    r->column_names = (char**)corm_arena_alloc(arena, (size_t)column_count * sizeof(char*));
+    if (!r->column_names) {
+        corm_arena_destroy(arena);
+        return NULL;
+    }
+    for (int i = 0; i < column_count; i++) {
+        r->column_names[i] = NULL;
+    }
+
+    /* column_types array */
+    r->column_types = (corm_field_type_t*)corm_arena_alloc(
+        arena, (size_t)column_count * sizeof(corm_field_type_t));
+    if (!r->column_types) {
+        corm_arena_destroy(arena);
+        return NULL;
+    }
+
+    if (row_count > 0) {
+        /* rows pointer array */
+        r->rows =
+            (corm_value_t**)corm_arena_alloc(arena, (size_t)row_count * sizeof(corm_value_t*));
+        if (!r->rows) {
+            corm_arena_destroy(arena);
+            return NULL;
+        }
+        /* Single contiguous block for all row data */
+        r->_data_block = (corm_value_t*)corm_arena_calloc(
+            arena, (size_t)row_count * (size_t)column_count, sizeof(corm_value_t));
+        if (!r->_data_block) {
+            corm_arena_destroy(arena);
+            return NULL;
+        }
+        for (int i = 0; i < row_count; i++) {
+            r->rows[i] = r->_data_block + i * column_count;
+        }
+    }
+
+    return ar;
 }
 
-void corm_arena_result_free(corm_arena_result_t *ar) {
-  if (!ar)
-    return;
-  /* Reset arena to clear any string/blob data in rows, then destroy.
+void
+corm_arena_result_free(corm_arena_result_t* ar)
+{
+    if (!ar) {
+        return;
+    }
+    /* Reset arena to clear any string/blob data in rows, then destroy.
    * All N internal allocations reclaimed in O(1). */
-  corm_arena_reset(ar->arena);
-  corm_arena_destroy(ar->arena);
+    corm_arena_reset(ar->arena);
+    corm_arena_destroy(ar->arena);
 }

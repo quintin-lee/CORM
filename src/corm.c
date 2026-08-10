@@ -6,498 +6,592 @@
 
 #include "internal/corm_internal.h"
 
-static corm_malloc_fn g_malloc_fn = malloc;
+static corm_malloc_fn  g_malloc_fn = malloc;
 static corm_realloc_fn g_realloc_fn = realloc;
-static corm_free_fn g_free_fn = free;
-static corm_strdup_fn g_strdup_fn = strdup;
+static corm_free_fn    g_free_fn = free;
+static corm_strdup_fn  g_strdup_fn = strdup;
 
-void corm_set_allocator(corm_malloc_fn malloc_fn, corm_realloc_fn realloc_fn,
-                        corm_free_fn free_fn, corm_strdup_fn strdup_fn) {
-  g_malloc_fn = malloc_fn ? malloc_fn : malloc;
-  g_realloc_fn = realloc_fn ? realloc_fn : realloc;
-  g_free_fn = free_fn ? free_fn : free;
-  g_strdup_fn = strdup_fn ? strdup_fn : strdup;
+void
+corm_set_allocator(corm_malloc_fn  malloc_fn,
+                   corm_realloc_fn realloc_fn,
+                   corm_free_fn    free_fn,
+                   corm_strdup_fn  strdup_fn)
+{
+    g_malloc_fn = malloc_fn ? malloc_fn : malloc;
+    g_realloc_fn = realloc_fn ? realloc_fn : realloc;
+    g_free_fn = free_fn ? free_fn : free;
+    g_strdup_fn = strdup_fn ? strdup_fn : strdup;
 }
 
-void *corm_malloc(size_t size) {
-  return g_malloc_fn(size);
+void*
+corm_malloc(size_t size)
+{
+    return g_malloc_fn(size);
 }
 
-void *corm_realloc(void *ptr, size_t size) {
-  return g_realloc_fn(ptr, size);
+void*
+corm_realloc(void* ptr, size_t size)
+{
+    return g_realloc_fn(ptr, size);
 }
 
-void corm_free(void *ptr) {
-  if (ptr)
-    g_free_fn(ptr);
+void
+corm_free(void* ptr)
+{
+    if (ptr) {
+        g_free_fn(ptr);
+    }
 }
 
-char *corm_strdup(const char *s) {
-  return s ? g_strdup_fn(s) : NULL;
+char*
+corm_strdup(const char* s)
+{
+    return s ? g_strdup_fn(s) : NULL;
 }
 
-void *corm_calloc(size_t num, size_t size) {
-  size_t total = num * size;
-  void *ptr = g_malloc_fn(total);
-  if (ptr)
-    memset(ptr, 0, total);
-  return ptr;
+void*
+corm_calloc(size_t num, size_t size)
+{
+    size_t total = num * size;
+    void*  ptr = g_malloc_fn(total);
+    if (ptr) {
+        memset(ptr, 0, total);
+    }
+    return ptr;
 }
 
-corm_err_t corm_dsn_parse(const char *dsn, corm_backend_type_t *out_type,
-                          const char **out_body) {
-  if (!dsn || !out_type || !out_body)
-    return CORM_ERR_NULL;
+corm_err_t
+corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_body)
+{
+    if (!dsn || !out_type || !out_body) {
+        return CORM_ERR_NULL;
+    }
 
-  if (strncmp(dsn, "sqlite3://", 10) == 0) {
-    *out_type = CORM_BACKEND_SQLITE;
-    *out_body = dsn + 10;
-  } else if (strncmp(dsn, "sqlite://", 9) == 0) {
-    *out_type = CORM_BACKEND_SQLITE;
-    *out_body = dsn + 9;
-  } else if (strncmp(dsn, "mysql://", 8) == 0) {
-    *out_type = CORM_BACKEND_MYSQL;
-    *out_body = dsn + 8;
-  } else if (strncmp(dsn, "postgres://", 11) == 0) {
-    *out_type = CORM_BACKEND_POSTGRES;
-    *out_body = dsn + 11;
-  } else if (strncmp(dsn, "postgresql://", 13) == 0) {
-    *out_type = CORM_BACKEND_POSTGRES;
-    *out_body = dsn + 13;
-  } else {
-    *out_type = CORM_BACKEND_SQLITE;
-    *out_body = dsn;
-  }
-  return CORM_OK;
+    if (strncmp(dsn, "sqlite3://", 10) == 0) {
+        *out_type = CORM_BACKEND_SQLITE;
+        *out_body = dsn + 10;
+    } else if (strncmp(dsn, "sqlite://", 9) == 0) {
+        *out_type = CORM_BACKEND_SQLITE;
+        *out_body = dsn + 9;
+    } else if (strncmp(dsn, "mysql://", 8) == 0) {
+        *out_type = CORM_BACKEND_MYSQL;
+        *out_body = dsn + 8;
+    } else if (strncmp(dsn, "postgres://", 11) == 0) {
+        *out_type = CORM_BACKEND_POSTGRES;
+        *out_body = dsn + 11;
+    } else if (strncmp(dsn, "postgresql://", 13) == 0) {
+        *out_type = CORM_BACKEND_POSTGRES;
+        *out_body = dsn + 13;
+    } else {
+        *out_type = CORM_BACKEND_SQLITE;
+        *out_body = dsn;
+    }
+    return CORM_OK;
 }
 
 /* ── Core API ── */
 
-corm_err_t corm_open(const char *dsn, corm_t **out) {
-  corm_config_t config = CORM_DEFAULT_CONFIG;
-  return corm_open_with_config(dsn, config, out);
+corm_err_t
+corm_open(const char* dsn, corm_t** out)
+{
+    corm_config_t config = CORM_DEFAULT_CONFIG;
+    return corm_open_with_config(dsn, config, out);
 }
 
-corm_err_t corm_open_with_config(const char *dsn, corm_config_t config,
-                                 corm_t **out) {
-  if (!dsn || !out)
-    return CORM_ERR_NULL;
+corm_err_t
+corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
+{
+    if (!dsn || !out) {
+        return CORM_ERR_NULL;
+    }
 
-  corm_t *db = (corm_t *)corm_calloc(1, sizeof(corm_t));
-  if (!db)
-    return CORM_ERR_NOMEM;
+    corm_t* db = (corm_t*)corm_calloc(1, sizeof(corm_t));
+    if (!db) {
+        return CORM_ERR_NOMEM;
+    }
 
-  db->config = config;
-  db->abi_version = CORM_ABI_VERSION;
-  db->last_err = CORM_OK;
-  db->err_msg[0] = '\0';
-  db->err_sql[0] = '\0';
-  db->last_error_sql = NULL;
-  db->os_errno = 0;
+    db->config = config;
+    db->abi_version = CORM_ABI_VERSION;
+    db->last_err = CORM_OK;
+    db->err_msg[0] = '\0';
+    db->err_sql[0] = '\0';
+    db->last_error_sql = NULL;
+    db->os_errno = 0;
 
-  /* Initialize per-connection allocators to global defaults */
-  db->malloc_fn = g_malloc_fn;
-  db->realloc_fn = g_realloc_fn;
-  db->free_fn = g_free_fn;
-  db->strdup_fn = g_strdup_fn;
-  db->owning_pool = NULL;
+    /* Initialize per-connection allocators to global defaults */
+    db->malloc_fn = g_malloc_fn;
+    db->realloc_fn = g_realloc_fn;
+    db->free_fn = g_free_fn;
+    db->strdup_fn = g_strdup_fn;
+    db->owning_pool = NULL;
 
-  /* Init model registry */
-  corm_err_t err = corm_model_registry_init(&db->registry);
-  if (err) {
-    corm_free(db);
-    return err;
-  }
+    /* Init model registry */
+    corm_err_t err = corm_model_registry_init(&db->registry);
+    if (err) {
+        corm_free(db);
+        return err;
+    }
 
-  /* Init statement cache (configurable size, default 64) */
-  db->stmt_cache = NULL;
-  size_t cache_size =
-      (size_t)(db->config.stmt_cache_size > 0 ? db->config.stmt_cache_size
-                                              : 64);
-  corm_stmt_cache_create(cache_size, &db->stmt_cache);
+    /* Init statement cache (configurable size, default 64) */
+    db->stmt_cache = NULL;
+    size_t cache_size = (size_t)(db->config.stmt_cache_size > 0 ? db->config.stmt_cache_size : 64);
+    corm_stmt_cache_create(cache_size, &db->stmt_cache);
 
-  /* Parse DSN and get backend */
-  const char *dsn_body;
-  corm_backend_type_t backend_type;
-  err = corm_dsn_parse(dsn, &backend_type, &dsn_body);
-  if (err) {
-    corm_model_registry_free(&db->registry);
-    corm_free(db);
-    return err;
-  }
+    /* Parse DSN and get backend */
+    const char*         dsn_body;
+    corm_backend_type_t backend_type;
+    err = corm_dsn_parse(dsn, &backend_type, &dsn_body);
+    if (err) {
+        corm_model_registry_free(&db->registry);
+        corm_free(db);
+        return err;
+    }
 
-  db->backend = corm_get_backend(backend_type);
-  if (!db->backend) {
-    corm_set_err_msg(db, "Backend '%s' not found",
-                     backend_type == CORM_BACKEND_MYSQL      ? "mysql"
-                     : backend_type == CORM_BACKEND_POSTGRES ? "postgres"
-                                                             : "sqlite3");
-    corm_model_registry_free(&db->registry);
-    corm_free(db);
-    return CORM_ERR_NOTFOUND;
-  }
+    db->backend = corm_get_backend(backend_type);
+    if (!db->backend) {
+        corm_set_err_msg(db,
+                         "Backend '%s' not found",
+                         backend_type == CORM_BACKEND_MYSQL      ? "mysql"
+                         : backend_type == CORM_BACKEND_POSTGRES ? "postgres"
+                                                                 : "sqlite3");
+        corm_model_registry_free(&db->registry);
+        corm_free(db);
+        return CORM_ERR_NOTFOUND;
+    }
 
-  if (!db->backend->open) {
-    corm_model_registry_free(&db->registry);
-    corm_free(db);
-    return CORM_ERR_BACKEND;
-  }
+    if (!db->backend->open) {
+        corm_model_registry_free(&db->registry);
+        corm_free(db);
+        return CORM_ERR_BACKEND;
+    }
 
-  /* Open connection */
-  err = db->backend->open(db, dsn_body);
-  if (err) {
-    corm_model_registry_free(&db->registry);
-    corm_free(db);
-    return err;
-  }
+    /* Open connection */
+    err = db->backend->open(db, dsn_body);
+    if (err) {
+        corm_model_registry_free(&db->registry);
+        corm_free(db);
+        return err;
+    }
 
-  /* Record creation time for conn_max_lifetime_ms enforcement */
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  db->created_at_ms = (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
+    /* Record creation time for conn_max_lifetime_ms enforcement */
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    db->created_at_ms = (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
 
-  *out = db;
-  return CORM_OK;
+    *out = db;
+    return CORM_OK;
 }
 
-corm_err_t corm_close(corm_t *db) {
-  if (!db)
-    return CORM_ERR_NULL;
-  corm_stmt_cache_destroy(db->stmt_cache);
-  if (db->backend && db->conn) {
-    db->backend->close(db);
-  }
-  db->stmt_cache = NULL;
-  corm_model_registry_free(&db->registry);
-  corm_free(db);
-  return CORM_OK;
+corm_err_t
+corm_close(corm_t* db)
+{
+    if (!db) {
+        return CORM_ERR_NULL;
+    }
+    corm_stmt_cache_destroy(db->stmt_cache);
+    if (db->backend && db->conn) {
+        db->backend->close(db);
+    }
+    db->stmt_cache = NULL;
+    corm_model_registry_free(&db->registry);
+    corm_free(db);
+    return CORM_OK;
 }
 
-corm_err_t corm_ping(corm_t *db) {
-  if (!db || !db->backend)
-    return CORM_ERR_NULL;
-  return db->backend->ping(db);
+corm_err_t
+corm_ping(corm_t* db)
+{
+    if (!db || !db->backend) {
+        return CORM_ERR_NULL;
+    }
+    return db->backend->ping(db);
 }
 
 /* ── Transaction API ── */
 
-corm_err_t corm_begin(corm_t *db) {
-  if (!db || !db->backend)
-    return CORM_ERR_NULL;
-  return db->backend->begin(db);
+corm_err_t
+corm_begin(corm_t* db)
+{
+    if (!db || !db->backend) {
+        return CORM_ERR_NULL;
+    }
+    return db->backend->begin(db);
 }
 
-corm_err_t corm_commit(corm_t *db) {
-  if (!db || !db->backend)
-    return CORM_ERR_NULL;
-  return db->backend->commit(db);
+corm_err_t
+corm_commit(corm_t* db)
+{
+    if (!db || !db->backend) {
+        return CORM_ERR_NULL;
+    }
+    return db->backend->commit(db);
 }
 
-corm_err_t corm_rollback(corm_t *db) {
-  if (!db || !db->backend)
-    return CORM_ERR_NULL;
-  return db->backend->rollback(db);
+corm_err_t
+corm_rollback(corm_t* db)
+{
+    if (!db || !db->backend) {
+        return CORM_ERR_NULL;
+    }
+    return db->backend->rollback(db);
 }
 
-corm_err_t corm_transaction(corm_t *db, corm_tx_fn fn, void *arg) {
-  if (!db || !fn)
-    return CORM_ERR_NULL;
+corm_err_t
+corm_transaction(corm_t* db, corm_tx_fn fn, void* arg)
+{
+    if (!db || !fn) {
+        return CORM_ERR_NULL;
+    }
 
-  corm_err_t err = corm_begin(db);
-  if (err != CORM_OK)
-    return err;
+    corm_err_t err = corm_begin(db);
+    if (err != CORM_OK) {
+        return err;
+    }
 
-  err = fn(db, arg);
-  if (err == CORM_OK) {
-    corm_err_t cerr = corm_commit(db);
-    return cerr != CORM_OK ? cerr : CORM_OK;
-  } else {
-    corm_rollback(db);
-    return err;
-  }
+    err = fn(db, arg);
+    if (err == CORM_OK) {
+        corm_err_t cerr = corm_commit(db);
+        return cerr != CORM_OK ? cerr : CORM_OK;
+    } else {
+        corm_rollback(db);
+        return err;
+    }
 }
 
-static const char *isolation_level_sql(corm_isolation_level_t level) {
-  switch (level) {
-  case CORM_ISOLATION_READ_UNCOMMITTED:
-    return "READ UNCOMMITTED";
-  case CORM_ISOLATION_READ_COMMITTED:
-    return "READ COMMITTED";
-  case CORM_ISOLATION_REPEATABLE_READ:
-    return "REPEATABLE READ";
-  case CORM_ISOLATION_SERIALIZABLE:
-    return "SERIALIZABLE";
-  }
-  return NULL;
+static const char*
+isolation_level_sql(corm_isolation_level_t level)
+{
+    switch (level) {
+    case CORM_ISOLATION_READ_UNCOMMITTED:
+        return "READ UNCOMMITTED";
+    case CORM_ISOLATION_READ_COMMITTED:
+        return "READ COMMITTED";
+    case CORM_ISOLATION_REPEATABLE_READ:
+        return "REPEATABLE READ";
+    case CORM_ISOLATION_SERIALIZABLE:
+        return "SERIALIZABLE";
+    }
+    return NULL;
 }
 
-corm_err_t corm_set_isolation(corm_t *db, corm_isolation_level_t level) {
-  if (!db || !db->backend)
-    return CORM_ERR_NULL;
+corm_err_t
+corm_set_isolation(corm_t* db, corm_isolation_level_t level)
+{
+    if (!db || !db->backend) {
+        return CORM_ERR_NULL;
+    }
 
-  /* SQLite does not support SET TRANSACTION ISOLATION LEVEL syntax;
+    /* SQLite does not support SET TRANSACTION ISOLATION LEVEL syntax;
    * its isolation model is based on transaction type
    * (DEFERRED/IMMEDIATE/EXCLUSIVE). Return an error for SQLite to avoid
    * misleading usage. */
-  if (db->backend->type == CORM_BACKEND_SQLITE) {
-    corm_set_err_msg(
-        db, "SQLite does not support explicit isolation level setting");
-    return CORM_ERR_BACKEND;
-  }
+    if (db->backend->type == CORM_BACKEND_SQLITE) {
+        corm_set_err_msg(db, "SQLite does not support explicit isolation level setting");
+        return CORM_ERR_BACKEND;
+    }
 
-  const char *sql = isolation_level_sql(level);
-  if (!sql) {
-    corm_set_err_msg(db, "Invalid isolation level: %d", level);
-    return CORM_ERR_NULL;
-  }
-  char buf[256];
-  snprintf(buf, sizeof(buf), "SET TRANSACTION ISOLATION LEVEL %s", sql);
-  return corm_exec(db, buf);
+    const char* sql = isolation_level_sql(level);
+    if (!sql) {
+        corm_set_err_msg(db, "Invalid isolation level: %d", level);
+        return CORM_ERR_NULL;
+    }
+    char buf[256];
+    snprintf(buf, sizeof(buf), "SET TRANSACTION ISOLATION LEVEL %s", sql);
+    return corm_exec(db, buf);
 }
 
-static int is_valid_savepoint_name(const char *name) {
-  if (!name || !*name)
-    return 0;
-  for (const char *p = name; *p; p++) {
-    if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-          (*p >= '0' && *p <= '9') || *p == '_' || *p == '-'))
-      return 0;
-  }
-  return 1;
+static int
+is_valid_savepoint_name(const char* name)
+{
+    if (!name || !*name) {
+        return 0;
+    }
+    for (const char* p = name; *p; p++) {
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
+              *p == '_' || *p == '-')) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
-corm_err_t corm_savepoint(corm_t *db, const char *name) {
-  if (!db || !name)
-    return CORM_ERR_NULL;
-  if (!is_valid_savepoint_name(name)) {
-    corm_set_err_msg(db, "Invalid savepoint name: '%s'", name);
-    return CORM_ERR_NULL;
-  }
-  char sql[256];
-  snprintf(sql, sizeof(sql), "SAVEPOINT %s", name);
-  return corm_exec(db, sql);
+corm_err_t
+corm_savepoint(corm_t* db, const char* name)
+{
+    if (!db || !name) {
+        return CORM_ERR_NULL;
+    }
+    if (!is_valid_savepoint_name(name)) {
+        corm_set_err_msg(db, "Invalid savepoint name: '%s'", name);
+        return CORM_ERR_NULL;
+    }
+    char sql[256];
+    snprintf(sql, sizeof(sql), "SAVEPOINT %s", name);
+    return corm_exec(db, sql);
 }
 
-corm_err_t corm_rollback_to(corm_t *db, const char *name) {
-  if (!db || !name)
-    return CORM_ERR_NULL;
-  if (!is_valid_savepoint_name(name)) {
-    corm_set_err_msg(db, "Invalid savepoint name: '%s'", name);
-    return CORM_ERR_NULL;
-  }
-  char sql[256];
-  snprintf(sql, sizeof(sql), "ROLLBACK TO SAVEPOINT %s", name);
-  return corm_exec(db, sql);
+corm_err_t
+corm_rollback_to(corm_t* db, const char* name)
+{
+    if (!db || !name) {
+        return CORM_ERR_NULL;
+    }
+    if (!is_valid_savepoint_name(name)) {
+        corm_set_err_msg(db, "Invalid savepoint name: '%s'", name);
+        return CORM_ERR_NULL;
+    }
+    char sql[256];
+    snprintf(sql, sizeof(sql), "ROLLBACK TO SAVEPOINT %s", name);
+    return corm_exec(db, sql);
 }
 
-corm_err_t corm_release_savepoint(corm_t *db, const char *name) {
-  if (!db || !name)
-    return CORM_ERR_NULL;
-  if (!is_valid_savepoint_name(name)) {
-    corm_set_err_msg(db, "Invalid savepoint name: '%s'", name);
-    return CORM_ERR_NULL;
-  }
-  char sql[256];
-  snprintf(sql, sizeof(sql), "RELEASE SAVEPOINT %s", name);
-  return corm_exec(db, sql);
+corm_err_t
+corm_release_savepoint(corm_t* db, const char* name)
+{
+    if (!db || !name) {
+        return CORM_ERR_NULL;
+    }
+    if (!is_valid_savepoint_name(name)) {
+        corm_set_err_msg(db, "Invalid savepoint name: '%s'", name);
+        return CORM_ERR_NULL;
+    }
+    char sql[256];
+    snprintf(sql, sizeof(sql), "RELEASE SAVEPOINT %s", name);
+    return corm_exec(db, sql);
 }
 
 /* ── Raw SQL ── */
 
-void corm_set_logger(corm_t *db, corm_logger_fn logger, void *user_data) {
-  if (!db)
-    return;
-  db->logger = logger;
-  db->logger_user_data = user_data;
+void
+corm_set_logger(corm_t* db, corm_logger_fn logger, void* user_data)
+{
+    if (!db) {
+        return;
+    }
+    db->logger = logger;
+    db->logger_user_data = user_data;
 }
 
-typedef corm_err_t (*corm_backend_op_fn)(corm_t *db, const char *sql,
-                                         corm_value_t *params, int param_count,
-                                         void *out_arg);
+typedef corm_err_t (*corm_backend_op_fn)(
+    corm_t* db, const char* sql, corm_value_t* params, int param_count, void* out_arg);
 
-static corm_err_t corm_exec_scaffold(corm_t *db, const char *sql,
-                                     corm_value_t *params, int param_count,
-                                     corm_backend_op_fn op, void *out_arg) {
-  if (!db || !db->backend)
-    return CORM_ERR_NULL;
+static corm_err_t
+corm_exec_scaffold(corm_t*            db,
+                   const char*        sql,
+                   corm_value_t*      params,
+                   int                param_count,
+                   corm_backend_op_fn op,
+                   void*              out_arg)
+{
+    if (!db || !db->backend) {
+        return CORM_ERR_NULL;
+    }
 
-  struct timespec start, end;
-  clock_gettime(CLOCK_MONOTONIC, &start);
+    struct timespec start, end;
+    clock_gettime(CLOCK_MONOTONIC, &start);
 
-  corm_err_t err = op(db, sql, params, param_count, out_arg);
+    corm_err_t err = op(db, sql, params, param_count, out_arg);
 
-  clock_gettime(CLOCK_MONOTONIC, &end);
-  uint64_t elapsed_us = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000 +
-                        (uint64_t)(end.tv_nsec - start.tv_nsec) / 1000;
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    uint64_t elapsed_us = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000 +
+                          (uint64_t)(end.tv_nsec - start.tv_nsec) / 1000;
 
-  if (err) {
-    corm_set_error_sql(db, err, sql, "%s", db->err_msg[0] ? db->err_msg : "");
-  } else {
-    db->last_err = CORM_OK;
-    db->err_msg[0] = '\0';
-    db->last_error_sql = NULL;
-    db->os_errno = 0;
-  }
+    if (err) {
+        corm_set_error_sql(db, err, sql, "%s", db->err_msg[0] ? db->err_msg : "");
+    } else {
+        db->last_err = CORM_OK;
+        db->err_msg[0] = '\0';
+        db->last_error_sql = NULL;
+        db->os_errno = 0;
+    }
 
-  if (db->logger) {
-    corm_log_level_t lvl = err ? CORM_LOG_ERROR : CORM_LOG_INFO;
-    db->logger(lvl, sql, elapsed_us, db->logger_user_data);
-  }
+    if (db->logger) {
+        corm_log_level_t lvl = err ? CORM_LOG_ERROR : CORM_LOG_INFO;
+        db->logger(lvl, sql, elapsed_us, db->logger_user_data);
+    }
 
-  return err;
+    return err;
 }
 
-static corm_err_t op_exec_adaptor(corm_t *db, const char *sql,
-                                  corm_value_t *params, int param_count,
-                                  void *unused) {
-  (void)unused;
-  return db->backend->exec(db, sql, params, param_count);
+static corm_err_t
+op_exec_adaptor(corm_t* db, const char* sql, corm_value_t* params, int param_count, void* unused)
+{
+    (void)unused;
+    return db->backend->exec(db, sql, params, param_count);
 }
 
-static corm_err_t op_query_adaptor(corm_t *db, const char *sql,
-                                   corm_value_t *params, int param_count,
-                                   void *out) {
-  return db->backend->query(db, sql, params, param_count,
-                            (corm_result_t **)out);
+static corm_err_t
+op_query_adaptor(corm_t* db, const char* sql, corm_value_t* params, int param_count, void* out)
+{
+    return db->backend->query(db, sql, params, param_count, (corm_result_t**)out);
 }
 
-corm_err_t corm_exec(corm_t *db, const char *sql) {
-  return corm_exec_scaffold(db, sql, NULL, 0, op_exec_adaptor, NULL);
+corm_err_t
+corm_exec(corm_t* db, const char* sql)
+{
+    return corm_exec_scaffold(db, sql, NULL, 0, op_exec_adaptor, NULL);
 }
 
-corm_err_t corm_exec_params(corm_t *db, const char *sql, corm_value_t *params,
-                            int param_count) {
-  return corm_exec_scaffold(db, sql, params, param_count, op_exec_adaptor,
-                            NULL);
+corm_err_t
+corm_exec_params(corm_t* db, const char* sql, corm_value_t* params, int param_count)
+{
+    return corm_exec_scaffold(db, sql, params, param_count, op_exec_adaptor, NULL);
 }
 
-corm_err_t corm_raw(corm_t *db, const char *sql, corm_result_t **out) {
-  return corm_exec_scaffold(db, sql, NULL, 0, op_query_adaptor, out);
+corm_err_t
+corm_raw(corm_t* db, const char* sql, corm_result_t** out)
+{
+    return corm_exec_scaffold(db, sql, NULL, 0, op_query_adaptor, out);
 }
 
-corm_err_t corm_raw_params(corm_t *db, const char *sql, corm_value_t *params,
-                           int param_count, corm_result_t **out) {
-  return corm_exec_scaffold(db, sql, params, param_count, op_query_adaptor,
-                            out);
+corm_err_t
+corm_raw_params(
+    corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out)
+{
+    return corm_exec_scaffold(db, sql, params, param_count, op_query_adaptor, out);
 }
 
 /* ── Utility ── */
 
-static const char *err_code_name(corm_err_t err) {
-  switch (err) {
-  case CORM_OK:
-    return "OK";
-  case CORM_ERR_GENERIC:
-    return "Generic error";
-  case CORM_ERR_NOMEM:
-    return "Out of memory";
-  case CORM_ERR_CONN:
-    return "Connection failed";
-  case CORM_ERR_AUTH:
-    return "Authentication failed";
-  case CORM_ERR_RESET:
-    return "Connection reset";
-  case CORM_ERR_CLOSED:
-    return "Connection already closed";
-  case CORM_ERR_QUERY:
-    return "Query execution error";
-  case CORM_ERR_DUP:
-    return "Duplicate key";
-  case CORM_ERR_NOTNULL:
-    return "NOT NULL constraint";
-  case CORM_ERR_CONSTRAINT:
-    return "Constraint violation";
-  case CORM_ERR_TIMEOUT:
-    return "Timeout";
-  case CORM_ERR_NOTFOUND:
-    return "Not found";
-  case CORM_ERR_MISMATCH:
-    return "Schema mismatch";
-  case CORM_ERR_BACKEND:
-    return "Backend unavailable";
-  case CORM_ERR_TYPE:
-    return "Type mismatch";
-  case CORM_ERR_NULL:
-    return "Null argument";
-  case CORM_ERR_BOUNDS:
-    return "Out of bounds";
-  case CORM_ERR_NESTED:
-    return "Nested transaction";
-  case CORM_ERR_TX:
-    return "Transaction error";
-  case CORM_ERR_POOL:
-    return "Pool error";
-  case CORM_ERR_LOCK:
-    return "Lock failed";
-  case CORM_ERR_DRIVER:
-    return "Driver error";
-  default:
-    return "Unknown error";
-  }
+static const char*
+err_code_name(corm_err_t err)
+{
+    switch (err) {
+    case CORM_OK:
+        return "OK";
+    case CORM_ERR_GENERIC:
+        return "Generic error";
+    case CORM_ERR_NOMEM:
+        return "Out of memory";
+    case CORM_ERR_CONN:
+        return "Connection failed";
+    case CORM_ERR_AUTH:
+        return "Authentication failed";
+    case CORM_ERR_RESET:
+        return "Connection reset";
+    case CORM_ERR_CLOSED:
+        return "Connection already closed";
+    case CORM_ERR_QUERY:
+        return "Query execution error";
+    case CORM_ERR_DUP:
+        return "Duplicate key";
+    case CORM_ERR_NOTNULL:
+        return "NOT NULL constraint";
+    case CORM_ERR_CONSTRAINT:
+        return "Constraint violation";
+    case CORM_ERR_TIMEOUT:
+        return "Timeout";
+    case CORM_ERR_NOTFOUND:
+        return "Not found";
+    case CORM_ERR_MISMATCH:
+        return "Schema mismatch";
+    case CORM_ERR_BACKEND:
+        return "Backend unavailable";
+    case CORM_ERR_TYPE:
+        return "Type mismatch";
+    case CORM_ERR_NULL:
+        return "Null argument";
+    case CORM_ERR_BOUNDS:
+        return "Out of bounds";
+    case CORM_ERR_NESTED:
+        return "Nested transaction";
+    case CORM_ERR_TX:
+        return "Transaction error";
+    case CORM_ERR_POOL:
+        return "Pool error";
+    case CORM_ERR_LOCK:
+        return "Lock failed";
+    case CORM_ERR_DRIVER:
+        return "Driver error";
+    default:
+        return "Unknown error";
+    }
 }
 
-const char *corm_err_string(corm_err_t err) {
-  return err_code_name(err);
+const char*
+corm_err_string(corm_err_t err)
+{
+    return err_code_name(err);
 }
 
 /* Internal: builds the static corm_error_t result on first call per thread.
  * Reuses a thread-local buffer to avoid allocation. */
 static corm_error_t corm_error_storage;
 
-const corm_error_t *corm_get_error(const corm_t *db) {
-  if (!db)
-    return NULL;
+const corm_error_t*
+corm_get_error(const corm_t* db)
+{
+    if (!db) {
+        return NULL;
+    }
 
-  corm_error_t *e = &corm_error_storage;
-  e->code = db->last_err;
-  e->message = db->err_msg[0] ? db->err_msg : NULL;
-  e->sql = db->last_error_sql;
-  e->backend = db->backend ? db->backend->name : NULL;
-  e->os_errno = db->os_errno;
-  return e;
+    corm_error_t* e = &corm_error_storage;
+    e->code = db->last_err;
+    e->message = db->err_msg[0] ? db->err_msg : NULL;
+    e->sql = db->last_error_sql;
+    e->backend = db->backend ? db->backend->name : NULL;
+    e->os_errno = db->os_errno;
+    return e;
 }
 
-corm_err_t corm_last_error(corm_t *db, char *buf, size_t bufsz) {
-  if (!db || !buf)
-    return CORM_ERR_NULL;
-  const corm_error_t *e = corm_get_error(db);
-  if (!e) {
-    snprintf(buf, bufsz, "NULL database handle");
-    return CORM_ERR_NULL;
-  }
-  const char *sql_str = e->sql ? e->sql : "none";
-  const char *msg = e->message ? e->message : "no details";
-  if (e->os_errno)
-    snprintf(buf, bufsz, "%s: %s (errno: %d, SQL: %s)", err_code_name(e->code),
-             msg, e->os_errno, sql_str);
-  else
-    snprintf(buf, bufsz, "%s: %s (SQL: %s)", err_code_name(e->code), msg,
-             sql_str);
-  return e->code;
+corm_err_t
+corm_last_error(corm_t* db, char* buf, size_t bufsz)
+{
+    if (!db || !buf) {
+        return CORM_ERR_NULL;
+    }
+    const corm_error_t* e = corm_get_error(db);
+    if (!e) {
+        snprintf(buf, bufsz, "NULL database handle");
+        return CORM_ERR_NULL;
+    }
+    const char* sql_str = e->sql ? e->sql : "none";
+    const char* msg = e->message ? e->message : "no details";
+    if (e->os_errno) {
+        snprintf(buf,
+                 bufsz,
+                 "%s: %s (errno: %d, SQL: %s)",
+                 err_code_name(e->code),
+                 msg,
+                 e->os_errno,
+                 sql_str);
+    } else {
+        snprintf(buf, bufsz, "%s: %s (SQL: %s)", err_code_name(e->code), msg, sql_str);
+    }
+    return e->code;
 }
 
-uint32_t corm_abi_version(const corm_t *db) {
-  return db ? db->abi_version : 0;
+uint32_t
+corm_abi_version(const corm_t* db)
+{
+    return db ? db->abi_version : 0;
 }
 
-corm_err_t corm_check_abi(const corm_t *db) {
-  if (!db)
-    return CORM_ERR_NULL;
-  return db->abi_version == CORM_ABI_VERSION ? CORM_OK : CORM_ERR_MISMATCH;
+corm_err_t
+corm_check_abi(const corm_t* db)
+{
+    if (!db) {
+        return CORM_ERR_NULL;
+    }
+    return db->abi_version == CORM_ABI_VERSION ? CORM_OK : CORM_ERR_MISMATCH;
 }
 
 /** Set custom memory allocator for a specific connection.
  *  If any function is NULL, the corresponding global default is used. */
-void corm_set_connection_allocator(corm_t *db, corm_malloc_fn malloc_fn,
-                                   corm_realloc_fn realloc_fn,
-                                   corm_free_fn free_fn,
-                                   corm_strdup_fn strdup_fn) {
-  if (!db)
-    return;
-  db->malloc_fn = malloc_fn ? malloc_fn : g_malloc_fn;
-  db->realloc_fn = realloc_fn ? realloc_fn : g_realloc_fn;
-  db->free_fn = free_fn ? free_fn : g_free_fn;
-  db->strdup_fn = strdup_fn ? strdup_fn : g_strdup_fn;
+void
+corm_set_connection_allocator(corm_t*         db,
+                              corm_malloc_fn  malloc_fn,
+                              corm_realloc_fn realloc_fn,
+                              corm_free_fn    free_fn,
+                              corm_strdup_fn  strdup_fn)
+{
+    if (!db) {
+        return;
+    }
+    db->malloc_fn = malloc_fn ? malloc_fn : g_malloc_fn;
+    db->realloc_fn = realloc_fn ? realloc_fn : g_realloc_fn;
+    db->free_fn = free_fn ? free_fn : g_free_fn;
+    db->strdup_fn = strdup_fn ? strdup_fn : g_strdup_fn;
 }
 
 /* ── Backend initialization ── */
@@ -506,16 +600,21 @@ extern corm_err_t corm_register_sqlite3_backend(void);
 extern corm_err_t corm_register_mysql_backend(void);
 extern corm_err_t corm_register_postgres_backend(void);
 
-corm_err_t corm_init(void) {
-  corm_err_t err;
-  err = corm_register_sqlite3_backend();
-  if (err)
-    return err;
-  err = corm_register_mysql_backend();
-  if (err)
-    return err;
-  err = corm_register_postgres_backend();
-  if (err)
-    return err;
-  return CORM_OK;
+corm_err_t
+corm_init(void)
+{
+    corm_err_t err;
+    err = corm_register_sqlite3_backend();
+    if (err) {
+        return err;
+    }
+    err = corm_register_mysql_backend();
+    if (err) {
+        return err;
+    }
+    err = corm_register_postgres_backend();
+    if (err) {
+        return err;
+    }
+    return CORM_OK;
 }

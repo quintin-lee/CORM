@@ -14,10 +14,10 @@ extern "C" {
 
 /** Log severity levels for corm_set_logger(). */
 typedef enum {
-  CORM_LOG_DEBUG, /**< Detailed debug information */
-  CORM_LOG_INFO,  /**< General informational messages */
-  CORM_LOG_WARN,  /**< Warning conditions */
-  CORM_LOG_ERROR  /**< Error conditions */
+    CORM_LOG_DEBUG, /**< Detailed debug information */
+    CORM_LOG_INFO,  /**< General informational messages */
+    CORM_LOG_WARN,  /**< Warning conditions */
+    CORM_LOG_ERROR  /**< Error conditions */
 } corm_log_level_t;
 
 /** Callback for logging SQL queries.
@@ -27,20 +27,22 @@ typedef enum {
  * @param elapsed_us  Execution time in microseconds
  * @param user_data  Opaque pointer passed via corm_set_logger()
  */
-typedef void (*corm_logger_fn)(corm_log_level_t level, const char *sql,
-                               uint64_t elapsed_us, void *user_data);
+typedef void (*corm_logger_fn)(corm_log_level_t level,
+                               const char*      sql,
+                               uint64_t         elapsed_us,
+                               void*            user_data);
 
 /** Connection pool configuration for corm_open_with_config(). */
 typedef struct {
-  int max_open_conns; /**< Maximum simultaneous connections (0 = unlimited) */
-  int max_idle_conns; /**< Maximum idle connections in pool (default: 2) */
-  int conn_max_lifetime_ms; /**< Max lifetime of a connection in ms (0 =
+    int  max_open_conns;       /**< Maximum simultaneous connections (0 = unlimited) */
+    int  max_idle_conns;       /**< Maximum idle connections in pool (default: 2) */
+    int  conn_max_lifetime_ms; /**< Max lifetime of a connection in ms (0 =
                                 forever) */
-  int idle_timeout_ms;  /**< Max idle time before connection is reclaimed (0 =
+    int  idle_timeout_ms;      /**< Max idle time before connection is reclaimed (0 =
                              forever) */
-  int timeout_ms;       /**< Pool acquire timeout in ms (default: 30000) */
-  bool verbose_logging; /**< Log all SQL queries when true */
-  int stmt_cache_size;  /**< Prepared statement cache size (0 = default 64) */
+    int  timeout_ms;           /**< Pool acquire timeout in ms (default: 30000) */
+    bool verbose_logging;      /**< Log all SQL queries when true */
+    int  stmt_cache_size;      /**< Prepared statement cache size (0 = default 64) */
 } corm_config_t;
 
 /** Default config: max_open=0, max_idle=2, lifetime=0, idle_timeout=0,

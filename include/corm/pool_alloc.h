@@ -23,35 +23,34 @@ typedef struct corm_objpool corm_objpool_t;
  * Create a pool of `count` objects, each `obj_size` bytes.
  * Returns CORM_OK on success, CORM_ERR_NOMEM on failure.
  */
-int corm_objpool_create(size_t obj_size, size_t count,
-                        corm_objpool_t **out_pool);
+int corm_objpool_create(size_t obj_size, size_t count, corm_objpool_t** out_pool);
 
 /**
  * Destroy the pool and free all memory.
  */
-void corm_objpool_destroy(corm_objpool_t *pool);
+void corm_objpool_destroy(corm_objpool_t* pool);
 
 /**
  * Allocate one object from the pool. Returns NULL if the pool is exhausted.
  */
-void *corm_objpool_alloc(corm_objpool_t *pool);
+void* corm_objpool_alloc(corm_objpool_t* pool);
 
 /**
  * Return an object to the pool (push back onto free list).
  * The object must have been allocated from this pool.
  */
-void corm_objpool_free(corm_objpool_t *pool, void *ptr);
+void corm_objpool_free(corm_objpool_t* pool, void* ptr);
 
 /**
  * Reset the pool — return all objects to the free list at once. O(1).
  * Does NOT free underlying memory.
  */
-void corm_objpool_reset(corm_objpool_t *pool);
+void corm_objpool_reset(corm_objpool_t* pool);
 
 /**
  * Returns the number of objects still allocated (not on the free list).
  */
-size_t corm_objpool_used(const corm_objpool_t *pool);
+size_t corm_objpool_used(const corm_objpool_t* pool);
 
 #ifdef __cplusplus
 }
