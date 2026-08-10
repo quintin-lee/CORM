@@ -5,6 +5,27 @@ All notable changes to CORM will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Distributed advisory lock hooks (`advisory_lock`, `advisory_unlock`) to `corm_backend_t` virtual method table (implemented for PostgreSQL and MySQL)
+- Parameterized raw query API `corm_raw_params()` for executing custom SELECT queries with typed parameters
+- Hash table dynamic rehash (`corm_hash_rehash`) when load factor > 0.75 in `hash.h`
+- O(1) hash bucket index (djb2) in prepared statement cache `corm_stmt_cache_t`
+- Fast-path batch deletion (`DELETE FROM ... WHERE pk IN (...)`) for single primary key models without hooks
+- Comprehensive optimization test suite `tests/test_optimization.c`
+- Custom backend driver development guide `docs/BACKEND_DRIVER_GUIDE.md`
+
+### Changed
+- Refactored `src/query.c` (1340 lines) into three focused modules: `query.c` (builder), `query_exec.c` (exec/aggregates), `query_batch.c` (batch ops)
+- Consolidated parameter binding in PostgreSQL backend into `pg_bind_params` helper, replacing duplicate allocations with `corm_allocator` calls
+- Consolidated query execution scaffolding (`corm_exec_scaffold`) in `src/corm.c` for timing, error reporting, and logging
+- Consolidated result set memory allocation into single contiguous block allocation (`r->_data_block`) to reduce N heap allocations to 1
+- Removed misleading variadic parameter (`...`) signatures from `corm_query_where()` and `corm_query_or_where()`
+- Removed hardcoded `STATIC` from `add_library(corm)` in `CMakeLists.txt` to support `BUILD_SHARED_LIBS=ON`
+
+### Fixed
+- **Memory Allocator Consistency**: Replaced raw `calloc`/`free`/`strdup` with `corm_calloc`/`corm_free`/`corm_strdup` in `src/corm.c` and `src/model.c`
+- **SQL Injection**: Rewrote all string-formatted SQL queries in `src/migrator.c` to use parameterized queries (`corm_exec_params` and `corm_raw_params`)
+- **Placeholder Parser**: Replaced naive `strchr('?')` in `src/builder.c` with quote-aware scanner `find_next_placeholder()` to avoid treating `?` inside string literals as placeholders
+- **Datetime Validation**: Added return value check for `timegm()` in `src/datetime.c` to handle invalid date strings correctly
 - Index management API: `corm_create_index()`, `corm_drop_index()`, `corm_describe_indexes()`, `corm_auto_migrate_indexes()`, `corm_index_info_free()` with `CORM_FLAG_INDEX`
 - Extended data types: `CORM_DATETIME` and `CORM_JSON` with conversion helpers and dialect type mappings
 - Query Builder aggregate functions: `corm_query_sum()`, `corm_query_avg()`, `corm_query_min()`, `corm_query_max()`

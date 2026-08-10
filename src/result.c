@@ -96,8 +96,12 @@ void corm_result_release(corm_result_t *r) {
   corm_free(r);
 }
 
-int corm_result_row_count(corm_result_t *r) { return r->row_count; }
-int corm_result_col_count(corm_result_t *r) { return r->column_count; }
+int corm_result_row_count(corm_result_t *r) {
+  return r->row_count;
+}
+int corm_result_col_count(corm_result_t *r) {
+  return r->column_count;
+}
 const char *corm_result_col_name(corm_result_t *r, int col) {
   if (col < 0 || col >= r->column_count)
     return NULL;
@@ -122,7 +126,9 @@ bool corm_result_next(corm_result_t *r) {
   return r->current_row < r->row_count;
 }
 
-void corm_result_reset(corm_result_t *r) { r->current_row = -1; }
+void corm_result_reset(corm_result_t *r) {
+  r->current_row = -1;
+}
 
 /* ── Scalar helpers ── */
 

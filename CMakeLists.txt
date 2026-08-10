@@ -280,6 +280,10 @@ if(CORM_BUILD_TESTS)
         target_link_libraries(test_corm_api corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_corm_api COMMAND test_corm_api)
 
+        add_executable(test_optimization tests/test_optimization.c)
+        target_link_libraries(test_optimization corm ${CORM_EXTRA_LIBS})
+        add_test(NAME test_optimization COMMAND test_optimization)
+
 # ── Integration tests (optional, requires backend libs) ──
 if(CORM_WITH_MYSQL AND MYSQL_FOUND)
     add_executable(test_mysql_integration tests/test_mysql_integration.c)

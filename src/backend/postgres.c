@@ -430,7 +430,9 @@ static corm_err_t pg_query(corm_t *db, const char *sql, corm_value_t *params,
   return CORM_OK;
 }
 
-static corm_err_t pg_begin(corm_t *db) { return pg_exec(db, "BEGIN", NULL, 0); }
+static corm_err_t pg_begin(corm_t *db) {
+  return pg_exec(db, "BEGIN", NULL, 0);
+}
 
 static corm_err_t pg_commit(corm_t *db) {
   return pg_exec(db, "COMMIT", NULL, 0);
@@ -447,7 +449,9 @@ static size_t pg_escape(corm_t *db, char *dst, const char *src, size_t len) {
   return (size_t)PQescapeStringConn(handle, dst, src, len, NULL);
 }
 
-static int64_t pg_last_id(corm_t *db) { return db->last_insert_id_val; }
+static int64_t pg_last_id(corm_t *db) {
+  return db->last_insert_id_val;
+}
 
 static corm_err_t pg_describe_table(corm_t *db, const char *table_name,
                                     corm_column_info_t **out, int *count) {

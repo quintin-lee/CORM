@@ -31,19 +31,21 @@ crom/
 │   ├── backend.h               # Backend vtable type + index introspection
 │   └── pool.h                  # Connection pool API
 ├── src/
-│   ├── corm.c                  # Core: DSN parsing, open/close/exec/raw/init
+│   ├── corm.c                  # Core: DSN parsing, open/close/exec/raw/raw_params
 │   ├── model.c                 # Model registry, field value mapping
-│   ├── query.c                 # Query builder, execution, convenience APIs
-│   ├── result.c                # Result set management, scalar helpers
+│   ├── query.c                 # Query builder state management
+│   ├── query_exec.c            # Query execution, relation preloading, aggregates
+│   ├── query_batch.c           # Batch operations (corm_create_batch, update_batch, delete_batch)
+│   ├── result.c                # Result set management, contiguous block alloc
 │   ├── migration.c             # Auto-migration (CREATE TABLE & INDEX)
-│   ├── builder.c               # SQL generation from query state
+│   ├── builder.c               # SQL generation & quote-aware placeholder parser
 │   ├── dialect.c               # Backend-specific SQL fragments
 │   ├── internal/               # Private implementation details
 │   │   ├── corm_internal.h     # struct corm definition, registry type
 │   │   ├── strbuf.h            # Dynamic string buffer
-│   │   ├── hash.h              # String-keyed hash table (djb2)
+│   │   ├── hash.h              # String-keyed hash table (djb2 + dynamic rehash)
 │   │   ├── pool.h / pool.c     # Connection pool internals
-│   │   └── stmt_cache.h / c    # LRU prepared statement cache
+│   │   └── stmt_cache.h / c    # O(1) hash + LRU prepared statement cache
 │   └── backend/                # Database drivers
 │       ├── backend.c           # Registry (array of corm_backend_t*)
 │       ├── sqlite3.c           # SQLite3 driver
