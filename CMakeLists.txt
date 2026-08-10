@@ -152,6 +152,11 @@ set(CORM_SOURCES
     src/backend/postgres.c
     src/internal/stmt_cache.c
     src/internal/pool.c
+    src/memory/arena.c
+    src/memory/pool_alloc.c
+    src/memory/slab.c
+    src/memory/arena_query.c
+    src/memory/arena_result.c
 )
 
 # ── Library ──
@@ -283,6 +288,10 @@ if(CORM_BUILD_TESTS)
         add_executable(test_optimization tests/test_optimization.c)
         target_link_libraries(test_optimization corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_optimization COMMAND test_optimization)
+
+        add_executable(test_arena tests/test_arena.c)
+        target_link_libraries(test_arena corm ${CORM_EXTRA_LIBS})
+        add_test(NAME test_arena COMMAND test_arena)
 
 # ── Integration tests (optional, requires backend libs) ──
 if(CORM_WITH_MYSQL AND MYSQL_FOUND)

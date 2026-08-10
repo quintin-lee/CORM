@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <inttypes.h>
 
 #ifdef CORM_HAVE_MYSQL
 #include <mysql/mysql.h>

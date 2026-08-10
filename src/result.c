@@ -80,6 +80,22 @@ void corm_result_release(corm_result_t *r) {
     }
   }
   corm_free(r->_data_block);
+  /* Free individually-allocated rows (used by backends that don't use
+   * _data_block). Must check: if rows[i] != _data_block offset, it was
+   * individually allocated and needs its own free. */
+  for (int i = 0; i < r->row_count; i++) {
+    if (r->rows && r->rows[i]) {
+      /* Check if this row pointer points into the _data_block */
+      char *block_start = (char *)r->_data_block;
+      char *row_ptr = (char *)r->rows[i];
+      if (block_start == NULL || row_ptr < block_start ||
+          row_ptr >= block_start + r->row_count * r->column_count *
+                                       sizeof(corm_value_t)) {
+        /* Individually allocated row — free it */
+        corm_free(r->rows[i]);
+      }
+    }
+  }
   corm_free(r->rows);
   for (int j = 0; j < r->column_count; j++) {
     corm_free(r->column_names[j]);
