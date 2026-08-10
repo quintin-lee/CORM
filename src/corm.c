@@ -77,7 +77,7 @@ corm_err_t corm_open_with_config(const char *dsn, corm_config_t config,
   if (!dsn || !out)
     return CORM_ERR_NULL;
 
-  corm_t *db = (corm_t *)calloc(1, sizeof(corm_t));
+  corm_t *db = (corm_t *)corm_calloc(1, sizeof(corm_t));
   if (!db)
     return CORM_ERR_NOMEM;
 
@@ -96,7 +96,7 @@ corm_err_t corm_open_with_config(const char *dsn, corm_config_t config,
   /* Init model registry */
   corm_err_t err = corm_model_registry_init(&db->registry);
   if (err) {
-    free(db);
+    corm_free(db);
     return err;
   }
 
@@ -113,7 +113,7 @@ corm_err_t corm_open_with_config(const char *dsn, corm_config_t config,
   err = corm_dsn_parse(dsn, &backend_type, &dsn_body);
   if (err) {
     corm_model_registry_free(&db->registry);
-    free(db);
+    corm_free(db);
     return err;
   }
 
@@ -124,13 +124,13 @@ corm_err_t corm_open_with_config(const char *dsn, corm_config_t config,
                      : backend_type == CORM_BACKEND_POSTGRES ? "postgres"
                                                              : "sqlite3");
     corm_model_registry_free(&db->registry);
-    free(db);
+    corm_free(db);
     return CORM_ERR_NOTFOUND;
   }
 
   if (!db->backend->open) {
     corm_model_registry_free(&db->registry);
-    free(db);
+    corm_free(db);
     return CORM_ERR_BACKEND;
   }
 
@@ -138,7 +138,7 @@ corm_err_t corm_open_with_config(const char *dsn, corm_config_t config,
   err = db->backend->open(db, dsn_body);
   if (err) {
     corm_model_registry_free(&db->registry);
-    free(db);
+    corm_free(db);
     return err;
   }
 
@@ -160,7 +160,7 @@ corm_err_t corm_close(corm_t *db) {
   }
   db->stmt_cache = NULL;
   corm_model_registry_free(&db->registry);
-  free(db);
+  corm_free(db);
   return CORM_OK;
 }
 
@@ -363,6 +363,33 @@ corm_err_t corm_raw(corm_t *db, const char *sql, corm_result_t **out) {
   clock_gettime(CLOCK_MONOTONIC, &start);
 
   corm_err_t err = db->backend->query(db, sql, NULL, 0, out);
+
+  clock_gettime(CLOCK_MONOTONIC, &end);
+  uint64_t elapsed_us = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000 +
+                        (uint64_t)(end.tv_nsec - start.tv_nsec) / 1000;
+
+  db->last_err = err;
+  if (err) {
+    corm_set_err_sql(db, sql);
+  }
+
+  if (db->logger) {
+    corm_log_level_t lvl = err ? CORM_LOG_ERROR : CORM_LOG_INFO;
+    db->logger(lvl, sql, elapsed_us, db->logger_user_data);
+  }
+
+  return err;
+}
+
+corm_err_t corm_raw_params(corm_t *db, const char *sql, corm_value_t *params,
+                           int param_count, corm_result_t **out) {
+  if (!db || !db->backend)
+    return CORM_ERR_NULL;
+
+  struct timespec start, end;
+  clock_gettime(CLOCK_MONOTONIC, &start);
+
+  corm_err_t err = db->backend->query(db, sql, params, param_count, out);
 
   clock_gettime(CLOCK_MONOTONIC, &end);
   uint64_t elapsed_us = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000 +

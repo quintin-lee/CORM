@@ -25,15 +25,26 @@ static corm_err_t ensure_tracking_table(corm_t *db) {
                        ")");
 }
 
+/* Build a dialect-aware placeholder string for index 0 (e.g. "?" or "$1"). */
+static void placeholder1(corm_t *db, char *buf, size_t bufsz) {
+  corm_dialect_placeholder_str(db->backend->type, 0, buf, bufsz);
+}
+
 /* Check if a migration name is already in the tracking table.
  * Returns 1 if found, 0 if not, negative on error. */
 static int is_migration_applied(corm_t *db, const char *name) {
+  char ph[16];
+  placeholder1(db, ph, sizeof(ph));
+
   corm_strbuf_t sql;
   corm_strbuf_init(&sql);
-  corm_strbuf_appendf(
-      &sql, "SELECT 1 FROM " MIGRATIONS_TABLE " WHERE name = '%s'", name);
+  corm_strbuf_appendf(&sql,
+                      "SELECT 1 FROM " MIGRATIONS_TABLE " WHERE name = %s", ph);
+
+  corm_value_t param = {
+      .type = CORM_STRING, .is_null = false, .v.s = (char *)name};
   corm_result_t *res = NULL;
-  corm_err_t err = corm_raw(db, corm_strbuf_cstr(&sql), &res);
+  corm_err_t err = corm_raw_params(db, corm_strbuf_cstr(&sql), &param, 1, &res);
   corm_strbuf_free(&sql);
   if (err != CORM_OK) {
     corm_result_release(res);
@@ -96,6 +107,17 @@ corm_err_t corm_migrator_up(corm_migrator_t *m, int steps) {
   if (err != CORM_OK)
     return err;
 
+  /* Build parameterized INSERT SQL once */
+  char ph1[16], ph2[16];
+  corm_dialect_placeholder_str(m->db->backend->type, 0, ph1, sizeof(ph1));
+  corm_dialect_placeholder_str(m->db->backend->type, 1, ph2, sizeof(ph2));
+  corm_strbuf_t insert_sql;
+  corm_strbuf_init(&insert_sql);
+  corm_strbuf_appendf(&insert_sql,
+                      "INSERT INTO " MIGRATIONS_TABLE
+                      " (name, applied_at) VALUES (%s, %s)",
+                      ph1, ph2);
+
   int applied = 0;
   for (int i = 0; i < m->count; i++) {
     if (steps > 0 && applied >= steps)
@@ -103,6 +125,7 @@ corm_err_t corm_migrator_up(corm_migrator_t *m, int steps) {
 
     int already = is_migration_applied(m->db, m->migrations[i].name);
     if (already < 0) {
+      corm_strbuf_free(&insert_sql);
       corm_rollback(m->db);
       return CORM_ERR_GENERIC;
     }
@@ -112,21 +135,21 @@ corm_err_t corm_migrator_up(corm_migrator_t *m, int steps) {
     /* Run the up SQL */
     err = corm_exec(m->db, m->migrations[i].up_sql);
     if (err != CORM_OK) {
+      corm_strbuf_free(&insert_sql);
       corm_rollback(m->db);
       return err;
     }
 
-    /* Record in tracking table */
-    corm_strbuf_t sql;
-    corm_strbuf_init(&sql);
-    corm_strbuf_appendf(
-        &sql,
-        "INSERT INTO " MIGRATIONS_TABLE
-        " (name, applied_at) VALUES ('%s', strftime('%%s','now'))",
-        m->migrations[i].name);
-    err = corm_exec(m->db, corm_strbuf_cstr(&sql));
-    corm_strbuf_free(&sql);
+    /* Record in tracking table with parameterized query */
+    corm_value_t params[2] = {
+        {.type = CORM_STRING,
+         .is_null = false,
+         .v.s = (char *)m->migrations[i].name},
+        {.type = CORM_INT64, .is_null = false, .v.i = (int64_t)time(NULL)},
+    };
+    err = corm_exec_params(m->db, corm_strbuf_cstr(&insert_sql), params, 2);
     if (err != CORM_OK) {
+      corm_strbuf_free(&insert_sql);
       corm_rollback(m->db);
       return err;
     }
@@ -134,6 +157,7 @@ corm_err_t corm_migrator_up(corm_migrator_t *m, int steps) {
     applied++;
   }
 
+  corm_strbuf_free(&insert_sql);
   return corm_commit(m->db);
 }
 
@@ -167,6 +191,14 @@ corm_err_t corm_migrator_down(corm_migrator_t *m, int steps) {
     return CORM_OK; /* nothing to roll back */
   }
 
+  /* Build parameterized DELETE SQL once */
+  char ph[16];
+  placeholder1(m->db, ph, sizeof(ph));
+  corm_strbuf_t del_sql;
+  corm_strbuf_init(&del_sql);
+  corm_strbuf_appendf(&del_sql,
+                      "DELETE FROM " MIGRATIONS_TABLE " WHERE name = %s", ph);
+
   /* Roll back each in reverse order (oldest rollback first,
    * they come from the DB newest-first) */
   for (int r = res->row_count - 1; r >= 0; r--) {
@@ -184,6 +216,7 @@ corm_err_t corm_migrator_down(corm_migrator_t *m, int steps) {
     }
 
     if (!found || !found->down_sql) {
+      corm_strbuf_free(&del_sql);
       corm_result_release(res);
       corm_rollback(m->db);
       return CORM_ERR_TYPE; /* irreversible migration */
@@ -192,25 +225,25 @@ corm_err_t corm_migrator_down(corm_migrator_t *m, int steps) {
     /* Run down SQL */
     err = corm_exec(m->db, found->down_sql);
     if (err != CORM_OK) {
+      corm_strbuf_free(&del_sql);
       corm_result_release(res);
       corm_rollback(m->db);
       return err;
     }
 
-    /* Remove from tracking table */
-    corm_strbuf_t del;
-    corm_strbuf_init(&del);
-    corm_strbuf_appendf(
-        &del, "DELETE FROM " MIGRATIONS_TABLE " WHERE name = '%s'", name);
-    err = corm_exec(m->db, corm_strbuf_cstr(&del));
-    corm_strbuf_free(&del);
+    /* Remove from tracking table with parameterized query */
+    corm_value_t param = {
+        .type = CORM_STRING, .is_null = false, .v.s = (char *)name};
+    err = corm_exec_params(m->db, corm_strbuf_cstr(&del_sql), &param, 1);
     if (err != CORM_OK) {
+      corm_strbuf_free(&del_sql);
       corm_result_release(res);
       corm_rollback(m->db);
       return err;
     }
   }
 
+  corm_strbuf_free(&del_sql);
   corm_result_release(res);
   return corm_commit(m->db);
 }
@@ -225,6 +258,15 @@ corm_err_t corm_migrator_status(corm_migrator_t *m, corm_migration_info_t **out,
   if (!info)
     return CORM_ERR_NOMEM;
 
+  /* Build parameterized query for applied_at lookup once */
+  char ph[16];
+  placeholder1(m->db, ph, sizeof(ph));
+  corm_strbuf_t at_sql;
+  corm_strbuf_init(&at_sql);
+  corm_strbuf_appendf(
+      &at_sql, "SELECT applied_at FROM " MIGRATIONS_TABLE " WHERE name = %s",
+      ph);
+
   int written = 0;
   for (int i = 0; i < m->count; i++) {
     snprintf(info[written].name, sizeof(info[written].name), "%s",
@@ -232,21 +274,20 @@ corm_err_t corm_migrator_status(corm_migrator_t *m, corm_migration_info_t **out,
 
     int applied = is_migration_applied(m->db, m->migrations[i].name);
     if (applied < 0) {
+      corm_strbuf_free(&at_sql);
       corm_free(info);
       return CORM_ERR_GENERIC;
     }
     info[written].applied = applied;
 
     if (applied) {
-      /* Fetch applied_at timestamp */
-      corm_strbuf_t sql;
-      corm_strbuf_init(&sql);
-      corm_strbuf_appendf(
-          &sql, "SELECT applied_at FROM " MIGRATIONS_TABLE " WHERE name = '%s'",
-          m->migrations[i].name);
+      /* Fetch applied_at timestamp with parameterized query */
+      corm_value_t param = {.type = CORM_STRING,
+                            .is_null = false,
+                            .v.s = (char *)m->migrations[i].name};
       corm_result_t *res = NULL;
-      corm_err_t err = corm_raw(m->db, corm_strbuf_cstr(&sql), &res);
-      corm_strbuf_free(&sql);
+      corm_err_t err =
+          corm_raw_params(m->db, corm_strbuf_cstr(&at_sql), &param, 1, &res);
       if (err == CORM_OK && res && res->row_count > 0) {
         info[written].applied_at = res->rows[0][0].v.i;
       }
@@ -258,6 +299,7 @@ corm_err_t corm_migrator_status(corm_migrator_t *m, corm_migration_info_t **out,
     written++;
   }
 
+  corm_strbuf_free(&at_sql);
   *out = info;
   *count = written;
   return CORM_OK;

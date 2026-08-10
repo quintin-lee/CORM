@@ -21,6 +21,11 @@ int64_t corm_datetime_from_iso(const char *s, corm_err_t *err) {
   tm.tm_mon -= 1;
   tm.tm_isdst = 0;
   time_t t = timegm(&tm);
+  if (t == (time_t)-1) {
+    if (err)
+      *err = CORM_ERR_TYPE;
+    return 0;
+  }
   if (err)
     *err = CORM_OK;
   return (int64_t)t;

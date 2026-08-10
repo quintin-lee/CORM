@@ -80,6 +80,12 @@ extern corm_err_t corm_exec_params(corm_t *db, const char *sql,
 /** Execute a raw SQL query and return a result set. */
 extern corm_err_t corm_raw(corm_t *db, const char *sql, corm_result_t **out);
 
+/** Execute a raw SQL query with typed parameters and return a result set.
+ *  Placeholders are dialect-aware (? for SQLite/MySQL, $N for PostgreSQL). */
+extern corm_err_t corm_raw_params(corm_t *db, const char *sql,
+                                  corm_value_t *params, int param_count,
+                                  corm_result_t **out);
+
 /** Return a static error string for an error code. */
 extern const char *corm_err_string(corm_err_t err);
 

@@ -11,6 +11,29 @@ static void qident(corm_strbuf_t *sql, corm_backend_type_t bt,
   corm_strbuf_append(sql, q);
 }
 
+/* Find the next unquoted '?' placeholder in `text`, skipping over SQL string
+ * literals (single-quoted or double-quoted).  Returns a pointer to the '?'
+ * or NULL if no unquoted placeholder remains. */
+static const char *find_next_placeholder(const char *text) {
+  bool in_single = false;
+  bool in_double = false;
+  for (const char *p = text; *p; p++) {
+    if (*p == '\'' && !in_double) {
+      in_single = !in_single;
+      /* Handle SQL escaped single quote '' */
+      if (in_single && *(p + 1) == '\'') {
+        p++;
+        in_single = !in_single;
+      }
+    } else if (*p == '"' && !in_single) {
+      in_double = !in_double;
+    } else if (*p == '?' && !in_single && !in_double) {
+      return p;
+    }
+  }
+  return NULL;
+}
+
 /* Append `text` rewriting `?` to dialect-aware placeholders starting at
  * `start_index`. Returns the number of placeholders consumed. */
 static int append_with_placeholders(corm_strbuf_t *sql, corm_backend_type_t bt,
@@ -18,7 +41,7 @@ static int append_with_placeholders(corm_strbuf_t *sql, corm_backend_type_t bt,
   int pi = start_index;
   char ph_buf[16];
   while (*text) {
-    const char *qm = strchr(text, '?');
+    const char *qm = find_next_placeholder(text);
     if (qm) {
       corm_strbuf_appendn(sql, text, (size_t)(qm - text));
       corm_dialect_placeholder_str(bt, pi++, ph_buf, sizeof(ph_buf));
@@ -161,9 +184,10 @@ corm_err_t corm_build_sql(corm_query_t *q, corm_strbuf_t *sql,
       if (q->set_clause.len > 0) {
         const char *s = corm_strbuf_cstr(&q->set_clause);
         int n = 0;
-        while (*s) {
-          if (*(s++) == '?')
-            n++;
+        const char *p = s;
+        while ((p = find_next_placeholder(p)) != NULL) {
+          n++;
+          p++;
         }
         where_offset = n;
       } else {

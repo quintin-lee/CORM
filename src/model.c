@@ -135,8 +135,8 @@ void corm_field_set_value(void *record, corm_field_t *field,
     break;
   case CORM_TEXT: {
     char *old = *(char **)ptr;
-    *(char **)ptr = val->v.s ? strdup(val->v.s) : NULL;
-    free(old);
+    *(char **)ptr = val->v.s ? corm_strdup(val->v.s) : NULL;
+    corm_free(old);
     break;
   }
   case CORM_BOOL:
@@ -152,8 +152,8 @@ void corm_field_set_value(void *record, corm_field_t *field,
     break;
   case CORM_JSON: {
     char *old = *(char **)ptr;
-    *(char **)ptr = val->v.s ? strdup(val->v.s) : NULL;
-    free(old);
+    *(char **)ptr = val->v.s ? corm_strdup(val->v.s) : NULL;
+    corm_free(old);
     break;
   }
   }
