@@ -88,6 +88,7 @@ corm_err_t corm_open_with_config(const char *dsn, corm_config_t config,
     return CORM_ERR_NOMEM;
 
   db->config = config;
+  db->abi_version = CORM_ABI_VERSION;
   db->last_err = CORM_OK;
   db->err_msg[0] = '\0';
   db->err_sql[0] = '\0';
@@ -412,6 +413,16 @@ corm_err_t corm_last_error(corm_t *db, char *buf, size_t bufsz) {
            db->err_msg[0] ? db->err_msg : "no details",
            db->err_sql[0] ? db->err_sql : "none");
   return db->last_err;
+}
+
+uint32_t corm_abi_version(const corm_t *db) {
+  return db ? db->abi_version : 0;
+}
+
+corm_err_t corm_check_abi(const corm_t *db) {
+  if (!db)
+    return CORM_ERR_NULL;
+  return db->abi_version == CORM_ABI_VERSION ? CORM_OK : CORM_ERR_MISMATCH;
 }
 
 /** Set custom memory allocator for a specific connection.

@@ -20,6 +20,10 @@ extern "C" {
  * user code.
  */
 
+/** ABI version number. Increment when struct layouts or vtable signatures
+ * change in a way that breaks binary compatibility. */
+#define CORM_ABI_VERSION 1
+
 /** Error codes returned by all CORM functions.
  *  CORM_OK (0) indicates success; negative values indicate errors. */
 typedef enum {

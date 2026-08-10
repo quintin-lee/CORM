@@ -215,6 +215,17 @@ extern void corm_dialect_placeholder_str(corm_backend_type_t backend, int index,
 extern corm_err_t corm_build_sql(corm_query_t *q, corm_strbuf_t *sql,
                                  corm_backend_type_t bt);
 
+/* ── ABI Compatibility ── */
+
+/** Return the ABI version embedded in a connection handle. */
+extern uint32_t corm_abi_version(const corm_t *db);
+
+/** Check whether the connection's ABI version matches the compile-time
+ *  CORM_ABI_VERSION. Returns CORM_OK if compatible, CORM_ERR_MISMATCH if not.
+ *  Use this when loading corm as a shared library from a separately-built
+ *  consumer. */
+extern corm_err_t corm_check_abi(const corm_t *db);
+
 /* ── RAII Scope-Guard Macros ── */
 
 /** RAII scope guard cleanup function for corm_t pointers (corm_close). */
