@@ -157,6 +157,7 @@ set(CORM_SOURCES
     src/memory/slab.c
     src/memory/arena_query.c
     src/memory/arena_result.c
+    src/expression.c
 )
 
 # ── Library ──

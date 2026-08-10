@@ -4,195 +4,243 @@
 
 /* ── Result set ── */
 
-corm_result_t *corm_result_new(int column_count, int row_count) {
-  corm_result_t *r = (corm_result_t *)corm_calloc(1, sizeof(corm_result_t));
-  if (!r)
-    return NULL;
-
-  r->column_count = column_count;
-  r->row_count = row_count;
-  r->current_row = -1;
-  r->refcount = 1;
-
-  r->column_names = (char **)corm_calloc((size_t)column_count, sizeof(char *));
-  if (!r->column_names) {
-    corm_free(r);
-    return NULL;
-  }
-
-  r->column_types = (corm_field_type_t *)corm_calloc((size_t)column_count,
-                                                     sizeof(corm_field_type_t));
-  if (!r->column_types) {
-    corm_free(r->column_names);
-    corm_free(r);
-    return NULL;
-  }
-
-  if (row_count > 0) {
-    r->rows =
-        (corm_value_t **)corm_calloc((size_t)row_count, sizeof(corm_value_t *));
-    if (!r->rows) {
-      corm_free(r->column_types);
-      corm_free(r->column_names);
-      corm_free(r);
-      return NULL;
+corm_result_t*
+corm_result_new(int column_count, int row_count)
+{
+    corm_result_t* r = (corm_result_t*)corm_calloc(1, sizeof(corm_result_t));
+    if (!r) {
+        return NULL;
     }
-    /* Single contiguous block for all row data — reduces N allocations to 1 */
-    r->_data_block = (corm_value_t *)corm_calloc(
-        (size_t)row_count * (size_t)column_count, sizeof(corm_value_t));
-    if (!r->_data_block) {
-      corm_free(r->rows);
-      corm_free(r->column_types);
-      corm_free(r->column_names);
-      corm_free(r);
-      return NULL;
-    }
-    for (int i = 0; i < row_count; i++) {
-      r->rows[i] = r->_data_block + i * column_count;
-    }
-  }
 
-  return r;
+    r->column_count = column_count;
+    r->row_count = row_count;
+    r->current_row = -1;
+    r->refcount = 1;
+
+    r->column_names = (char**)corm_calloc((size_t)column_count, sizeof(char*));
+    if (!r->column_names) {
+        corm_free(r);
+        return NULL;
+    }
+
+    r->column_types =
+        (corm_field_type_t*)corm_calloc((size_t)column_count, sizeof(corm_field_type_t));
+    if (!r->column_types) {
+        corm_free(r->column_names);
+        corm_free(r);
+        return NULL;
+    }
+
+    if (row_count > 0) {
+        r->rows = (corm_value_t**)corm_calloc((size_t)row_count, sizeof(corm_value_t*));
+        if (!r->rows) {
+            corm_free(r->column_types);
+            corm_free(r->column_names);
+            corm_free(r);
+            return NULL;
+        }
+        /* Single contiguous block for all row data — reduces N allocations to 1 */
+        r->_data_block = (corm_value_t*)corm_calloc((size_t)row_count * (size_t)column_count,
+                                                    sizeof(corm_value_t));
+        if (!r->_data_block) {
+            corm_free(r->rows);
+            corm_free(r->column_types);
+            corm_free(r->column_names);
+            corm_free(r);
+            return NULL;
+        }
+        for (int i = 0; i < row_count; i++) {
+            r->rows[i] = r->_data_block + i * column_count;
+        }
+    }
+
+    return r;
 }
 
-void corm_result_retain(corm_result_t *r) {
-  if (r)
-    r->refcount++;
+void
+corm_result_retain(corm_result_t* r)
+{
+    if (r) {
+        r->refcount++;
+    }
 }
 
-void corm_result_release(corm_result_t *r) {
-  if (!r)
-    return;
-  if (--r->refcount > 0)
-    return;
-
-  for (int i = 0; i < r->row_count; i++) {
-    if (r->rows && r->rows[i]) {
-      for (int j = 0; j < r->column_count; j++) {
-        corm_value_t *v = &r->rows[i][j];
-        if ((v->type == CORM_TEXT || v->type == CORM_STRING ||
-             v->type == CORM_JSON) &&
-            v->v.s)
-          corm_free(v->v.s);
-        if (v->type == CORM_BLOB && v->v.blob.data)
-          corm_free(v->v.blob.data);
-      }
+void
+corm_result_release(corm_result_t* r)
+{
+    if (!r) {
+        return;
     }
-  }
-  corm_free(r->_data_block);
-  /* Free individually-allocated rows (used by backends that don't use
+    if (--r->refcount > 0) {
+        return;
+    }
+
+    for (int i = 0; i < r->row_count; i++) {
+        if (r->rows && r->rows[i]) {
+            for (int j = 0; j < r->column_count; j++) {
+                corm_value_t* v = &r->rows[i][j];
+                if ((v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON) &&
+                    v->v.s) {
+                    corm_free(v->v.s);
+                }
+                if (v->type == CORM_BLOB && v->v.blob.data) {
+                    corm_free(v->v.blob.data);
+                }
+            }
+        }
+    }
+    corm_free(r->_data_block);
+    /* Free individually-allocated rows (used by backends that don't use
    * _data_block). Must check: if rows[i] != _data_block offset, it was
    * individually allocated and needs its own free. */
-  for (int i = 0; i < r->row_count; i++) {
-    if (r->rows && r->rows[i]) {
-      /* Check if this row pointer points into the _data_block */
-      char *block_start = (char *)r->_data_block;
-      char *row_ptr = (char *)r->rows[i];
-      if (block_start == NULL || row_ptr < block_start ||
-          row_ptr >= block_start + r->row_count * r->column_count *
-                                       sizeof(corm_value_t)) {
-        /* Individually allocated row — free it */
-        corm_free(r->rows[i]);
-      }
-    }
-  }
-  corm_free(r->rows);
-  for (int j = 0; j < r->column_count; j++) {
-    corm_free(r->column_names[j]);
-  }
-  corm_free(r->column_names);
-  if (r->preloaded) {
     for (int i = 0; i < r->row_count; i++) {
-      if (r->preloaded[i])
-        corm_result_release(r->preloaded[i]);
+        if (r->rows && r->rows[i]) {
+            /* Check if this row pointer points into the _data_block */
+            char* block_start = (char*)r->_data_block;
+            char* row_ptr = (char*)r->rows[i];
+            if (block_start == NULL || row_ptr < block_start ||
+                row_ptr >= block_start + r->row_count * r->column_count * sizeof(corm_value_t)) {
+                /* Individually allocated row — free it */
+                corm_free(r->rows[i]);
+            }
+        }
     }
-    corm_free(r->preloaded);
-  }
-  corm_free(r->column_types);
-  corm_free(r);
+    corm_free(r->rows);
+    for (int j = 0; j < r->column_count; j++) {
+        corm_free(r->column_names[j]);
+    }
+    corm_free(r->column_names);
+    if (r->preloaded) {
+        for (int i = 0; i < r->row_count; i++) {
+            if (r->preloaded[i]) {
+                corm_result_release(r->preloaded[i]);
+            }
+        }
+        corm_free(r->preloaded);
+    }
+    corm_free(r->column_types);
+    corm_free(r);
 }
 
-int corm_result_row_count(corm_result_t *r) {
-  return r->row_count;
+int
+corm_result_row_count(corm_result_t* r)
+{
+    return r->row_count;
 }
-int corm_result_col_count(corm_result_t *r) {
-  return r->column_count;
+int
+corm_result_col_count(corm_result_t* r)
+{
+    return r->column_count;
 }
-const char *corm_result_col_name(corm_result_t *r, int col) {
-  if (col < 0 || col >= r->column_count)
-    return NULL;
-  return r->column_names[col];
+const char*
+corm_result_col_name(corm_result_t* r, int col)
+{
+    if (col < 0 || col >= r->column_count) {
+        return NULL;
+    }
+    return r->column_names[col];
 }
-corm_field_type_t corm_result_col_type(corm_result_t *r, int col) {
-  if (col < 0 || col >= r->column_count)
-    return CORM_TEXT;
-  return r->column_types[col];
-}
-
-corm_value_t *corm_result_value(corm_result_t *r, int row, int col) {
-  if (row < 0 || row >= r->row_count)
-    return NULL;
-  if (col < 0 || col >= r->column_count)
-    return NULL;
-  return &r->rows[row][col];
-}
-
-bool corm_result_next(corm_result_t *r) {
-  r->current_row++;
-  return r->current_row < r->row_count;
+corm_field_type_t
+corm_result_col_type(corm_result_t* r, int col)
+{
+    if (col < 0 || col >= r->column_count) {
+        return CORM_TEXT;
+    }
+    return r->column_types[col];
 }
 
-void corm_result_reset(corm_result_t *r) {
-  r->current_row = -1;
+corm_value_t*
+corm_result_value(corm_result_t* r, int row, int col)
+{
+    if (row < 0 || row >= r->row_count) {
+        return NULL;
+    }
+    if (col < 0 || col >= r->column_count) {
+        return NULL;
+    }
+    return &r->rows[row][col];
+}
+
+bool
+corm_result_next(corm_result_t* r)
+{
+    r->current_row++;
+    return r->current_row < r->row_count;
+}
+
+void
+corm_result_reset(corm_result_t* r)
+{
+    r->current_row = -1;
 }
 
 /* ── Scalar helpers ── */
 
-int64_t corm_result_int(corm_result_t *r, int row, int col) {
-  corm_value_t *v = corm_result_value(r, row, col);
-  if (!v || v->is_null)
-    return 0;
-  return v->v.i;
+int64_t
+corm_result_int(corm_result_t* r, int row, int col)
+{
+    corm_value_t* v = corm_result_value(r, row, col);
+    if (!v || v->is_null) {
+        return 0;
+    }
+    return v->v.i;
 }
 
-double corm_result_double(corm_result_t *r, int row, int col) {
-  corm_value_t *v = corm_result_value(r, row, col);
-  if (!v || v->is_null)
-    return 0.0;
-  return v->v.f;
+double
+corm_result_double(corm_result_t* r, int row, int col)
+{
+    corm_value_t* v = corm_result_value(r, row, col);
+    if (!v || v->is_null) {
+        return 0.0;
+    }
+    return v->v.f;
 }
 
-const char *corm_result_string(corm_result_t *r, int row, int col) {
-  corm_value_t *v = corm_result_value(r, row, col);
-  if (!v || v->is_null)
-    return NULL;
-  return v->v.s;
+const char*
+corm_result_string(corm_result_t* r, int row, int col)
+{
+    corm_value_t* v = corm_result_value(r, row, col);
+    if (!v || v->is_null) {
+        return NULL;
+    }
+    return v->v.s;
 }
 
-bool corm_result_bool(corm_result_t *r, int row, int col) {
-  corm_value_t *v = corm_result_value(r, row, col);
-  if (!v || v->is_null)
-    return false;
-  return v->v.b;
+bool
+corm_result_bool(corm_result_t* r, int row, int col)
+{
+    corm_value_t* v = corm_result_value(r, row, col);
+    if (!v || v->is_null) {
+        return false;
+    }
+    return v->v.b;
 }
 
-bool corm_result_is_null(corm_result_t *r, int row, int col) {
-  corm_value_t *v = corm_result_value(r, row, col);
-  return !v || v->is_null;
+bool
+corm_result_is_null(corm_result_t* r, int row, int col)
+{
+    corm_value_t* v = corm_result_value(r, row, col);
+    return !v || v->is_null;
 }
 
 /** Get a JSON or JSONB string value from the result set.
  *  The caller must NOT free the returned pointer; it belongs to the result row.
  */
-const char *corm_result_json(corm_result_t *r, int row, int col) {
-  corm_value_t *v = corm_result_value(r, row, col);
-  if (!v || v->is_null || (v->type != CORM_JSON && v->type != CORM_JSONB))
-    return NULL;
-  return v->v.s;
+const char*
+corm_result_json(corm_result_t* r, int row, int col)
+{
+    corm_value_t* v = corm_result_value(r, row, col);
+    if (!v || v->is_null || (v->type != CORM_JSON && v->type != CORM_JSONB)) {
+        return NULL;
+    }
+    return v->v.s;
 }
 
-corm_result_t *corm_result_preloaded(corm_result_t *r, int row) {
-  if (!r || !r->preloaded || row < 0 || row >= r->row_count)
-    return NULL;
-  return r->preloaded[row];
+corm_result_t*
+corm_result_preloaded(corm_result_t* r, int row)
+{
+    if (!r || !r->preloaded || row < 0 || row >= r->row_count) {
+        return NULL;
+    }
+    return r->preloaded[row];
 }
