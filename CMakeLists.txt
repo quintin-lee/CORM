@@ -299,6 +299,11 @@ if(CORM_BUILD_TESTS)
         target_link_libraries(test_model_schema corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_model_schema COMMAND test_model_schema)
 
+# ── Code generator tests ──
+add_executable(test_corm_gen tests/test_corm_gen.c)
+set_target_properties(test_corm_gen PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
+    add_test(NAME test_corm_gen COMMAND test_corm_gen)
+
 # ── Integration tests (optional, requires backend libs) ──
 if(CORM_WITH_MYSQL AND MYSQL_FOUND)
     add_executable(test_mysql_integration tests/test_mysql_integration.c)
@@ -325,6 +330,9 @@ if(CORM_BUILD_EXAMPLES)
     target_link_libraries(postgres_example corm ${CORM_EXTRA_LIBS})
 endif()
 
+
+# ── Code generator ──
+add_subdirectory(tools/corm-gen)
 # ── Benchmarks & Fuzzers ──
 if(CORM_ENABLE_BENCHMARKS)
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}/fuzzers)

@@ -1,0 +1,146 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <sys/stat.h>
+
+static const char* CORM_GEN = "/home/quintin/Data/source/c_cpp/CORM/build/corm-gen";
+static int failures = 0;
+
+#define ASSERT(cond, msg) do { if (!(cond)) { fprintf(stderr, "FAIL: %s\n", msg); failures++; } } while(0)
+#define TEST(name) printf("  TEST: %-55s", #name); fflush(stdout);
+
+static int run_gen(const char *sql, const char *out_dir, const char *prefix) {
+    char path[512];
+    snprintf(path, sizeof(path), "/tmp/corm_gen_%ld.sql", (long)time(NULL));
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+    fprintf(f, "%s", sql);
+    fclose(f);
+    char cmd[2048];
+    if (prefix)
+        snprintf(cmd, sizeof(cmd), "%s --sql %s --output %s --prefix %s 2>/dev/null", CORM_GEN, path, out_dir, prefix);
+    else
+        snprintf(cmd, sizeof(cmd), "%s --sql %s --output %s 2>/dev/null", CORM_GEN, path, out_dir);
+    int rc = system(cmd);
+    remove(path);
+    return rc;
+}
+
+static char *read_file(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return NULL;
+    char *buf = malloc(65536);
+    size_t n = fread(buf, 1, 65535, f);
+    buf[n] = '\0';
+    fclose(f);
+    return buf;
+}
+
+static int file_exists(const char *p) { struct stat s; return stat(p, &s) == 0; }
+
+int main(void) {
+    printf("=== CORM Gen Tests ===\n\n");
+
+    TEST("SQL: INTEGER PRIMARY KEY AUTOINCREMENT");
+    { const char *sql = "CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);\n";
+      system("rm -rf /tmp/cg_t1");
+      ASSERT(run_gen(sql, "/tmp/cg_t1", NULL) == 0, "gen failed");
+      char *h = read_file("/tmp/cg_t1/items.h");
+      ASSERT(h != NULL, "items.h missing");
+      ASSERT(strstr(h, "CORM_FIELD(Items, id, CORM_INT") != NULL, "missing CORM_INT for id");
+      ASSERT(strstr(h, ", 3, ") != NULL, "missing PK|AUTOINC flags (3)");
+      free(h); printf("PASS\n"); }
+
+    TEST("SQL: TEXT NOT NULL");
+    { const char *sql = "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL);\n";
+      system("rm -rf /tmp/cg_t2");
+      ASSERT(run_gen(sql, "/tmp/cg_t2", NULL) == 0, "gen failed");
+      char *h = read_file("/tmp/cg_t2/users.h");
+      ASSERT(h != NULL, "users.h missing");
+      ASSERT(strstr(h, "CORM_FIELD(Users, email, CORM_TEXT, 4") != NULL, "missing NOT NULL flag (4)");
+      free(h); printf("PASS\n"); }
+
+    TEST("SQL: TEXT DEFAULT 'pending'");
+    { const char *sql = "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT NOT NULL DEFAULT 'pending');\n";
+      system("rm -rf /tmp/cg_t3");
+      ASSERT(run_gen(sql, "/tmp/cg_t3", NULL) == 0, "gen failed");
+      char *h = read_file("/tmp/cg_t3/orders.h");
+      ASSERT(h != NULL, "orders.h missing");
+      ASSERT(strstr(h, "\"pending\"") != NULL, "missing string default");
+      free(h); printf("PASS\n"); }
+
+    TEST("SQL: BOOLEAN DEFAULT 1");
+    { const char *sql = "CREATE TABLE flags (id INTEGER PRIMARY KEY AUTOINCREMENT, active BOOLEAN DEFAULT 1);\n";
+      system("rm -rf /tmp/cg_t4");
+      ASSERT(run_gen(sql, "/tmp/cg_t4", NULL) == 0, "gen failed");
+      char *h = read_file("/tmp/cg_t4/flags.h");
+      ASSERT(h != NULL, "flags.h missing");
+      ASSERT(strstr(h, "\"1\"") != NULL, "missing numeric default");
+      free(h); printf("PASS\n"); }
+
+    TEST("SQL: DOUBLE type mapping");
+    { const char *sql = "CREATE TABLE prices (id INTEGER PRIMARY KEY AUTOINCREMENT, amount DOUBLE NOT NULL);\n";
+      system("rm -rf /tmp/cg_t5");
+      ASSERT(run_gen(sql, "/tmp/cg_t5", NULL) == 0, "gen failed");
+      char *h = read_file("/tmp/cg_t5/prices.h");
+      ASSERT(h != NULL, "prices.h missing");
+      ASSERT(strstr(h, "double") != NULL, "missing double type");
+      ASSERT(strstr(h, "CORM_DOUBLE") != NULL, "missing CORM_DOUBLE");
+      free(h); printf("PASS\n"); }
+
+    TEST("SQL: DATETIME type mapping");
+    { const char *sql = "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, created DATETIME NOT NULL);\n";
+      system("rm -rf /tmp/cg_t6");
+      ASSERT(run_gen(sql, "/tmp/cg_t6", NULL) == 0, "gen failed");
+      char *h = read_file("/tmp/cg_t6/events.h");
+      ASSERT(h != NULL, "events.h missing");
+      ASSERT(strstr(h, "int64_t") != NULL, "missing int64_t");
+      ASSERT(strstr(h, "CORM_DATETIME") != NULL, "missing CORM_DATETIME");
+      free(h); printf("PASS\n"); }
+
+    TEST("SQL: multiple tables generate multiple files");
+    { const char *sql = "CREATE TABLE authors (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);\n"
+                      "CREATE TABLE books (id INTEGER PRIMARY KEY AUTOINCREMENT, author_id INTEGER NOT NULL, title TEXT NOT NULL);\n";
+      system("rm -rf /tmp/cg_t7");
+      ASSERT(run_gen(sql, "/tmp/cg_t7", NULL) == 0, "gen failed");
+      ASSERT(file_exists("/tmp/cg_t7/authors.h"), "authors.h missing");
+      ASSERT(file_exists("/tmp/cg_t7/authors.c"), "authors.c missing");
+      ASSERT(file_exists("/tmp/cg_t7/books.h"), "books.h missing");
+      ASSERT(file_exists("/tmp/cg_t7/books.c"), "books.c missing");
+      printf("PASS\n"); }
+
+    TEST("SQL: --prefix option");
+    { const char *sql = "CREATE TABLE products (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);\n";
+      system("rm -rf /tmp/cg_t8");
+      ASSERT(run_gen(sql, "/tmp/cg_t8", "p_") == 0, "gen failed");
+      ASSERT(file_exists("/tmp/cg_t8/p_products.h"), "p_products.h missing");
+      char *h = read_file("/tmp/cg_t8/p_products.h");
+      ASSERT(h != NULL, "p_products.h missing");
+      ASSERT(strstr(h, "P_products") != NULL, "missing P_products struct name");
+      free(h); printf("PASS\n"); }
+
+    TEST("SQL: VARCHAR(N) maps to char[N] + CORM_STRING");
+    { const char *sql = "CREATE TABLE config (key VARCHAR(128) NOT NULL, value TEXT);\n";
+      system("rm -rf /tmp/cg_t10");
+      ASSERT(run_gen(sql, "/tmp/cg_t10", NULL) == 0, "gen failed");
+      char *h = read_file("/tmp/cg_t10/config.h");
+      ASSERT(h != NULL, "config.h missing");
+      ASSERT(strstr(h, "key[128]") != NULL, "missing VARCHAR(128) -> key[128]");
+      ASSERT(strstr(h, "CORM_STRING") != NULL, "missing CORM_STRING for VARCHAR");
+      ASSERT(strstr(h, "value[256]") != NULL, "missing TEXT -> value[256]");
+      free(h); printf("PASS\n"); }
+
+    TEST("SQL: table-level PRIMARY KEY (composite)");
+    { const char *sql = "CREATE TABLE order_items (order_id INTEGER NOT NULL, product_id INTEGER NOT NULL, quantity INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (order_id, product_id));\n";
+      system("rm -rf /tmp/cg_t11");
+      ASSERT(run_gen(sql, "/tmp/cg_t11", NULL) == 0, "gen failed");
+      char *h = read_file("/tmp/cg_t11/order_items.h");
+      ASSERT(h != NULL, "order_items.h missing");
+      ASSERT(strstr(h, "order_id") != NULL, "missing order_id field");
+      ASSERT(strstr(h, "product_id") != NULL, "missing product_id field");
+      free(h); printf("PASS\n"); }
+
+    printf("\n=== %d failure(s) ===\n", failures);
+    return failures;
+}
