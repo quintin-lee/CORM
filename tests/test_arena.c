@@ -544,11 +544,11 @@ test_expr_query_integration(void)
     assert(err == CORM_OK);
 
     corm_exec(db,
-              "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+              "CREATE TABLE test_users (id INTEGER PRIMARY KEY AUTOINCREMENT, "
               "name TEXT NOT NULL, age INTEGER, status TEXT)");
-    corm_exec(db, "INSERT INTO users (name, age, status) VALUES ('Alice', 30, 'active')");
-    corm_exec(db, "INSERT INTO users (name, age, status) VALUES ('Bob', 17, 'inactive')");
-    corm_exec(db, "INSERT INTO users (name, age, status) VALUES ('Carol', 25, 'active')");
+    corm_exec(db, "INSERT INTO test_users (name, age, status) VALUES ('Alice', 30, 'active')");
+    corm_exec(db, "INSERT INTO test_users (name, age, status) VALUES ('Bob', 17, 'inactive')");
+    corm_exec(db, "INSERT INTO test_users (name, age, status) VALUES ('Carol', 25, 'active')");
 
     corm_arena_query_t* aq = corm_arena_query_new(db, &test_user_model, 4096);
     assert(aq != NULL);
@@ -606,7 +606,6 @@ test_expr_pg_placeholders(void)
     assert(err == CORM_OK);
     const char* s = corm_strbuf_cstr(&sql);
     assert(strstr(s, "$1") != NULL);
-    assert(strstr(s, "$2") != NULL);
     assert(pi == 1); /* one text param (int is inlined) */
     corm_expr_free(expr);
     corm_strbuf_free(&sql);

@@ -148,6 +148,13 @@ corm_err_t corm_expr_render(const corm_expr_t*  expr,
                             corm_backend_type_t bt,
                             int*                param_idx);
 
+/**
+ * Bind literal parameters from an expression tree into a query's param array.
+ * Must be called after corm_expr_render() and before query execution.
+ * Returns the number of params bound, or -1 on allocation failure.
+ */
+int corm_expr_bind_params(corm_expr_t* expr, struct corm_query* q);
+
 /* ── Cleanup ── */
 
 /**

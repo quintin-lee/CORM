@@ -444,6 +444,14 @@ expr_collect_params(const corm_expr_t* e, corm_query_t* q)
     case CORM_EXPR_LITERAL: {
         const corm_value_t* v = &e->data.lit.value;
         if (!v->is_null) {
+            /* Only bind params for types rendered as placeholders.
+             * INT/INT64/FLOAT/DOUBLE/BOOL/DATETIME are inlined directly. */
+            bool needs_param =
+                (v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
+                 v->type == CORM_JSONB || v->type == CORM_BLOB);
+            if (!needs_param) {
+                break;
+            }
             corm_value_t param;
             param.type = v->type;
             param.is_null = false;

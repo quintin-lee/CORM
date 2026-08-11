@@ -1,4 +1,5 @@
 #include "corm_pub.h"
+#include "corm/expr.h"
 
 /* ── SQL builder: builds SQL strings from query state ── */
 
@@ -82,8 +83,10 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             corm_strbuf_appendf(sql, " %s", corm_strbuf_cstr(&q->joins));
         }
         if (q->expr_where) {
+            corm_strbuf_append(sql, " WHERE ");
             int pi = 0;
             corm_expr_render(q->expr_where, sql, bt, &pi);
+            corm_expr_bind_params(q->expr_where, q);
         } else if (q->where.len > 0) {
             corm_strbuf_append(sql, " WHERE ");
             append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), 0);
