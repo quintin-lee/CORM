@@ -596,13 +596,15 @@ static void emit_header(tbl_t *tbl, const char *output_dir, const char *prefix, 
         }
 
         const char *def_str = c->has_default ? c->default_val : "NULL";
-        if (c->has_default && c->is_str_default) {
-            fprintf(fh, "    CORM_FIELD(%s, %s, %s, %u, \"%s\"),\n",
-                    struct_name, c->name, type_str, flags, def_str);
-        } else {
-            fprintf(fh, "    CORM_FIELD(%s, %s, %s, %u, \"%s\"),\n",
-                    struct_name, c->name, type_str, flags, def_str);
-        }
+        char flags_str[64] = "";
+        int  fi = 0;
+        if (flags & CORM_FLAG_PRIMARY)      { if (fi) strcat(flags_str, " | "); strcat(flags_str, "CORM_FLAG_PRIMARY"); fi++; }
+        if (flags & CORM_FLAG_AUTOINC)      { if (fi) strcat(flags_str, " | "); strcat(flags_str, "CORM_FLAG_AUTOINC"); fi++; }
+        if (flags & CORM_FLAG_NOT_NULL)     { if (fi) strcat(flags_str, " | "); strcat(flags_str, "CORM_FLAG_NOT_NULL");  fi++; }
+        if (flags & CORM_FLAG_UNIQUE)       { if (fi) strcat(flags_str, " | "); strcat(flags_str, "CORM_FLAG_UNIQUE");    fi++; }
+        if (fi == 0) strcpy(flags_str, "0");
+        fprintf(fh, "    CORM_FIELD(%s, %s, %s, %s, \"%s\"),\n",
+                struct_name, c->name, type_str, flags_str, def_str);
     }
     fprintf(fh, "};\n\n");
 
@@ -622,7 +624,6 @@ static void emit_header(tbl_t *tbl, const char *output_dir, const char *prefix, 
     fprintf(fs, "    .struct_size = sizeof(%s),\n", struct_name);
     fprintf(fs, "    .fields = %s_fields,\n", struct_name);
     fprintf(fs, "    .field_count = %d,\n", tbl->col_count);
-    fprintf(fs, "    .primary_key = NULL,\n");
 
     /* Set primary_key to first PK field. */
     for (int i = 0; i < tbl->col_count; i++) {
