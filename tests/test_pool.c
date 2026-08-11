@@ -125,6 +125,49 @@ test_raii_pool(void)
     printf("test_raii_pool PASSED\n");
 }
 
+void
+test_pool_stats(void)
+{
+    corm_config_t cfg = {.max_open_conns = 4, .max_idle_conns = 2, .timeout_ms = 5000};
+    corm_pool_t*  pool = NULL;
+    corm_err_t    err = corm_pool_create("sqlite3://:memory:", cfg, &pool);
+    assert(err == CORM_OK);
+
+    /* Initially all zeros */
+    corm_pool_stats_t st = {0};
+    corm_pool_get_stats(pool, &st);
+    assert(st.total == 0);
+    assert(st.idle == 0);
+    assert(st.active == 0);
+
+    /* Acquire two connections */
+    corm_t *db1 = NULL, *db2 = NULL;
+    assert(corm_pool_acquire(pool, &db1) == CORM_OK);
+    assert(corm_pool_acquire(pool, &db2) == CORM_OK);
+
+    corm_pool_get_stats(pool, &st);
+    assert(st.active == 2);
+    assert(st.total >= 2);
+    assert(st.idle == 0);
+
+    /* Release one */
+    assert(corm_pool_release(pool, db1) == CORM_OK);
+
+    corm_pool_get_stats(pool, &st);
+    assert(st.active == 1);
+    assert(st.idle == 1);
+
+    /* Release both */
+    assert(corm_pool_release(pool, db2) == CORM_OK);
+
+    corm_pool_get_stats(pool, &st);
+    assert(st.active == 0);
+    assert(st.idle == 2);
+
+    corm_pool_destroy(pool);
+    printf("test_pool_stats PASSED\n");
+}
+
 int
 main(void)
 {
@@ -134,5 +177,6 @@ main(void)
     test_pool_conn_max_lifetime();
     test_raii_db();
     test_raii_pool();
+    test_pool_stats();
     return 0;
 }

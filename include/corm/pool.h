@@ -5,6 +5,9 @@
 extern "C" {
 #endif
 
+#include <stdatomic.h>
+#include <stdint.h>
+
 #include "config.h"
 #include "types.h"
 
@@ -13,6 +16,14 @@ struct corm_pool;
 
 /** Opaque connection pool handle. Created by corm_pool_create(). */
 typedef struct corm_pool corm_pool_t;
+
+/** Pool statistics — lock-free snapshot for Prometheus / observability. */
+typedef struct corm_pool_stats {
+    int total;   /**< Total open connections (active + idle) */
+    int idle;    /**< Idle connections available for reuse */
+    int active;  /**< Connections currently in use */
+    int waiters; /**< Number of threads blocked waiting for a connection */
+} corm_pool_stats_t;
 
 /** Create a connection pool for the given DSN.
  *
@@ -34,6 +45,13 @@ extern corm_err_t corm_pool_acquire(corm_pool_t* pool, struct corm** out_db);
  * @param pool Pool handle
  * @param db   Connection previously acquired via corm_pool_acquire() */
 extern corm_err_t corm_pool_release(corm_pool_t* pool, struct corm* db);
+
+/** Get a snapshot of pool statistics — all reads are lock-free except
+ * `idle` which is read under the pool mutex for consistency.
+ *
+ * @param pool      Pool handle
+ * @param out_stats Receives the snapshot (never NULL) */
+extern void corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_stats);
 
 /** Destroy the pool and all idle connections. Active connections become
  * invalid.
