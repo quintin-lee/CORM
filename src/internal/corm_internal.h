@@ -51,6 +51,11 @@ struct corm {
 
     /* Track which pool owns this connection (for deadlock detection) */
     corm_pool_t* owning_pool;
+
+    /* ── Nested transaction state ── */
+    int tx_depth; /**< Current transaction nesting depth (0 = no active tx) */
+    int sp_count; /**< Number of auto-savepoints created for tx nesting */
+    int sp_seq;   /**< Global sequence counter for auto-savepoint names */
 };
 
 /** Set db->last_err with a formatted message and optional SQL.

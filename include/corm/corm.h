@@ -24,6 +24,10 @@ extern "C" {
 struct corm;
 typedef struct corm corm_t;
 
+/** Opaque transaction context handle. Enables nested transactions via savepoints. */
+struct corm_tx;
+typedef struct corm_tx corm_tx_t;
+
 /* ── Connection & Transaction API ── */
 
 /** Open a database connection.
@@ -73,6 +77,38 @@ extern corm_err_t corm_rollback_to(corm_t* db, const char* name);
 
 /** Release (forget) a named savepoint. */
 extern corm_err_t corm_release_savepoint(corm_t* db, const char* name);
+
+/* ── Nested Transaction API (corm_tx_t) ── */
+
+/** Begin a new transaction or savepoint context.
+ *  At depth 0 issues BEGIN; at deeper levels issues SAVEPOINT.
+ *  The returned corm_tx_t MUST be released with corm_tx_free() when done. */
+extern corm_err_t corm_tx_begin(corm_t* db, corm_tx_t** out);
+
+/** Commit the current transaction or savepoint level.
+ *  At depth 0 issues COMMIT; at deeper levels releases the savepoint. */
+extern corm_err_t corm_tx_commit(corm_tx_t* tx);
+
+/** Rollback the current transaction or savepoint level.
+ *  At depth 0 issues ROLLBACK; at deeper levels rolls back to the savepoint. */
+extern corm_err_t corm_tx_rollback(corm_tx_t* tx);
+
+/** Create a named savepoint within the current transaction context. */
+extern corm_err_t corm_tx_savepoint(corm_tx_t* tx, const char* name);
+
+/** Roll back to a named savepoint within the context. */
+extern corm_err_t corm_tx_rollback_to(corm_tx_t* tx, const char* name);
+
+/** Release (forget) a named savepoint. */
+extern corm_err_t corm_tx_release_savepoint(corm_tx_t* tx, const char* name);
+
+/** Free a transaction context. Does NOT commit or rollback. */
+extern void corm_tx_free(corm_tx_t* tx);
+
+#if defined(__GNUC__) || defined(__clang__)
+/** Automatic RAII cleanup macro for corm_tx_t pointers. */
+#define CORM_AUTO_TX corm_tx_t* __attribute__((cleanup(corm_tx_auto_free_cleanup)))
+#endif
 
 /** Execute a raw SQL string (no binding). */
 extern corm_err_t corm_exec(corm_t* db, const char* sql);

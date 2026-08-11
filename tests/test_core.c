@@ -164,6 +164,170 @@ test_custom_allocator(void)
     PASS();
 }
 
+static void
+test_tx_nested_transaction(void)
+{
+    TEST("corm_tx_t nested transaction commit");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)");
+
+    corm_tx_t* tx = NULL;
+    assert(corm_tx_begin(db, &tx) == CORM_OK);
+    assert(tx != NULL);
+    corm_exec(db, "INSERT INTO t (val) VALUES (1)");
+    assert(corm_tx_commit(tx) == CORM_OK);
+
+    /* Verify data persisted */
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT val FROM t", &r) == CORM_OK);
+    assert(r != NULL && r->row_count == 1);
+    assert(corm_result_int(r, 0, 0) == 1);
+    corm_result_release(r);
+    corm_close(db);
+    PASS();
+}
+
+static void
+test_tx_nested_rollback(void)
+{
+    TEST("corm_tx_t nested transaction rollback");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)");
+
+    corm_tx_t* tx = NULL;
+    assert(corm_tx_begin(db, &tx) == CORM_OK);
+    corm_exec(db, "INSERT INTO t (val) VALUES (1)");
+    assert(corm_tx_rollback(tx) == CORM_OK);
+
+    /* Verify data was rolled back */
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT count(*) FROM t", &r) == CORM_OK);
+    assert(r != NULL && corm_result_int(r, 0, 0) == 0);
+    corm_result_release(r);
+    corm_close(db);
+    PASS();
+}
+
+static void
+test_tx_nested_savepoint(void)
+{
+    TEST("corm_tx_t nested savepoint rollback within parent");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)");
+
+    /* Outer transaction */
+    corm_tx_t* outer = NULL;
+    assert(corm_tx_begin(db, &outer) == CORM_OK);
+    corm_exec(db, "INSERT INTO t (val) VALUES (1)");
+
+    /* Nested transaction with savepoint */
+    corm_tx_t* inner = NULL;
+    assert(corm_tx_begin(db, &inner) == CORM_OK);
+    corm_exec(db, "INSERT INTO t (val) VALUES (2)");
+    assert(corm_tx_rollback(inner) == CORM_OK); /* rolls back only the insert(2) */
+
+    /* Inner is freed, outer still active — should see only row 1 */
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT count(*) FROM t", &r) == CORM_OK);
+    assert(r != NULL && corm_result_int(r, 0, 0) == 1);
+    corm_result_release(r);
+
+    assert(corm_tx_commit(outer) == CORM_OK);
+    corm_close(db);
+    PASS();
+}
+
+static void
+test_tx_nested_multi_level(void)
+{
+    TEST("corm_tx_t three-level nested transaction");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)");
+
+    corm_tx_t* l1 = NULL;
+    assert(corm_tx_begin(db, &l1) == CORM_OK);
+    corm_exec(db, "INSERT INTO t (val) VALUES (1)");
+
+    corm_tx_t* l2 = NULL;
+    assert(corm_tx_begin(db, &l2) == CORM_OK);
+    corm_exec(db, "INSERT INTO t (val) VALUES (2)");
+
+    corm_tx_t* l3 = NULL;
+    assert(corm_tx_begin(db, &l3) == CORM_OK);
+    corm_exec(db, "INSERT INTO t (val) VALUES (3)");
+    corm_err_t err3 = corm_tx_rollback(l3); /* roll back level 3 only */
+    (void)err3;
+    assert(err3 == CORM_OK);
+
+    corm_err_t err2 = corm_tx_commit(l2); /* commit level 2 */
+    if (err2 != CORM_OK) {
+        const corm_error_t* e = corm_get_error(db);
+        fprintf(stderr,
+                "DEBUG: l2 commit failed: code=%d msg=%s sql=%s\n",
+                e->code,
+                e->message,
+                e->sql);
+    }
+    assert(err2 == CORM_OK);
+
+    corm_err_t err1 = corm_tx_commit(l1); /* commit level 1 */
+    assert(err1 == CORM_OK);
+
+    /* Should see rows 1 and 2, but not 3 */
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT val FROM t ORDER BY val", &r) == CORM_OK);
+    assert(r != NULL && r->row_count == 2);
+    assert(corm_result_int(r, 0, 0) == 1);
+    assert(corm_result_int(r, 1, 0) == 2);
+    corm_result_release(r);
+    corm_close(db);
+    PASS();
+}
+
+static void
+test_tx_nested_savepoint_named(void)
+{
+    TEST("corm_tx_t named savepoint rollback");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)");
+
+    corm_tx_t* tx = NULL;
+    assert(corm_tx_begin(db, &tx) == CORM_OK);
+    corm_exec(db, "INSERT INTO t (val) VALUES (1)");
+    assert(corm_tx_savepoint(tx, "sp_a") == CORM_OK);
+    corm_exec(db, "INSERT INTO t (val) VALUES (2)");
+    assert(corm_tx_rollback_to(tx, "sp_a") == CORM_OK);
+    assert(corm_tx_release_savepoint(tx, "sp_a") == CORM_OK);
+    assert(corm_tx_commit(tx) == CORM_OK);
+
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT count(*) FROM t", &r) == CORM_OK);
+    assert(r != NULL && corm_result_int(r, 0, 0) == 1);
+    corm_result_release(r);
+    corm_close(db);
+    PASS();
+}
+
+static void
+test_tx_null_safety(void)
+{
+    TEST("corm_tx_t null safety");
+    assert(corm_tx_begin(NULL, NULL) == CORM_ERR_NULL);
+    assert(corm_tx_begin(NULL, NULL) == CORM_ERR_NULL);
+    assert(corm_tx_commit(NULL) == CORM_ERR_NULL);
+    assert(corm_tx_rollback(NULL) == CORM_ERR_NULL);
+    assert(corm_tx_savepoint(NULL, "x") == CORM_ERR_NULL);
+    assert(corm_tx_rollback_to(NULL, "x") == CORM_ERR_NULL);
+    assert(corm_tx_release_savepoint(NULL, "x") == CORM_ERR_NULL);
+    corm_tx_free(NULL); /* must not crash */
+    PASS();
+}
+
 int
 main(void)
 {
@@ -176,6 +340,12 @@ main(void)
     test_savepoint();
     test_transaction_helper();
     test_custom_allocator();
+    test_tx_nested_transaction();
+    test_tx_nested_rollback();
+    test_tx_nested_savepoint();
+    test_tx_nested_multi_level();
+    test_tx_nested_savepoint_named();
+    test_tx_null_safety();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

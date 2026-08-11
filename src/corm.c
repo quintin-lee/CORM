@@ -124,6 +124,9 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     db->free_fn = g_free_fn;
     db->strdup_fn = g_strdup_fn;
     db->owning_pool = NULL;
+    db->tx_depth = 0;
+    db->sp_count = 0;
+    db->sp_seq = 0;
 
     /* Init model registry */
     corm_err_t err = corm_model_registry_init(&db->registry);
@@ -358,6 +361,177 @@ corm_release_savepoint(corm_t* db, const char* name)
     char sql[256];
     snprintf(sql, sizeof(sql), "RELEASE SAVEPOINT %s", name);
     return corm_exec(db, sql);
+}
+
+/* ── Nested Transaction API (corm_tx_t) ── */
+
+struct corm_tx {
+    corm_t* db;
+    int     depth;    /**< Nesting depth at creation time */
+    int     sp_idx;   /**< Index of the auto-savepoint for this level */
+    int     sp_count; /**< Named savepoints created within this context */
+};
+
+corm_err_t
+corm_tx_begin(corm_t* db, corm_tx_t** out)
+{
+    if (!db || !out) {
+        return CORM_ERR_NULL;
+    }
+    corm_tx_t* tx = (corm_tx_t*)corm_malloc(sizeof(corm_tx_t));
+    if (!tx) {
+        return CORM_ERR_NOMEM;
+    }
+    tx->db = db;
+    tx->depth = db->tx_depth;
+    tx->sp_idx = -1;
+    tx->sp_count = 0;
+
+    if (db->tx_depth == 0) {
+        /* Top-level: issue BEGIN */
+        corm_err_t err = db->backend->begin(db);
+        if (err != CORM_OK) {
+            corm_free(tx);
+            return err;
+        }
+    } else {
+        /* Nested: issue SAVEPOINT with sequential name */
+        char sp_name[64];
+        snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", db->sp_seq++);
+        corm_err_t err = corm_savepoint(db, sp_name);
+        if (err != CORM_OK) {
+            corm_free(tx);
+            return err;
+        }
+        tx->sp_idx = db->sp_count++;
+    }
+    db->tx_depth++;
+    *out = tx;
+    return CORM_OK;
+}
+
+corm_err_t
+corm_tx_commit(corm_tx_t* tx)
+{
+    if (!tx || !tx->db) {
+        return CORM_ERR_NULL;
+    }
+    corm_t* db = tx->db;
+
+    if (db->tx_depth == 1) {
+        /* Top-level: COMMIT */
+        corm_err_t err = db->backend->commit(db);
+        db->tx_depth = 0;
+        db->sp_count = 0;
+        db->sp_seq = 0;
+        corm_free(tx);
+        return err;
+    }
+
+    /* Nested: release our savepoint */
+    char sp_name[64];
+    snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", tx->sp_idx);
+    corm_err_t err = corm_release_savepoint(db, sp_name);
+    db->tx_depth--;
+    if (db->tx_depth == 0) {
+        db->sp_count = 0;
+        db->sp_seq = 0;
+    }
+    corm_free(tx);
+    return err;
+}
+
+corm_err_t
+corm_tx_rollback(corm_tx_t* tx)
+{
+    if (!tx || !tx->db) {
+        return CORM_ERR_NULL;
+    }
+    corm_t* db = tx->db;
+
+    if (db->tx_depth == 1) {
+        /* Top-level: ROLLBACK */
+        corm_err_t err = db->backend->rollback(db);
+        db->tx_depth = 0;
+        db->sp_count = 0;
+        db->sp_seq = 0;
+        corm_free(tx);
+        return err;
+    }
+
+    /* Nested: rollback to our savepoint, then release it */
+    char sp_name[64];
+    snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", tx->sp_idx);
+    corm_err_t err = corm_rollback_to(db, sp_name);
+    if (err == CORM_OK) {
+        err = corm_release_savepoint(db, sp_name);
+    }
+    db->tx_depth--;
+    if (db->tx_depth == 0) {
+        db->sp_count = 0;
+        db->sp_seq = 0;
+    }
+    corm_free(tx);
+    return err;
+}
+
+corm_err_t
+corm_tx_savepoint(corm_tx_t* tx, const char* name)
+{
+    if (!tx || !tx->db || !name) {
+        return CORM_ERR_NULL;
+    }
+    corm_err_t err = corm_savepoint(tx->db, name);
+    if (err == CORM_OK) {
+        tx->sp_count++;
+    }
+    return err;
+}
+
+corm_err_t
+corm_tx_rollback_to(corm_tx_t* tx, const char* name)
+{
+    if (!tx || !tx->db || !name) {
+        return CORM_ERR_NULL;
+    }
+    return corm_rollback_to(tx->db, name);
+}
+
+corm_err_t
+corm_tx_release_savepoint(corm_tx_t* tx, const char* name)
+{
+    if (!tx || !tx->db || !name) {
+        return CORM_ERR_NULL;
+    }
+    corm_err_t err = corm_release_savepoint(tx->db, name);
+    if (err == CORM_OK && tx->sp_count > 0) {
+        tx->sp_count--;
+    }
+    return err;
+}
+
+void
+corm_tx_free(corm_tx_t* tx)
+{
+    if (!tx) {
+        return;
+    }
+    /* If still active (depth > 0), rollback to clean up */
+    if (tx->db && tx->db->tx_depth > 0) {
+        corm_tx_rollback(tx);
+        return;
+    }
+    corm_free(tx);
+}
+
+/* RAII cleanup helper */
+static void
+corm_tx_auto_free_cleanup(corm_tx_t** txp)
+{
+    if (txp && *txp) {
+        corm_tx_free(*txp);
+        *txp = NULL;
+    }
 }
 
 /* ── Raw SQL ── */
