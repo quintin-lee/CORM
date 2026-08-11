@@ -16,6 +16,7 @@ corm_result_new(int column_count, int row_count)
     r->row_count = row_count;
     r->current_row = -1;
     r->refcount = 1;
+    pthread_mutex_init(&r->refcount_lock, NULL);
 
     r->column_names = (char**)corm_calloc((size_t)column_count, sizeof(char*));
     if (!r->column_names) {
@@ -60,9 +61,12 @@ corm_result_new(int column_count, int row_count)
 void
 corm_result_retain(corm_result_t* r)
 {
-    if (r) {
-        r->refcount++;
+    if (!r) {
+        return;
     }
+    pthread_mutex_lock(&r->refcount_lock);
+    r->refcount++;
+    pthread_mutex_unlock(&r->refcount_lock);
 }
 
 void
@@ -71,7 +75,12 @@ corm_result_release(corm_result_t* r)
     if (!r) {
         return;
     }
-    if (--r->refcount > 0) {
+    bool last;
+    pthread_mutex_lock(&r->refcount_lock);
+    r->refcount--;
+    last = (r->refcount <= 0);
+    pthread_mutex_unlock(&r->refcount_lock);
+    if (!last) {
         return;
     }
 
@@ -119,6 +128,7 @@ corm_result_release(corm_result_t* r)
         corm_free(r->preloaded);
     }
     corm_free(r->column_types);
+    pthread_mutex_destroy(&r->refcount_lock);
     corm_free(r);
 }
 

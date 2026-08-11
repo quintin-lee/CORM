@@ -1,6 +1,7 @@
 #include "internal/async.h"
 #include <assert.h>
 #include "internal/corm_internal.h"
+#include "corm/query.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -97,7 +98,7 @@ static void*
 corm_future_worker(void* arg)
 {
     corm_future_t*  f = (corm_future_t*)arg;
-    corm_query_t*   q = &f->query_copy;
+    corm_query_t*   q = f->query_copy;
     corm_backend_t* bt = q->db ? q->db->backend : NULL;
     if (!bt) {
         f->err = CORM_ERR_NULL;
@@ -167,36 +168,44 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
     pthread_mutex_init(&f->lock, NULL);
     pthread_cond_init(&f->cond, NULL);
 
-    /* Clone query fields */
-    f->query_copy.db = query->db;
-    f->query_copy.model = query->model;
-    f->query_copy.op = query->op;
-    f->query_copy.limit = query->limit;
-    f->query_copy.offset = query->offset;
-    f->query_copy.unscoped = query->unscoped;
-    f->query_copy.distinct = query->distinct;
-    f->query_copy.expr_where = query->expr_where;
+    /* Clone query — allocate a fresh corm_query_t on the heap */
+    f->query_copy = (struct corm_query*)corm_malloc(sizeof(struct corm_query));
+    if (!f->query_copy) {
+        pthread_mutex_destroy(&f->lock);
+        pthread_cond_destroy(&f->cond);
+        corm_free(f);
+        return CORM_ERR_NOMEM;
+    }
+    memset(f->query_copy, 0, sizeof(*f->query_copy));
+    f->query_copy->db = query->db;
+    f->query_copy->model = query->model;
+    f->query_copy->op = query->op;
+    f->query_copy->limit = query->limit;
+    f->query_copy->offset = query->offset;
+    f->query_copy->unscoped = query->unscoped;
+    f->query_copy->distinct = query->distinct;
+    f->query_copy->expr_where = query->expr_where;
     /* Deep-copy params; worker owns f->params_copy.
      * Steal params from original query to prevent double-free.
      * Caller must NOT call corm_query_free(q) after corm_query_async. */
     ((corm_query_t*)query)->params = NULL;
     ((corm_query_t*)query)->param_count = 0;
     ((corm_query_t*)query)->param_cap = 0;
-    f->query_copy.param_cap = 0;
-    memcpy(f->query_copy.preload_rel, query->preload_rel, sizeof(f->query_copy.preload_rel));
+    f->query_copy->param_cap = 0;
+    memcpy(f->query_copy->preload_rel, query->preload_rel, sizeof(f->query_copy->preload_rel));
 
     /* Clone strbufs */
     corm_strbuf_t* sbs[] = {
-        &f->query_copy.select_cols,
-        &f->query_copy.where,
-        &f->query_copy.order,
-        &f->query_copy.group,
-        &f->query_copy.having,
-        &f->query_copy.joins,
-        &f->query_copy.set_clause,
-        &f->query_copy.conflict_cols,
-        &f->query_copy.conflict_action,
-        &f->query_copy.returning,
+        &f->query_copy->select_cols,
+        &f->query_copy->where,
+        &f->query_copy->order,
+        &f->query_copy->group,
+        &f->query_copy->having,
+        &f->query_copy->joins,
+        &f->query_copy->set_clause,
+        &f->query_copy->conflict_cols,
+        &f->query_copy->conflict_action,
+        &f->query_copy->returning,
     };
     const corm_strbuf_t* ssbs[] = {
         &query->select_cols,
@@ -231,9 +240,9 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
         corm_free(f);
         return err;
     }
-    f->query_copy.params = f->params_copy;
-    f->query_copy.param_count = f->param_count;
-    f->query_copy.param_cap = f->param_count;
+    f->query_copy->params = f->params_copy;
+    f->query_copy->param_count = f->param_count;
+    f->query_copy->param_cap = f->param_count;
 
     if (pthread_create(&f->tid, NULL, corm_future_worker, f) != 0) {
         free_params(f->params_copy, f->param_count);
@@ -339,19 +348,20 @@ corm_future_free(corm_future_t* future)
     }
     free_params(future->params_copy, future->param_count);
     corm_strbuf_t* sbs[] = {
-        &future->query_copy.select_cols,
-        &future->query_copy.where,
-        &future->query_copy.order,
-        &future->query_copy.group,
-        &future->query_copy.having,
-        &future->query_copy.joins,
-        &future->query_copy.set_clause,
-        &future->query_copy.conflict_cols,
-        &future->query_copy.conflict_action,
-        &future->query_copy.returning,
+        &future->query_copy->select_cols,
+        &future->query_copy->where,
+        &future->query_copy->order,
+        &future->query_copy->group,
+        &future->query_copy->having,
+        &future->query_copy->joins,
+        &future->query_copy->set_clause,
+        &future->query_copy->conflict_cols,
+        &future->query_copy->conflict_action,
+        &future->query_copy->returning,
     };
     strbuf_free_all(sbs, 10);
     pthread_mutex_destroy(&future->lock);
     pthread_cond_destroy(&future->cond);
+    corm_free(future->query_copy);
     corm_free(future);
 }

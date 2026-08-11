@@ -5,7 +5,7 @@ project(corm
     LANGUAGES C
 )
 
-set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -26,23 +26,24 @@ option(CORM_BUILD_TESTS   "Build tests"                          ON)
 option(CORM_BUILD_EXAMPLES "Build examples"                      ON)
 option(CORM_ENABLE_ASAN    "Enable AddressSanitizer"             OFF)
 option(CORM_ENABLE_UBSAN   "Enable UndefinedBehaviorSanitizer"   OFF)
+option(CORM_ENABLE_TSAN    "Enable ThreadSanitizer"              OFF)
 option(CORM_ENABLE_BENCHMARKS "Build benchmarks and fuzzers"      OFF)
 option(CORM_ENABLE_CLANG_TIDY "Enable clang-tidy static analysis" OFF)
 
-# ── Sanitizers (ASan / UBSan) ──
+# ── Sanitizers (ASan / UBSan / TSan — mutually exclusive) ──
 set(CORM_SANITIZE_LIST "")
 if(CORM_ENABLE_ASAN)
-  set(CORM_SANITIZE_LIST "${CORM_SANITIZE_LIST},address")
-endif()
-if(CORM_ENABLE_UBSAN)
-  set(CORM_SANITIZE_LIST "${CORM_SANITIZE_LIST},undefined")
+  set(CORM_SANITIZE_LIST "address")
+elseif(CORM_ENABLE_UBSAN)
+  set(CORM_SANITIZE_LIST "undefined")
+elseif(CORM_ENABLE_TSAN)
+  set(CORM_SANITIZE_LIST "thread")
 endif()
 if(CORM_SANITIZE_LIST)
-  string(REGEX REPLACE "^," "" CORM_SANITIZE_LIST "${CORM_SANITIZE_LIST}")
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=${CORM_SANITIZE_LIST} -fno-omit-frame-pointer")
   set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=${CORM_SANITIZE_LIST}")
   set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -fsanitize=${CORM_SANITIZE_LIST}")
-  message(STATUS "Sanitizers: ${CORM_SANITIZE_LIST}")
+  message(STATUS "Sanitizer: ${CORM_SANITIZE_LIST}")
 endif()
 
 # ── clang-tidy static analysis ──
@@ -302,12 +303,13 @@ if(CORM_BUILD_TESTS)
 
         add_executable(test_async tests/test_async.c)
         target_link_libraries(test_async corm ${CORM_EXTRA_LIBS} pthread)
+        set_target_properties(test_async PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         add_test(NAME test_async COMMAND test_async)
 
 # ── Code generator tests ──
 add_executable(test_corm_gen tests/test_corm_gen.c)
 set_target_properties(test_corm_gen PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
-    add_test(NAME test_corm_gen COMMAND test_corm_gen)
+add_test(NAME test_corm_gen COMMAND test_corm_gen)
 
 # ── Integration tests (optional, requires backend libs) ──
 if(CORM_WITH_MYSQL AND MYSQL_FOUND)

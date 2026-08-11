@@ -29,9 +29,9 @@ struct corm_pool {
     pthread_cond_t    cond;
 
     /* ── Health checker ── */
-    atomic_int health_check_seq; /**< Incremented each wake cycle; waiters use it as epoch */
-    _Bool      shutdown;         /**< Set by corm_pool_destroy to abort health checker */
-    pthread_t  health_tid;
+    atomic_int   health_check_seq; /**< Incremented each wake cycle; waiters use it as epoch */
+    _Atomic bool shutdown;         /**< Set by corm_pool_destroy to abort health checker */
+    pthread_t    health_tid;
 };
 
 #endif

@@ -8,18 +8,24 @@ on:
 
 env:
   BUILD_TYPE: Release
+  CC: gcc
 
 jobs:
   build-and-test:
     name: ${{ matrix.config.name }}
     runs-on: ubuntu-latest
+    env:
+      CC: ${{ matrix.config.cc }}
     strategy:
       matrix:
         config:
-          - { name: "gcc (Release)",       cc: gcc,   build_type: Release, asan: OFF }
-          - { name: "clang (Release)",     cc: clang, build_type: Release, asan: OFF }
-          - { name: "gcc (Debug + ASAN)",  cc: gcc,   build_type: Debug,   asan: ON  }
-          - { name: "clang (Debug + ASAN)",cc: clang, build_type: Debug,   asan: ON  }
+          # Baseline builds
+          - { name: "gcc Release",         cc: gcc,    build_type: Release, sanitizer: none   }
+          - { name: "clang Release",       cc: clang,  build_type: Release, sanitizer: none   }
+          # Sanitizer builds (each run in isolation — they conflict with each other)
+          - { name: "ASAN (AddressSan)",   cc: clang,  build_type: Debug,   sanitizer: asan   }
+          - { name: "UBSAN (Undefined)",   cc: clang,  build_type: Debug,   sanitizer: ubsan  }
+          - { name: "TSAN (ThreadSan)",    cc: clang,  build_type: Debug,   sanitizer: tsan   }
     steps:
       - uses: actions/checkout@v4
 
@@ -38,14 +44,21 @@ jobs:
           -DCORM_WITH_POSTGRES=OFF
           -DCORM_BUILD_TESTS=ON
           -DCORM_BUILD_EXAMPLES=ON
-          -DCORM_ENABLE_ASAN=${{ matrix.config.asan }}
+          -DCORM_ENABLE_ASAN=$([ '${{ matrix.config.sanitizer }}' = 'asan'  ] && echo ON  || echo OFF)
+          -DCORM_ENABLE_UBSAN=$([ '${{ matrix.config.sanitizer }}' = 'ubsan' ] && echo ON  || echo OFF)
+          -DCORM_ENABLE_TSAN =$([ '${{ matrix.config.sanitizer }}' = 'tsan'  ] && echo ON  || echo OFF)
 
       - name: Build
         run: cmake --build build --parallel $(nproc)
 
       - name: Run tests
         working-directory: build
-        run: ctest --output-on-failure --timeout 30
+        run: ctest --output-on-failure --timeout 60
+
+      - name: Sanitizer output
+        if: failure()
+        working-directory: build
+        run: find . -name '*.log' -newer CMakeCache.txt -exec echo === {} === \; -exec cat {} \;
 
   clang-tidy:
     name: Static analysis (clang-tidy)

@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #include <stdint.h>
+#include <pthread.h>
 #include "types.h"
 
 struct corm_query;
@@ -19,7 +20,21 @@ typedef enum {
 
 /** Opaque async query future. Created by corm_query_async(); freed by
  * corm_future_free(). All fields accessed through the public API. */
-typedef struct corm_future corm_future_t;
+typedef struct corm_future {
+    corm_future_status_t status;
+    corm_err_t           err;
+    struct corm_result*  result;    /**< SELECT result (caller releases)    */
+    int64_t              affected_rows;
+
+    struct corm_query* query_copy;  /**< deep-copied query state for worker */
+    corm_value_t*      params_copy; /**< deep-copied params (freed by worker) */
+    int                param_count;
+
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+    pthread_t       tid;
+    int             completed;
+} corm_future_t;
 
 /** Submit a query for async execution. The query is deep-copied internally;
  * the caller may reuse or free the original query immediately after this

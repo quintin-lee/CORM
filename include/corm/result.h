@@ -6,18 +6,20 @@ extern "C" {
 #endif
 
 #include "types.h"
+#include <pthread.h>
 
 /** Query result set. Use corm_result_release() when done. */
 struct corm_result {
-    int                  column_count; /**< Number of columns */
-    char**               column_names; /**< Array of column name strings (owned) */
-    corm_field_type_t*   column_types; /**< Array of column type enums */
-    corm_value_t**       rows;         /**< 2D array: rows[row][col] */
-    int                  row_count;    /**< Number of rows in the result set */
-    int                  current_row;  /**< Iterator position for corm_result_next() */
-    int                  refcount;     /**< Shared-ownership reference count */
-    struct corm_result** preloaded;    /**< Per-row preloaded relation results (NULL if unused) */
-    corm_value_t*        _data_block;  /**< Single block allocation for all row data (internal) */
+    int                  column_count;  /**< Number of columns */
+    char**               column_names;  /**< Array of column name strings (owned) */
+    corm_field_type_t*   column_types;  /**< Array of column type enums */
+    corm_value_t**       rows;          /**< 2D array: rows[row][col] */
+    int                  row_count;     /**< Number of rows in the result set */
+    int                  current_row;   /**< Iterator position for corm_result_next() */
+    int                  refcount;      /**< Shared-ownership reference count */
+    pthread_mutex_t      refcount_lock; /**< Protects refcount for async/thread-safe usage */
+    struct corm_result** preloaded;     /**< Per-row preloaded relation results (NULL if unused) */
+    corm_value_t*        _data_block;   /**< Single block allocation for all row data (internal) */
 };
 typedef struct corm_result corm_result_t;
 

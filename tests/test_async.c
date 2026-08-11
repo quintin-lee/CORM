@@ -76,6 +76,7 @@ test_async_select(void)
 
     corm_result_release((corm_result_t*)r);
     corm_future_free(f);
+    corm_query_free(q);
     corm_close(db);
     printf("  PASS\n");
 }
@@ -103,6 +104,7 @@ test_async_select_with_where(void)
 
     corm_result_release((corm_result_t*)r);
     corm_future_free(f);
+    corm_query_free(q);
     corm_close(db);
     printf("  PASS\n");
 }
@@ -115,10 +117,11 @@ test_async_concurrent(void)
     setup_test_db(&db);
 
     corm_future_t* futures[5];
+    corm_query_t*  queries[5];
     for (int i = 0; i < 5; i++) {
-        corm_query_t* q = corm_query_new(db, &test_user_model);
-        corm_query_op(q, CORM_OP_SELECT);
-        assert(corm_query_async(q, &futures[i]) == CORM_OK);
+        queries[i] = corm_query_new(db, &test_user_model);
+        corm_query_op(queries[i], CORM_OP_SELECT);
+        assert(corm_query_async(queries[i], &futures[i]) == CORM_OK);
     }
 
     for (int i = 0; i < 5; i++) {
@@ -128,6 +131,7 @@ test_async_concurrent(void)
         assert(r && r->row_count == 3);
         corm_result_release((corm_result_t*)r);
         corm_future_free(futures[i]);
+        corm_query_free(queries[i]);
     }
 
     corm_close(db);
@@ -158,6 +162,7 @@ test_async_poll(void)
     assert(r && r->row_count == 3);
     corm_result_release((corm_result_t*)r);
     corm_future_free(f);
+    corm_query_free(q);
     corm_close(db);
     printf("  PASS\n");
 }
