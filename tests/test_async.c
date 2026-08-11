@@ -1,0 +1,194 @@
+#include "corm/corm.h"
+#include "corm/future.h"
+#include "corm/query.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <stddef.h>
+
+typedef struct {
+    int  id;
+    char name[256];
+    int  age;
+    char email[256];
+} test_user_t;
+
+static corm_field_t test_user_fields[] = {
+    {.name = "id",
+     .type = CORM_INT,
+     .offset = offsetof(test_user_t, id),
+     .size = sizeof(int),
+     .flags = CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC},
+    {.name = "name",
+     .type = CORM_STRING,
+     .offset = offsetof(test_user_t, name),
+     .size = 256,
+     .flags = CORM_FLAG_NOT_NULL},
+    {.name = "age", .type = CORM_INT, .offset = offsetof(test_user_t, age), .size = sizeof(int)},
+    {.name = "email",
+     .type = CORM_TEXT,
+     .offset = offsetof(test_user_t, email),
+     .size = 256,
+     .flags = CORM_FLAG_UNIQUE},
+};
+
+static corm_model_t test_user_model = {
+    .table_name = "users",
+    .struct_size = sizeof(test_user_t),
+    .fields = test_user_fields,
+    .field_count = 4,
+    .primary_key = &test_user_fields[0],
+};
+
+static void
+setup_test_db(corm_t** out_db)
+{
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_exec(db,
+              "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, age "
+              "INTEGER, email TEXT UNIQUE)");
+    corm_exec(db, "INSERT INTO users (name, age, email) VALUES ('Alice', 30, 'alice@test.com')");
+    corm_exec(db, "INSERT INTO users (name, age, email) VALUES ('Bob', 25, 'bob@test.com')");
+    corm_exec(db, "INSERT INTO users (name, age, email) VALUES ('Carol', 35, 'carol@test.com')");
+    *out_db = db;
+}
+
+static void
+test_async_select(void)
+{
+    printf("test_async_select\n");
+    corm_t* db = NULL;
+    setup_test_db(&db);
+
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+
+    corm_future_t* f = NULL;
+    assert(corm_query_async(q, &f) == CORM_OK);
+    corm_future_wait(f);
+    assert(corm_future_get_error(f) == CORM_OK);
+
+    const corm_result_t* r = corm_future_get_result(f);
+    assert(r != NULL);
+    assert(r->row_count == 3);
+
+    corm_result_release((corm_result_t*)r);
+    corm_future_free(f);
+    corm_close(db);
+    printf("  PASS\n");
+}
+
+static void
+test_async_select_with_where(void)
+{
+    printf("test_async_select_with_where\n");
+    corm_t* db = NULL;
+    setup_test_db(&db);
+
+    corm_expr_t*  expr = corm_expr_gt(corm_expr_column("age"), corm_expr_int(28));
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_query_where_expr(q, expr);
+
+    corm_future_t* f = NULL;
+    assert(corm_query_async(q, &f) == CORM_OK);
+    corm_future_wait(f);
+    assert(corm_future_get_error(f) == CORM_OK);
+
+    const corm_result_t* r = corm_future_get_result(f);
+    assert(r != NULL);
+    assert(r->row_count == 2);
+
+    corm_result_release((corm_result_t*)r);
+    corm_future_free(f);
+    corm_close(db);
+    printf("  PASS\n");
+}
+
+static void
+test_async_concurrent(void)
+{
+    printf("test_async_concurrent\n");
+    corm_t* db = NULL;
+    setup_test_db(&db);
+
+    corm_future_t* futures[5];
+    for (int i = 0; i < 5; i++) {
+        corm_query_t* q = corm_query_new(db, &test_user_model);
+        corm_query_op(q, CORM_OP_SELECT);
+        assert(corm_query_async(q, &futures[i]) == CORM_OK);
+    }
+
+    for (int i = 0; i < 5; i++) {
+        corm_future_wait(futures[i]);
+        assert(corm_future_get_error(futures[i]) == CORM_OK);
+        const corm_result_t* r = corm_future_get_result(futures[i]);
+        assert(r && r->row_count == 3);
+        corm_result_release((corm_result_t*)r);
+        corm_future_free(futures[i]);
+    }
+
+    corm_close(db);
+    printf("  PASS\n");
+}
+
+static void
+test_async_poll(void)
+{
+    printf("test_async_poll\n");
+    corm_t* db = NULL;
+    setup_test_db(&db);
+
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_future_t* f = NULL;
+    assert(corm_query_async(q, &f) == CORM_OK);
+
+    int spins = 0;
+    while (!corm_future_ready(f)) {
+        usleep(100);
+        spins++;
+        assert(spins < 10000);
+    }
+    assert(corm_future_status(f) == CORM_FUTURE_DONE);
+
+    const corm_result_t* r = corm_future_get_result(f);
+    assert(r && r->row_count == 3);
+    corm_result_release((corm_result_t*)r);
+    corm_future_free(f);
+    corm_close(db);
+    printf("  PASS\n");
+}
+
+static void
+test_async_null_safety(void)
+{
+    printf("test_async_null_safety\n");
+    assert(corm_query_async(NULL, NULL) == CORM_ERR_NULL);
+    corm_future_wait(NULL);
+    assert(corm_future_ready(NULL) == 0);
+    assert(corm_future_status(NULL) == CORM_FUTURE_PENDING);
+    assert(corm_future_get_error(NULL) == CORM_ERR_NULL);
+    assert(corm_future_get_result(NULL) == NULL);
+    assert(corm_future_get_affected_rows(NULL) == 0);
+    corm_future_free(NULL);
+    printf("  PASS\n");
+}
+
+int
+main(void)
+{
+    printf("=== CORM Async Future Tests ===\n\n");
+    corm_init();
+
+    test_async_select();
+    test_async_select_with_where();
+    test_async_concurrent();
+    test_async_poll();
+    test_async_null_safety();
+
+    printf("\n=== Results: 5 passed, 0 failed ===\n");
+    return 0;
+}

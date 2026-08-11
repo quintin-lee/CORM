@@ -159,6 +159,7 @@ set(CORM_SOURCES
     src/memory/arena_result.c
     src/expression.c
     src/model_schema.c
+    src/async.c
 )
 
 # ── Library ──
@@ -298,6 +299,10 @@ if(CORM_BUILD_TESTS)
         add_executable(test_model_schema tests/test_model_schema.c)
         target_link_libraries(test_model_schema corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_model_schema COMMAND test_model_schema)
+
+        add_executable(test_async tests/test_async.c)
+        target_link_libraries(test_async corm ${CORM_EXTRA_LIBS} pthread)
+        add_test(NAME test_async COMMAND test_async)
 
 # ── Code generator tests ──
 add_executable(test_corm_gen tests/test_corm_gen.c)
