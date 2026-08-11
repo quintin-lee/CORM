@@ -22,15 +22,36 @@ extern "C" {
     (1 << 5) /**< Create a database index on this column                         \
             */
 
+struct corm_field;
+
+/** Encode a field value into a human-readable string.
+ *  Called by corm_field_encode(). If NULL, a default encoder based on type is used.
+ *  buf must have at least bufsz bytes allocated. Returns CORM_OK on success. */
+typedef corm_err_t (*corm_field_encode_fn)(const struct corm_field* field,
+                                           const void*              record,
+                                           char*                    buf,
+                                           size_t                   bufsz);
+
+/** Decode a field value from a human-readable string.
+ *  Called by corm_field_decode(). If NULL, a default decoder based on type is used.
+ *  src points to a NUL-terminated string. */
+typedef corm_err_t (*corm_field_decode_fn)(const struct corm_field* field,
+                                           void*                    record,
+                                           const char*              src);
+
 /** Describes a single column/field in an ORM model. */
-typedef struct {
-    const char*       name;          /**< Column name in the database */
-    corm_field_type_t type;          /**< CORM type (INT, STRING, BLOB, etc.) */
-    size_t            offset;        /**< Byte offset in the C struct (use offsetof) */
-    size_t            size;          /**< Storage size in bytes */
-    unsigned int      flags;         /**< Bitwise OR of CORM_FLAG_* values */
-    const char*       default_value; /**< Default SQL expression or NULL */
-    const char*       fk_ref;        /**< FK target in \"table.column\" format, or NULL */
+typedef struct corm_field {
+    const char*          name;          /**< Column name in the database */
+    corm_field_type_t    type;          /**< CORM type (INT, STRING, BLOB, etc.) */
+    size_t               offset;        /**< Byte offset in the C struct (use offsetof) */
+    size_t               size;          /**< Storage size in bytes */
+    unsigned int         flags;         /**< Bitwise OR of CORM_FLAG_* values */
+    const char*          default_value; /**< Default SQL expression or NULL */
+    const char*          fk_ref;        /**< FK target in \"table.column\" format, or NULL */
+    const char*          label;         /**< Human-readable label (may be NULL) */
+    const char*          description;   /**< Documentation string (may be NULL) */
+    corm_field_encode_fn encode;        /**< Custom encoder (may be NULL) */
+    corm_field_decode_fn decode;        /**< Custom decoder (may be NULL) */
 } corm_field_t;
 
 struct corm;
@@ -71,19 +92,92 @@ struct corm_model {
 typedef struct corm_model corm_model_t;
 
 /** Validate model schema definition (checks non-null names, struct size, valid
- * field identifiers, and duplicate field names). */
+ *  field identifiers, and duplicate field names). */
 extern corm_err_t corm_validate_model(const corm_model_t* model);
 
+/** Get the number of fields in a model. */
+extern int corm_model_field_count(const corm_model_t* model);
+
+/** Get a pointer to the field at index i (0-based).
+ *  Returns NULL if i is out of range. */
+extern corm_field_t* corm_model_field_at(const corm_model_t* model, int i);
+
+/** Get the type name string for a corm_field_type_t (e.g. "INT", "STRING"). */
+extern const char* corm_field_type_name(corm_field_type_t type);
+
+/** Check if a field is nullable (no CORM_FLAG_NOT_NULL set). */
+extern int corm_field_is_nullable(const corm_field_t* field);
+
+/** Get the flags bitmask of a field. */
+extern unsigned int corm_field_flags(const corm_field_t* field);
+
+/** Encode a field value from a record into a string.
+ *  Uses the field's custom encode function if set, otherwise uses a built-in default.
+ *  buf must have at least bufsz bytes. Returns CORM_OK on success. */
+extern corm_err_t
+corm_field_encode(const corm_field_t* field, const void* record, char* buf, size_t bufsz);
+
+/** Decode a field value from a string into a record.
+ *  Uses the field's custom decode function if set, otherwise uses a built-in default.
+ *  Returns CORM_OK on success. */
+extern corm_err_t corm_field_decode(const corm_field_t* field, void* record, const char* src);
+
+/** Serialize a model record to a JSON string.
+ *  Allocates the output buffer with corm_malloc; caller must corm_free().
+ *  Returns CORM_OK on success, sets *out to the allocated buffer. */
+extern corm_err_t corm_model_to_json(const corm_model_t* model, const void* record, char** out);
+
+/** Deserialize a JSON string into a model record.
+ *  Supports the JSON format produced by corm_model_to_json().
+ *  Returns CORM_OK on success. */
+extern corm_err_t corm_model_from_json(const corm_model_t* model, void* record, const char* json);
+
+/** Generate a protobuf .proto definition for a model.
+ *  Writes to the provided buffer (bufsz bytes). Returns the number of bytes written
+ *  (excluding NUL), or -1 if the buffer is too small.
+ *  Example output:
+ *    message User {
+ *      int32 id = 1;
+ *      string name = 2;
+ *    }
+ */
+extern int corm_model_to_proto(const corm_model_t* model, char* buf, size_t bufsz);
+
+/** Generate an OpenAPI 3.0 schema fragment for a model.
+ *  Writes JSON to the provided buffer. Returns CORM_OK on success.
+ *  Output is a JSON object with "type", "properties", and optional "required" array. */
+extern corm_err_t corm_model_to_openapi(const corm_model_t* model, char* buf, size_t bufsz);
+
 /** Convenience macro to define a corm_field_t from a struct type and field
- * name.
+ *  name.
  *
- * Example: CORM_FIELD(user_t, name, CORM_STRING, CORM_FLAG_NOT_NULL, NULL) */
+ *  Example: CORM_FIELD(user_t, name, CORM_STRING, CORM_FLAG_NOT_NULL, NULL)
+ *
+ *  Extended form with label and description:
+ *  CORM_FIELD2(user_t, name, CORM_STRING, CORM_FLAG_NOT_NULL, NULL, "Name", "User name")
+ */
 #define CORM_FIELD(st, fn, ft, fl, def)                                                            \
     {.name = #fn,                                                                                  \
      .type = (ft),                                                                                 \
      .offset = offsetof(st, fn),                                                                   \
      .size = sizeof(((st*)0)->fn),                                                                 \
      .flags = (fl),                                                                                \
-     .default_value = (def)}
+     .default_value = (def),                                                                       \
+     .label = NULL,                                                                                \
+     .description = NULL,                                                                          \
+     .encode = NULL,                                                                               \
+     .decode = NULL}
+
+#define CORM_FIELD2(st, fn, ft, fl, def, lbl, desc)                                                \
+    {.name = #fn,                                                                                  \
+     .type = (ft),                                                                                 \
+     .offset = offsetof(st, fn),                                                                   \
+     .size = sizeof(((st*)0)->fn),                                                                 \
+     .flags = (fl),                                                                                \
+     .default_value = (def),                                                                       \
+     .label = (lbl),                                                                               \
+     .description = (desc),                                                                        \
+     .encode = NULL,                                                                               \
+     .decode = NULL}
 
 #endif /* CORM_MODEL_H */

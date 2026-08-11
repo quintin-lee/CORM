@@ -1,0 +1,630 @@
+#include "../src/corm_pub.h"
+#include "corm/model_schema.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int tests_passed = 0;
+static int tests_failed = 0;
+
+#define TEST(name)                                                                                 \
+    do {                                                                                           \
+        printf("  TEST: %s ... ", name);                                                           \
+    } while (0)
+#define PASS()                                                                                     \
+    do {                                                                                           \
+        printf("PASS\n");                                                                          \
+        tests_passed++;                                                                            \
+    } while (0)
+#define FAIL(msg)                                                                                  \
+    do {                                                                                           \
+        printf("FAIL: %s\n", msg);                                                                 \
+        tests_failed++;                                                                            \
+    } while (0)
+
+/* ── Test model ── */
+
+typedef struct {
+    int           id;
+    char          name[64];
+    int           age;
+    double        score;
+    bool          active;
+    int64_t       created_at;
+    char*         bio;
+    unsigned char avatar[32];
+} schema_user_t;
+
+static corm_field_t schema_user_fields[] = {
+    CORM_FIELD2(schema_user_t,
+                id,
+                CORM_INT,
+                CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC,
+                NULL,
+                "ID",
+                "Unique identifier"),
+    CORM_FIELD2(
+        schema_user_t, name, CORM_STRING, CORM_FLAG_NOT_NULL, NULL, "Name", "User display name"),
+    CORM_FIELD2(schema_user_t, age, CORM_INT, 0, "0", "Age", "Age in years"),
+    CORM_FIELD2(schema_user_t, score, CORM_DOUBLE, 0, "0.0", "Score", "Competition score"),
+    CORM_FIELD2(schema_user_t,
+                active,
+                CORM_BOOL,
+                CORM_FLAG_NOT_NULL,
+                "true",
+                "Active",
+                "Whether the user is active"),
+    CORM_FIELD2(schema_user_t,
+                created_at,
+                CORM_DATETIME,
+                CORM_FLAG_NOT_NULL,
+                "0",
+                "CreatedAt",
+                "Account creation time"),
+    CORM_FIELD2(schema_user_t, bio, CORM_TEXT, 0, NULL, "Bio", "User biography text"),
+    CORM_FIELD2(schema_user_t, avatar, CORM_BLOB, 0, NULL, "Avatar", "Profile picture data"),
+};
+
+static corm_model_t schema_user_model = {
+    .table_name = "schema_users",
+    .struct_size = sizeof(schema_user_t),
+    .fields = schema_user_fields,
+    .field_count = 8,
+    .primary_key = &schema_user_fields[0],
+};
+
+/* ── Tests ── */
+
+static void
+test_field_count(void)
+{
+    TEST("corm_model_field_count");
+    assert(corm_model_field_count(&schema_user_model) == 8);
+    PASS();
+}
+
+static void
+test_field_at(void)
+{
+    TEST("corm_model_field_at");
+    corm_field_t* f;
+
+    f = corm_model_field_at(&schema_user_model, 0);
+    assert(f != NULL);
+    assert(strcmp(f->name, "id") == 0);
+    assert(f->type == CORM_INT);
+
+    f = corm_model_field_at(&schema_user_model, 7);
+    assert(f != NULL);
+    assert(strcmp(f->name, "avatar") == 0);
+    assert(f->type == CORM_BLOB);
+
+    assert(corm_model_field_at(&schema_user_model, -1) == NULL);
+    assert(corm_model_field_at(&schema_user_model, 8) == NULL);
+    assert(corm_model_field_at(NULL, 0) == NULL);
+    PASS();
+}
+
+static void
+test_field_type_name(void)
+{
+    TEST("corm_field_type_name");
+    assert(strcmp(corm_field_type_name(CORM_INT), "INT") == 0);
+    assert(strcmp(corm_field_type_name(CORM_INT64), "INT64") == 0);
+    assert(strcmp(corm_field_type_name(CORM_FLOAT), "FLOAT") == 0);
+    assert(strcmp(corm_field_type_name(CORM_DOUBLE), "DOUBLE") == 0);
+    assert(strcmp(corm_field_type_name(CORM_STRING), "STRING") == 0);
+    assert(strcmp(corm_field_type_name(CORM_TEXT), "TEXT") == 0);
+    assert(strcmp(corm_field_type_name(CORM_BLOB), "BLOB") == 0);
+    assert(strcmp(corm_field_type_name(CORM_BOOL), "BOOL") == 0);
+    assert(strcmp(corm_field_type_name(CORM_DATETIME), "DATETIME") == 0);
+    assert(strcmp(corm_field_type_name(CORM_JSON), "JSON") == 0);
+    assert(strcmp(corm_field_type_name(CORM_JSONB), "JSONB") == 0);
+    assert(strcmp(corm_field_type_name((corm_field_type_t)99), "UNKNOWN") == 0);
+    PASS();
+}
+
+static void
+test_field_nullable(void)
+{
+    TEST("corm_field_is_nullable");
+    assert(corm_field_is_nullable(&schema_user_fields[0]) == 0); /* id: PRIMARY */
+    assert(corm_field_is_nullable(&schema_user_fields[1]) == 0); /* name: NOT_NULL */
+    assert(corm_field_is_nullable(&schema_user_fields[2]) == 1); /* age: no flags */
+    assert(corm_field_is_nullable(&schema_user_fields[6]) == 1); /* bio: TEXT, nullable */
+    assert(corm_field_is_nullable(NULL) == 0);
+    PASS();
+}
+
+static void
+test_field_flags(void)
+{
+    TEST("corm_field_flags");
+    assert(corm_field_flags(&schema_user_fields[0]) == (CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC));
+    assert(corm_field_flags(&schema_user_fields[1]) == CORM_FLAG_NOT_NULL);
+    assert(corm_field_flags(&schema_user_fields[2]) == 0);
+    assert(corm_field_flags(NULL) == 0);
+    PASS();
+}
+
+static void
+test_field_encode_int(void)
+{
+    TEST("corm_field_encode INT");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+    u.id = 42;
+
+    char buf[128];
+    assert(corm_field_encode(&schema_user_fields[0], &u, buf, sizeof(buf)) == CORM_OK);
+    assert(strcmp(buf, "42") == 0);
+    PASS();
+}
+
+static void
+test_field_encode_string(void)
+{
+    TEST("corm_field_encode STRING");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+    strncpy(u.name, "Alice", sizeof(u.name) - 1);
+
+    char buf[128];
+    assert(corm_field_encode(&schema_user_fields[1], &u, buf, sizeof(buf)) == CORM_OK);
+    assert(strcmp(buf, "Alice") == 0);
+    PASS();
+}
+
+static void
+test_field_encode_double(void)
+{
+    TEST("corm_field_encode DOUBLE");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+    u.score = 3.14;
+
+    char buf[128];
+    assert(corm_field_encode(&schema_user_fields[3], &u, buf, sizeof(buf)) == CORM_OK);
+    assert(strcmp(buf, "3.14") == 0);
+    PASS();
+}
+
+static void
+test_field_encode_bool(void)
+{
+    TEST("corm_field_encode BOOL");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+    u.active = true;
+
+    char buf[128];
+    assert(corm_field_encode(&schema_user_fields[4], &u, buf, sizeof(buf)) == CORM_OK);
+    assert(strcmp(buf, "true") == 0);
+
+    u.active = false;
+    assert(corm_field_encode(&schema_user_fields[4], &u, buf, sizeof(buf)) == CORM_OK);
+    assert(strcmp(buf, "false") == 0);
+    PASS();
+}
+
+static void
+test_field_encode_null_string(void)
+{
+    TEST("corm_field_encode NULL string/TEXT");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+    /* name is empty, bio is NULL */
+
+    char buf[128];
+    corm_field_encode(&schema_user_fields[1], &u, buf, sizeof(buf));
+    assert(strcmp(buf, "") == 0);
+
+    corm_field_encode(&schema_user_fields[6], &u, buf, sizeof(buf));
+    assert(strcmp(buf, "") == 0);
+    PASS();
+}
+
+static void
+test_field_decode_int(void)
+{
+    TEST("corm_field_decode INT");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+
+    assert(corm_field_decode(&schema_user_fields[0], &u, "99") == CORM_OK);
+    assert(u.id == 99);
+    PASS();
+}
+
+static void
+test_field_decode_string(void)
+{
+    TEST("corm_field_decode STRING");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+
+    assert(corm_field_decode(&schema_user_fields[1], &u, "Bob") == CORM_OK);
+    assert(strcmp(u.name, "Bob") == 0);
+    PASS();
+}
+
+static void
+test_field_decode_bool(void)
+{
+    TEST("corm_field_decode BOOL");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+
+    assert(corm_field_decode(&schema_user_fields[4], &u, "true") == CORM_OK);
+    assert(u.active == true);
+
+    assert(corm_field_decode(&schema_user_fields[4], &u, "false") == CORM_OK);
+    assert(u.active == false);
+
+    assert(corm_field_decode(&schema_user_fields[4], &u, "1") == CORM_OK);
+    assert(u.active == true);
+    PASS();
+}
+
+static void
+test_field_encode_null_record(void)
+{
+    TEST("corm_field_encode NULL record");
+    char buf[128];
+    assert(corm_field_encode(&schema_user_fields[0], NULL, buf, sizeof(buf)) == CORM_ERR_NULL);
+    PASS();
+}
+
+static void
+test_model_to_json(void)
+{
+    TEST("corm_model_to_json");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+    u.id = 1;
+    strncpy(u.name, "Alice", sizeof(u.name) - 1);
+    u.age = 30;
+    u.score = 9.5;
+    u.active = true;
+    u.created_at = 0;
+    u.bio = NULL;
+    memset(u.avatar, 0, sizeof(u.avatar));
+
+    char* json = NULL;
+    assert(corm_model_to_json(&schema_user_model, &u, &json) == CORM_OK);
+    assert(json != NULL);
+
+    /* Check that all fields are present */
+    assert(strstr(json, "\"id\"") != NULL);
+    assert(strstr(json, "1") != NULL);
+    assert(strstr(json, "\"name\"") != NULL);
+    assert(strstr(json, "\"Alice\"") != NULL);
+    assert(strstr(json, "\"age\"") != NULL);
+    assert(strstr(json, "30") != NULL);
+    assert(strstr(json, "\"score\"") != NULL);
+    assert(strstr(json, "9.5") != NULL);
+    assert(strstr(json, "\"active\"") != NULL);
+    assert(strstr(json, "true") != NULL);
+    assert(strstr(json, "\"avatar\"") != NULL);
+
+    printf("    JSON: %s\n", json);
+    corm_free(json);
+    PASS();
+}
+
+static void
+test_model_to_json_special_chars(void)
+{
+    TEST("corm_model_to_json escapes special chars");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+    u.id = 2;
+    strncpy(u.name, "O'Brien\n\"hero\"", sizeof(u.name) - 1);
+    u.age = 0;
+    u.active = false;
+
+    char* json = NULL;
+    assert(corm_model_to_json(&schema_user_model, &u, &json) == CORM_OK);
+    assert(json != NULL);
+
+    /* Backslash and quote should be escaped */
+    assert(strstr(json, "\\n") != NULL);
+    assert(strstr(json, "\\'") == NULL); /* single quote doesn't need escaping in JSON */
+    assert(strstr(json, "\\\"") != NULL);
+
+    corm_free(json);
+    PASS();
+}
+
+static void
+test_model_from_json(void)
+{
+    TEST("corm_model_from_json");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+    u.id = 999; /* will be overwritten */
+
+    const char* json = "{\"id\" : 42, \"name\" : \"Charlie\", \"age\" : 25, "
+                       "\"score\" : 8.5, \"active\" : true, \"created_at\" : \"0\", "
+                       "\"bio\" : null, \"avatar\" : \"<blob 32 bytes>\"}";
+
+    corm_err_t err = corm_model_from_json(&schema_user_model, &u, json);
+    assert(err == CORM_OK);
+    assert(u.id == 42);
+    assert(strcmp(u.name, "Charlie") == 0);
+    assert(u.age == 25);
+    assert(u.active == true);
+    assert(fabs(u.score - 8.5) < 0.001);
+    assert(u.age == 25);
+    assert(fabs(u.score - 8.5) < 0.001);
+    assert(u.active == true);
+    PASS();
+}
+
+static void
+test_model_from_json_missing_fields(void)
+{
+    TEST("corm_model_from_json missing fields");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+    u.id = 100;
+    strncpy(u.name, "Original", sizeof(u.name) - 1);
+
+    const char* json = "{\"age\" : 50}";
+    assert(corm_model_from_json(&schema_user_model, &u, json) == CORM_OK);
+    assert(u.id == 100);                     /* unchanged */
+    assert(strcmp(u.name, "Original") == 0); /* unchanged */
+    assert(u.age == 50);                     /* updated */
+    PASS();
+}
+
+static void
+test_model_to_proto(void)
+{
+    TEST("corm_model_to_proto");
+    char buf[1024];
+
+    int n = corm_model_to_proto(&schema_user_model, buf, sizeof(buf));
+    assert(n > 0);
+
+    /* Check message name */
+    assert(strstr(buf, "message SchemaUsers") != NULL);
+
+    /* Check fields */
+    assert(strstr(buf, "int32 id") != NULL);
+    assert(strstr(buf, "string name") != NULL);
+    assert(strstr(buf, "int32 age") != NULL);
+    assert(strstr(buf, "double score") != NULL);
+    assert(strstr(buf, "bool active") != NULL);
+    assert(strstr(buf, "int64 created_at") != NULL);
+    assert(strstr(buf, "string bio") != NULL);
+    assert(strstr(buf, "bytes avatar") != NULL);
+
+    /* required fields (NOT_NULL) */
+    assert(strstr(buf, "required string name") != NULL);
+    assert(strstr(buf, "required bool active") != NULL);
+    assert(strstr(buf, "required int64 created_at") != NULL);
+
+    printf("    PROTO:\n%s", buf);
+    PASS();
+}
+
+static void
+test_model_to_proto_null_buf(void)
+{
+    TEST("corm_model_to_proto null buf (size query)");
+    int n = corm_model_to_proto(&schema_user_model, NULL, 0);
+    assert(n > 0); /* returns required size */
+    PASS();
+}
+
+static void
+test_model_to_proto_small_buf(void)
+{
+    TEST("corm_model_to_proto small buf");
+    char buf[10];
+    int  n = corm_model_to_proto(&schema_user_model, buf, sizeof(buf));
+    assert(n == -1); /* buffer too small */
+    PASS();
+}
+
+static void
+test_model_to_openapi(void)
+{
+    TEST("corm_model_to_openapi");
+    char buf[2048];
+
+    assert(corm_model_to_openapi(&schema_user_model, buf, sizeof(buf)) == CORM_OK);
+
+    /* Check structure */
+    assert(strstr(buf, "\"type\":\"object\"") != NULL);
+    assert(strstr(buf, "\"properties\"") != NULL);
+    assert(strstr(buf, "\"required\"") != NULL);
+
+    /* Check field types */
+    assert(strstr(buf, "\"id\"") != NULL);
+    assert(strstr(buf, "\"type\":\"integer\"") != NULL);
+    assert(strstr(buf, "\"name\"") != NULL);
+    assert(strstr(buf, "\"type\":\"string\"") != NULL);
+    assert(strstr(buf, "\"score\"") != NULL);
+    assert(strstr(buf, "\"type\":\"number\"") != NULL);
+    assert(strstr(buf, "\"active\"") != NULL);
+    assert(strstr(buf, "\"type\":\"boolean\"") != NULL);
+    assert(strstr(buf, "\"avatar\"") != NULL);
+
+    /* Check description */
+    assert(strstr(buf, "\"description\":\"Unique identifier\"") != NULL);
+    assert(strstr(buf, "\"description\":\"User display name\"") != NULL);
+
+    /* Check datetime format */
+    assert(strstr(buf, "\"format\":\"date-time\"") != NULL);
+
+    /* Check required array */
+    assert(strstr(buf, "\"required\":[\"id\",\"name\",\"active\",\"created_at\"]") != NULL);
+
+    printf("    OPENAPI: %s\n", buf);
+    PASS();
+}
+
+static void
+test_model_to_openapi_small_buf(void)
+{
+    TEST("corm_model_to_openapi small buf");
+    char buf[4];
+    assert(corm_model_to_openapi(&schema_user_model, buf, sizeof(buf)) == CORM_ERR_BOUNDS);
+    PASS();
+}
+
+static void
+test_model_to_openapi_null(void)
+{
+    TEST("corm_model_to_openapi null args");
+    char buf[256];
+    assert(corm_model_to_openapi(NULL, buf, sizeof(buf)) == CORM_ERR_NULL);
+    assert(corm_model_to_openapi(&schema_user_model, NULL, sizeof(buf)) == CORM_ERR_NULL);
+    PASS();
+}
+
+static void
+test_custom_encode_decode(void)
+{
+    TEST("custom encode/decode functions");
+
+    /* Define a field with custom encoder */
+    corm_field_t custom_field = {
+        .name = "custom_val",
+        .type = CORM_INT,
+        .offset = offsetof(schema_user_t, id),
+        .size = sizeof(int),
+        .flags = 0,
+        .default_value = NULL,
+        .fk_ref = NULL,
+        .label = NULL,
+        .description = NULL,
+        .encode = NULL,
+        .decode = NULL,
+    };
+
+    /* Use default encoder */
+    schema_user_t u;
+    u.id = 123;
+    char buf[64];
+    assert(corm_field_encode(&custom_field, &u, buf, sizeof(buf)) == CORM_OK);
+    assert(strcmp(buf, "123") == 0);
+
+    assert(corm_field_decode(&custom_field, &u, "456") == CORM_OK);
+    assert(u.id == 456);
+    PASS();
+}
+
+static void
+test_json_roundtrip(void)
+{
+    TEST("JSON roundtrip");
+    schema_user_t original;
+    memset(&original, 0, sizeof(original));
+    original.id = 7;
+    strncpy(original.name, "RoundTrip", sizeof(original.name) - 1);
+    original.age = 42;
+    original.score = 3.14;
+    original.active = true;
+
+    char* json = NULL;
+    assert(corm_model_to_json(&schema_user_model, &original, &json) == CORM_OK);
+    assert(json != NULL);
+
+    schema_user_t restored;
+    memset(&restored, 0, sizeof(restored));
+    assert(corm_model_from_json(&schema_user_model, &restored, json) == CORM_OK);
+
+    assert(restored.id == original.id);
+    assert(strcmp(restored.name, original.name) == 0);
+    assert(restored.age == original.age);
+    assert(fabs(restored.score - original.score) < 0.001);
+    assert(restored.active == original.active);
+
+    corm_free(json);
+    corm_free(restored.bio);
+    PASS();
+}
+
+static void
+test_text_field_json(void)
+{
+    TEST("TEXT field JSON roundtrip");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+    u.id = 3;
+    u.bio = corm_strdup("Hello world");
+
+    char* json = NULL;
+    assert(corm_model_to_json(&schema_user_model, &u, &json) == CORM_OK);
+    assert(strstr(json, "Hello world") != NULL);
+
+    schema_user_t u2;
+    memset(&u2, 0, sizeof(u2));
+    assert(corm_model_from_json(&schema_user_model, &u2, json) == CORM_OK);
+    assert(strcmp(u2.bio, "Hello world") == 0);
+
+    corm_free(json);
+    corm_free(u.bio);
+    corm_free(u2.bio);
+    PASS();
+}
+
+static void
+test_field_count_null(void)
+{
+    TEST("corm_model_field_count null model");
+    assert(corm_model_field_count(NULL) == 0);
+    PASS();
+}
+
+/* ── Main ── */
+
+int
+main(int argc, char** argv)
+{
+    (void)argc;
+    (void)argv;
+
+    printf("Running model schema metadata tests...\n");
+
+    test_field_count();
+    test_field_count_null();
+    test_field_at();
+    test_field_type_name();
+    test_field_nullable();
+    test_field_flags();
+    test_field_encode_int();
+    test_field_encode_string();
+    test_field_encode_double();
+    test_field_encode_bool();
+    test_field_encode_null_string();
+    test_field_encode_null_record();
+    test_field_decode_int();
+    test_field_decode_string();
+    test_field_decode_bool();
+    test_custom_encode_decode();
+    test_model_to_json();
+    test_model_to_json_special_chars();
+    test_model_from_json();
+    test_model_from_json_missing_fields();
+    test_json_roundtrip();
+    test_text_field_json();
+    test_model_to_proto();
+    test_model_to_proto_null_buf();
+    test_model_to_proto_small_buf();
+    test_model_to_openapi();
+    test_model_to_openapi_small_buf();
+    test_model_to_openapi_null();
+
+    printf("\nResults: %d passed, %d failed out of %d\n",
+           tests_passed,
+           tests_failed,
+           tests_passed + tests_failed);
+
+    return tests_failed > 0 ? 1 : 0;
+}

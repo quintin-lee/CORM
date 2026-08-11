@@ -158,6 +158,7 @@ set(CORM_SOURCES
     src/memory/arena_query.c
     src/memory/arena_result.c
     src/expression.c
+    src/model_schema.c
 )
 
 # ── Library ──
@@ -293,6 +294,10 @@ if(CORM_BUILD_TESTS)
         add_executable(test_arena tests/test_arena.c)
         target_link_libraries(test_arena corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_arena COMMAND test_arena)
+
+        add_executable(test_model_schema tests/test_model_schema.c)
+        target_link_libraries(test_model_schema corm ${CORM_EXTRA_LIBS})
+        add_test(NAME test_model_schema COMMAND test_model_schema)
 
 # ── Integration tests (optional, requires backend libs) ──
 if(CORM_WITH_MYSQL AND MYSQL_FOUND)
