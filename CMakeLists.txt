@@ -340,14 +340,29 @@ endif()
 
 # ── Code generator ──
 add_subdirectory(tools/corm-gen)
-# ── Benchmarks & Fuzzers ──
+# ── Benchmarks ──
 if(CORM_ENABLE_BENCHMARKS)
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}/fuzzers)
 
-    # Benchmark binary
+    # Benchmark binaries (EXCLUDE_FROM_ALL: opt-in via 'make bench_all')
     add_executable(bench_crud tests/bench_crud.c)
     target_link_libraries(bench_crud corm ${CORM_EXTRA_LIBS} pthread)
     set_target_properties(bench_crud PROPERTIES EXCLUDE_FROM_ALL TRUE)
+
+    add_executable(benchmark benchmark/main.c
+        benchmark/bench_insert.c
+        benchmark/bench_select.c
+        benchmark/bench_update.c
+        benchmark/bench_transaction.c
+        benchmark/bench_pool.c)
+    target_link_libraries(benchmark corm ${CORM_EXTRA_LIBS} pthread)
+    set_target_properties(benchmark PROPERTIES EXCLUDE_FROM_ALL TRUE)
+
+    add_custom_target(bench_all
+        COMMAND ${CMAKE_BINARY_DIR}/benchmark
+        DEPENDS benchmark
+        COMMENT "Running CORM benchmark suite"
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
     # Fuzzer targets (compiled with -fsanitize=fuzzer)
     if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
