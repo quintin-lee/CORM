@@ -64,9 +64,16 @@ crom/
 ├── fuzzers/                    # LLVM fuzzer targets (fuzz_builder, fuzz_dialect)
 ├── tests/                      # 17 CTest suites + benchmarks & integration tests
 ├── examples/                   # Usage examples (basic.c, sqlite_full.c, mysql_example.c, postgres_example.c)
-└── docs/                       # Architecture, Driver Guide & design specifications
+└── docs/                       # Architecture, Driver Guide, RFCs & design specifications
     ├── ARCHITECTURE.md         # Internal architecture & design details
-    └── BACKEND_DRIVER_GUIDE.md # Custom database backend driver implementation guide
+    ├── BACKEND_DRIVER_GUIDE.md # Custom database backend driver implementation guide
+    ├── CONTRIBUTING.md         # Contribution guidelines
+    └── rfcs/                   # Request for Comments — design docs
+        ├── README.md           # RFC process & lifecycle
+        ├── 0000-template.md    # RFC template
+        ├── 0001-memory-arena.md # Arena/pool/slab allocators
+        ├── 0002-expression-tree.md # Expression AST for queries
+        └── 0003-schema-metadata.md # JSON/proto/OpenAPI serialization
 ```
 
 ## Quick Start
