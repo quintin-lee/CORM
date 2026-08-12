@@ -158,9 +158,9 @@ corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_stats)
     out_stats->active = (int)atomic_load_explicit(&pool->active_count, memory_order_relaxed);
     out_stats->waiters = 0; /* Real waiter count requires per-waiter flags — omitted for now */
     /* Read idle under lock to match current_open snapshot */
-    pthread_mutex_lock(&pool->lock);
+    pthread_mutex_lock((pthread_mutex_t*)&pool->lock);
     out_stats->idle = pool->idle_count;
-    pthread_mutex_unlock(&pool->lock);
+    pthread_mutex_unlock((pthread_mutex_t*)&pool->lock);
 }
 
 /* ── Acquire ── */

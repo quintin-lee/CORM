@@ -128,6 +128,9 @@ corm_field_get_value(void* record, corm_field_t* field)
     case CORM_JSON:
         val.v.s = *(char**)ptr;
         break;
+    case CORM_JSONB:
+        val.v.s = *(char**)ptr;
+        break;
     }
     return val;
 }
@@ -172,7 +175,8 @@ corm_field_set_value(void* record, corm_field_t* field, corm_value_t* val)
     case CORM_DATETIME:
         *(int64_t*)ptr = val->v.i;
         break;
-    case CORM_JSON: {
+    case CORM_JSON:
+    case CORM_JSONB: {
         char* old = *(char**)ptr;
         *(char**)ptr = val->v.s ? corm_strdup(val->v.s) : NULL;
         corm_free(old);

@@ -42,6 +42,7 @@ sqlite_bind_params(sqlite3_stmt* stmt, corm_value_t* params, int param_count)
             case CORM_STRING:
             case CORM_TEXT:
             case CORM_JSON:
+            case CORM_JSONB:
                 sqlite3_bind_text(stmt, idx, val->v.s, -1, SQLITE_TRANSIENT);
                 break;
             case CORM_DATETIME: {

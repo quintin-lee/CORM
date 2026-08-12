@@ -50,13 +50,13 @@ typedef enum {
 typedef struct {
     char  name[SQLITE_MAX_NAME];
     char  sql_type[64];
-    int   not_null : 1;
-    int   pk       : 1;
-    int   autoinc  : 1;
-    int   unique   : 1;
-    char  default_val[256];
-    int   has_default : 1;
-    int   is_str_default : 1;  /* 1 if default is a quoted string literal */
+    unsigned int not_null : 1;
+    unsigned int pk       : 1;
+    unsigned int autoinc  : 1;
+    unsigned int unique   : 1;
+    char         default_val[256];
+    unsigned int has_default : 1;
+    unsigned int is_str_default : 1;  /* 1 if default is a quoted string literal */
 } col_t;
 
 typedef struct {
