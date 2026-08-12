@@ -25,13 +25,8 @@ CMakeCache.txt
 CMakeFiles/
 CTestTestfile.cmake
 basic
-corm-gen
 mysql_example
 postgres_example
 sqlite_full
 test_*
 tests/test_corm_gen
-tools/corm-gen/CMakeFiles/
-tools/corm-gen/CTestTestfile.cmake
-tools/corm-gen/Makefile
-tools/corm-gen/cmake_install.cmake
