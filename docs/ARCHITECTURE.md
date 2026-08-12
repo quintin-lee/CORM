@@ -8,51 +8,76 @@ CORM is a lightweight GORM-inspired ORM/query builder for C. It provides:
 
 - Model-to-table mapping via struct field descriptors
 - A fluent query builder that assembles SQL from fragments
+- Expression tree AST for parameterized WHERE conditions
+- Async query execution via pthread worker threads
 - Backend abstraction via vtable dispatch (SQLite3, MySQL, PostgreSQL)
 - Auto-migration from model definitions
 - Result sets with typed accessors and reference counting
+- Arena-backed query/result for O(1) cleanup
+- Schema metadata serialization (JSON, Protocol Buffers, OpenAPI)
 
 **Public API surface**: `include/corm/corm.h` — include this header (or individual headers from `include/corm/`) for the full API.
 
 ## Directory Structure
 
 ```
-crom/
+corm/
 ├── CMakeLists.txt              # Build configuration
 ├── .clang-format               # Code formatting standard (LLVM style)
 ├── .clang-tidy                 # Static analysis configuration
 ├── include/corm/               # Public modular headers
 │   ├── corm.h                  # Aggregate header (includes all below)
-│   ├── types.h                 # Error codes, corm_value_t tagged union
+│   ├── types.h                 # Error codes (hex 0xXYZZ), corm_value_t, corm_error_t
 │   ├── model.h                 # Model/field definitions, CORM_FIELD macro
-│   ├── query.h                 # Query builder API
+│   ├── query.h                 # Query builder API + expr_where integration
 │   ├── result.h                # Result set iteration & typed accessors
 │   ├── config.h                # Connection configuration
 │   ├── backend.h               # Backend vtable type + index introspection
-│   └── pool.h                  # Connection pool API
+│   ├── pool.h                  # Connection pool API + Prometheus stats
+│   ├── expr.h                  # Expression tree AST (corm_expr_t)
+│   ├── future.h                # Async query future (corm_future_t)
+│   ├── arena.h                 # Bump-pointer arena + objpool + slab
+│   ├── arena_query.h           # Arena-backed query wrapper
+│   └── arena_result.h          # Arena-backed result wrapper
 ├── src/
-│   ├── corm.c                  # Core: DSN parsing, open/close/exec/raw/raw_params
+│   ├── corm.c                  # Core: DSN parsing, open/close/tx/exec/raw/raw_params
 │   ├── model.c                 # Model registry, field value mapping
 │   ├── query.c                 # Query builder state management
 │   ├── query_exec.c            # Query execution, relation preloading, aggregates
 │   ├── query_batch.c           # Batch operations (corm_create_batch, update_batch, delete_batch)
-│   ├── result.c                # Result set management, contiguous block alloc
-│   ├── migration.c             # Auto-migration (CREATE TABLE & INDEX)
-│   ├── builder.c               # SQL generation & quote-aware placeholder parser
+│   ├── builder.c               # SQL generation, quote-aware placeholder parser, expr_where handling
+│   ├── expression.c            # Expression tree visitor-based SQL rendering + param binding
 │   ├── dialect.c               # Backend-specific SQL fragments
-│   ├── internal/               # Private implementation details
-│   │   ├── corm_internal.h     # struct corm definition, registry type
-│   │   ├── strbuf.h            # Dynamic string buffer
-│   │   ├── hash.h              # String-keyed hash table (djb2 + dynamic rehash)
-│   │   ├── pool.h / pool.c     # Connection pool internals
-│   │   └── stmt_cache.h / c    # O(1) hash + LRU prepared statement cache
-│   └── backend/                # Database drivers
-│       ├── backend.c           # Registry (array of corm_backend_t*)
-│       ├── sqlite3.c           # SQLite3 driver
-│       ├── mysql.c             # MySQL driver (prepared statements)
-│       └── postgres.c          # PostgreSQL driver (PQexecParams / PQprepare)
+│   ├── migration.c             # Auto-migration (CREATE TABLE & INDEX)
+│   ├── migrator.c              # Schema migrations with advisory locking
+│   ├── result.c                # Result set management, contiguous block alloc, refcount lock
+│   ├── async.c                 # Async future worker thread implementation
+│   ├── model_schema.c          # JSON/proto/OpenAPI model serialization
+│   ├── memory/                 # Allocator implementations
+│   │   ├── arena.c             # Bump-pointer arena (O(1) reset)
+│   │   ├── pool_alloc.c        # Fixed-size object pool (corm_objpool)
+│   │   ├── slab.c              # Multi-size-class slab allocator (16B–8KB)
+│   │   ├── arena_query.c       # Arena-backed corm_query_t wrapper
+│   │   └── arena_result.c      # Arena-backed corm_result_t wrapper
+│   └── internal/               # Private implementation details
+│       ├── corm_internal.h     # struct corm definition, registry type
+│       ├── strbuf.h            # Dynamic string buffer
+│       ├── hash.h              # String-keyed hash table (djb2 + dynamic rehash)
+│       ├── pool.h / pool.c     # Connection pool internals
+│       ├── stmt_cache.h / c    # O(1) hash + LRU prepared statement cache
+│       └── async.h             # corm_future_t internal state
+├── tools/corm-gen/             # Code generator CLI
+│   └── corm_gen.c              # SQL/SQLite → CORM model file generator
+├── benchmark/                  # Performance benchmark suite
+│   ├── main.c                  # Orchestrator with summary table
+│   ├── common.h                # Shared types (bench_result_t, Person model)
+│   ├── bench_insert.c          # INSERT benchmark
+│   ├── bench_select.c          # SELECT benchmark
+│   ├── bench_update.c          # UPDATE benchmark
+│   ├── bench_transaction.c     # Transaction benchmark
+│   └── bench_pool.c            # Connection pool throughput
 ├── fuzzers/                    # LLVM fuzzer targets (fuzz_builder, fuzz_dialect)
-├── tests/                      # 16 CTest suites + benchmarks & integration tests
+├── tests/                      # 24 CTest suites + benchmarks & integration tests
 ├── examples/                   # Usage examples
 └── docs/                       # Architecture & design specifications
 ```
@@ -324,7 +349,120 @@ The pluggable logger intercepts all SQL execution events:
 - **CRUD Benchmark**: `bench_crud.c` measures execution latency and throughput for CORM operations vs raw backend driver handles (e.g., SQLite3).
 - **LLVM Fuzzing**: `fuzzers/fuzz_builder.c` and `fuzzers/fuzz_dialect.c` provide entry points for LLVMFuzzer (`LLVMFuzzerTestOneInput`) to test query builder stability and dialect quoting against arbitrary inputs. Enabled via `CORM_ENABLE_BENCHMARKS=ON`.
 
-### 14. Internal Utilities
+### 17. Expression Tree (`src/expression.c` / `include/corm/expr.h`)
+
+The expression tree provides an AST-based alternative to raw SQL WHERE strings:
+
+```
+corm_expr_t
+├── CORM_EXPR_COLUMN   — bare column reference
+├── CORM_EXPR_LITERAL  — value literal (int, text, blob, bool, null)
+├── CORM_EXPR_BINOP    — binary operation (=, <>, >, >=, <, <=, LIKE, AND, OR)
+├── CORM_EXPR_UNOP     — unary operation (IS NULL, IS NOT NULL)
+└── CORM_EXPR_NOT      — logical NOT
+```
+
+**Rendering**: `corm_expr_render(expr, sql_buf, backend_type, &param_idx)` walks the AST and emits SQL with dialect-aware placeholders (`?` for SQLite/MySQL, `$N` for PostgreSQL). Integer and boolean literals are inlined directly; text/blob literals become placeholders.
+
+**Param binding**: `corm_expr_bind_params(expr, query)` collects placeholder-bound literals into the query's param array. Only TEXT/BLOB/JSON types need binding — INT/BOOL/DATETIME are rendered inline.
+
+**Integration**: `corm_query_where_expr(q, expr)` stores the expression on the query. `builder.c` checks `q->expr_where` first and falls back to `q->where` string if the expression is NULL.
+
+### 18. Async Future (`src/async.c` / `include/corm/future.h`)
+
+Async queries use per-future pthread workers:
+
+```
+corm_query_async(query, &future)
+    │
+    ├─ Deep-copy query strbufs and params into corm_future_t
+    ├─ Steal params from original query (caller must NOT free)
+    ├─ Start worker thread
+    └─ Return immediately
+         │
+         ▼
+    worker thread:
+    ├─ Build SQL via corm_build_sql()
+    ├─ Execute via backend->query() or backend->exec()
+    ├─ Store result or error in future
+    ├─ Set completed=1 under mutex lock
+    └─ Broadcast condvar
+         │
+         ▼
+    corm_future_wait(future) ← blocks on condvar until completed=1
+```
+
+**Thread safety**: The `completed` flag is written under `future->lock` and read under the same lock in `corm_future_wait()`, preventing TSan data races. `pthread_join()` in `corm_future_free()` ensures the worker thread is reaped.
+
+### 19. Arena Allocator (`src/memory/`)
+
+Three allocator types for different allocation patterns:
+
+**Arena** (`arena.c`) — bump-pointer allocator:
+- `corm_arena_create(capacity, &arena)` — allocates initial buffer
+- `corm_arena_alloc(arena, size)` — O(1) bump; auto-grows buffer (doubles)
+- `corm_arena_reset(arena)` — O(1) by advancing pointer; no per-block free
+- `corm_arena_destroy(arena)` — frees entire buffer
+
+**Object Pool** (`pool_alloc.c`) — fixed-size pre-allocated pool:
+- `corm_objpool_create(obj_size, count, &pool)` — pre-allocates N objects
+- `corm_objpool_alloc(pool)` — O(1) from free list
+- `corm_objpool_free(pool, obj)` — O(1) back to free list
+
+**Slab Allocator** (`slab.c`) — multi-size-class free lists:
+- Classes: 16B, 32B, 64B, ..., 8KB (powers of 2)
+- Oversized allocs fall back to `malloc()`
+- `corm_slab_alloc(slab, size)` — finds smallest fitting class
+
+### 20. Schema Metadata (`src/model_schema.c` / `include/corm/model_schema.h`)
+
+Four serialization formats for model records:
+
+**JSON** (`corm_model_to_json` / `corm_model_from_json`):
+- Two-pass approach: first pass calculates exact buffer length, second pass writes
+- Minimal hand-rolled tokenizer (no external deps)
+- Handles strings with escape sequences, numbers, true/false/null
+- Text fields are strdup'd during decode; caller owns the output buffer
+
+**Protocol Buffers** (`corm_model_to_proto`):
+- Emits `.proto` message definition with PascalCase message name
+- Maps CORM types to protobuf scalar types (int32, int64, string, bool, etc.)
+- Returns -1 on truncation, positive byte count on success
+
+**OpenAPI 3.0** (`corm_model_to_openapi`):
+- Emits JSON schema fragment with `type`, `properties`, `required` array
+- Datetime fields get `format: date-time`
+- Supports `description` field metadata
+
+### 21. Error System (`include/corm/types.h`)
+
+Hex error codes replace negative integers: `0xXYZZ` where XX = category, ZZ = sub-code.
+
+| Category | Range | Meaning |
+|---|---|---|
+| Memory | `0x01xx` | Allocation failures |
+| Connection | `0x02xx` | Connect/auth/reset/closed |
+| Query | `0x03xx` | Execution/dup/notnull/constraint/timeout |
+| Schema | `0x04xx` | Notfound/mismatch/backend |
+| Type | `0x05xx` | Type/null/bounds |
+| Transaction | `0x06xx` | Nested/tx errors |
+| Pool | `0x07xx` | Pool/lock errors |
+| Driver | `0x08xx` | Registration errors |
+| Generic | `0xFF00` | Catch-all |
+| Abort | `0x8000` | Assertion failure |
+
+`corm_error_t` struct carries `code`, `message`, `sql`, `backend`, `os_errno`. `corm_get_error(db)` returns a pointer to the most recent error.
+
+### 22. ABI Version (`include/corm/corm.h`)
+
+Runtime ABI safety for shared-library usage:
+
+- `CORM_ABI_VERSION 1` — version constant in `types.h`
+- `corm_abi_version(db)` — returns the ABI version the library was compiled with
+- `corm_check_abi(db)` — returns 0 if runtime matches, non-zero if mismatch
+- `struct corm` has `uint32_t abi_version` as first field, set on open
+
+### 14. Internal Utilities (revised numbering)
 
 **strbuf.h** — Dynamic string buffer for SQL assembly:
 - Exponential growth (doubling from initial 64 bytes)
@@ -370,3 +508,12 @@ Early versions used `va_arg(ap, corm_value_t)` which caused undefined behavior w
 
 ### Why static linking for backends?
 Shared library backends would require `dlopen`/`dlsym` and `.so` deployment. Static linking with `__attribute__((constructor))` auto-registers backends at load time. Users link `libcorm.a` and get all available backends automatically.
+
+### Why expression tree over raw strings?
+Raw SQL strings in WHERE clauses are prone to injection and typos. The expression tree provides compile-time type safety, automatic parameter binding, and dialect-aware placeholder generation. The renderer is a pure visitor — it mutates no state.
+
+### Why per-future pthread workers over a thread pool?
+Per-future threads simplify the API: each future is independent, no queue ordering surprises, and cancellation is just `pthread_join`. A shared pool would need task queues, reference counting, and lifetime management across threads. For CORM's use case (bursty queries, not continuous streaming), the overhead of thread creation is acceptable.
+
+### Why arena-backed query/result types?
+CORM queries allocate N strbufs, M params, and result rows from the heap. Arena-backed types do a single allocation and O(1) reset, reducing malloc overhead dramatically in hot loops. The arena layout means `corm_arena_query_free()` is a single `free()` call instead of N individual frees.

@@ -8,61 +8,98 @@ A lightweight, GORM-inspired ORM/query builder for C with multi-backend support 
 - **Auto-migration**: Create tables and missing columns from model definitions via dynamic buffer SQL generation with parameterized tracking queries
 - **Index Management**: Explicit index creation (`corm_create_index`), deletion (`corm_drop_index`), schema introspection (`corm_describe_indexes`), and auto-migration (`corm_auto_migrate_indexes`)
 - **Query builder**: Fluent API for SELECT/INSERT/UPDATE/DELETE with SQL injection prevention, aggregate functions (SUM, AVG, MIN, MAX), and set expressions
+- **Expression tree**: AST-based WHERE conditions (`corm_expr_t`) with renderer into SQL and auto-parameter binding — supports comparisons, logical AND/OR/NOT, null tests, and infix operators
 - **Model hooks**: Before/after callbacks for Create/Update/Delete/Find operations
 - **Soft delete**: Mark rows as deleted without physical removal, auto-filtered on queries
-- **Connection pool**: High-performance connection reuse with lock granularity optimization (I/O executed outside mutex), idle timeout reclamation, and leak-free node management
+- **Connection pool**: High-performance connection reuse with lock granularity optimization (I/O executed outside mutex), idle timeout reclamation, leak-free node management, and health checker thread
+- **Prometheus stats**: `corm_pool_stats_t` with lock-free total/active counts, mutex-guarded idle count — designed for scraping via HTTP endpoint
+- **Async queries**: `corm_future_t` with pthread worker threads, condvar wait, non-blocking poll, and result extraction
 - **Prepared statement cache**: Thread-safe O(1) hash + LRU cache with configurable capacity and mutex protection (with PostgreSQL `PQprepare` support)
-- **Type-safe records**: Field offsets computed at compile time, automatic value mapping via `corm_value_t` tagged union (supporting DATETIME and JSON)
-- **Transaction support**: BEGIN/COMMIT/ROLLBACK + named savepoints and transaction closure helpers (`corm_transaction`)
+- **Type-safe records**: Field offsets computed at compile time, automatic value mapping via `corm_value_t` tagged union (supporting DATETIME, JSON, and JSONB)
+- **Arena allocator**: Bump-pointer arena, fixed-size object pool (`corm_objpool`), and multi-size-class slab allocator — all with O(1) reset
+- **Arena-backed query/result**: `corm_arena_query_t` and `corm_arena_result_t` embed arenas for O(1) cleanup instead of N individual frees
+- **Schema metadata**: `corm_model_to_json()`, `corm_model_from_json()`, `corm_model_to_proto()`, `corm_model_to_openapi()` for record serialization and schema generation
+- **Transaction support**: BEGIN/COMMIT/ROLLBACK + named savepoints and nested transactions via `corm_tx_t` with auto-savepoint naming
 - **Contiguous Result Allocation**: Efficient single-block memory layout (`_data_block`) reducing N row heap allocations to 1
 - **Result iterator**: Forward-only cursor with typed accessors and reference counting
 - **Relation Preload**: Eager loading for `BELONGS_TO`, `HAS_ONE`, and `HAS_MANY` relations using batch `IN`-clause queries
 - **Automatic Batch Sharding**: `corm_create_batch` and fast-path `corm_delete_batch` capping batch sizes based on database parameter limits (SQLite: 900, PostgreSQL: 10000, MySQL: 65535)
 - **Dialect-aware**: Identifier quoting, placeholder format, quote-aware placeholder parsing, type mapping, LIMIT/OFFSET per backend
 - **Pluggable logger**: Intercept all SQL execution with timing, error codes, and log levels
+- **Structured errors**: `corm_error_t` with hex error codes (`0xXYZZ`), SQL text, backend name, and OS errno
+- **ABI version**: `corm_abi_version()` and `corm_check_abi()` for shared-library runtime safety checks
+- **Code generator**: `corm-gen` CLI tool generates CORM model `.h`/`.c` files from SQL DDL or existing SQLite databases
+- **Benchmark suite**: Structured benchmarks comparing CORM vs raw SQLite for INSERT, SELECT, UPDATE, transactions, and connection pool throughput
 - **Static linking & C++ Compatibility**: Backend registration via constructor or explicit calls, with full C++ `extern "C"` header guards and optional shared library build (`BUILD_SHARED_LIBS=ON`)
 - **Format-at-build**: `clang-format` runs automatically on every source file before compilation
 
 ## Project Structure
 
 ```
-crom/
+corm/
 ├── CMakeLists.txt              # Build configuration
 ├── .clang-format               # Code formatting standard (LLVM style)
 ├── .clang-tidy                 # Static analysis configuration
 ├── include/corm/               # Modular public headers
 │   ├── corm.h                  # Aggregate header (includes all below)
-│   ├── types.h                 # Error codes, corm_value_t tagged union
-│   ├── model.h                 # Model/field definitions, CORM_FIELD macro
-│   ├── query.h                 # Query builder API
+│   ├── types.h                 # Error codes (hex 0xXYZZ), corm_value_t, corm_error_t
+│   ├── model.h                 # Model/field definitions, CORM_FIELD macro, JSON/proto/OpenAPI
+│   ├── query.h                 # Query builder API + expression tree WHERE
 │   ├── result.h                # Result set iteration & typed accessors
 │   ├── config.h                # Connection configuration struct
 │   ├── backend.h               # Backend vtable type & index introspection
-│   └── pool.h                  # Connection pool API
+│   ├── pool.h                  # Connection pool API + Prometheus stats
+│   ├── expr.h                  # Expression tree AST (corm_expr_t)
+│   ├── future.h                # Async query future API (corm_future_t)
+│   ├── arena.h                 # Arena, objpool, and slab allocators
+│   ├── arena_query.h           # Arena-backed query wrapper
+│   └── arena_result.h          # Arena-backed result wrapper
 ├── src/                        # Implementation
 │   ├── corm.c                  # Core: DSN parsing, open/close/tx/exec/raw/raw_params
 │   ├── model.c                 # Model registry & field value helpers
 │   ├── query.c                 # Query builder state management
 │   ├── query_exec.c            # Query execution, relation preloading, aggregates
 │   ├── query_batch.c           # Batch operations (corm_create_batch, update_batch, delete_batch)
-│   ├── builder.c               # SQL generation & quote-aware placeholder scanner
+│   ├── builder.c               # SQL generation, quote-aware placeholder scanner
+│   ├── expression.c            # Expression tree SQL rendering + param binding
 │   ├── dialect.c               # Backend-specific SQL fragments
 │   ├── migration.c             # Auto-migration (CREATE TABLE & INDEX)
 │   ├── migrator.c              # Schema migrations with advisory locking
 │   ├── result.c                # Result set single-block memory management
+│   ├── async.c                 # Async future worker thread implementation
+│   ├── model_schema.c          # JSON/proto/OpenAPI model serialization
 │   ├── internal/               # Internal implementation details
 │   │   ├── corm_internal.h     # struct corm definition, registry type
 │   │   ├── strbuf.h            # Dynamic string buffer
 │   │   ├── hash.h              # String-keyed hash table (djb2 + dynamic rehash)
-│   │   ├── pool.c / pool.h     # Connection pool internals
-│   │   └── stmt_cache.c / .h   # O(1) hash + LRU prepared statement cache
+│   │   ├── pool.h / pool.c     # Connection pool internals
+│   │   ├── stmt_cache.h / c    # O(1) hash + LRU prepared statement cache
+│   │   ├── async.h             # Async future internal state
+│   │   └── ...
+│   ├── memory/                 # Allocator implementations
+│   │   ├── arena.c             # Bump-pointer arena allocator
+│   │   ├── pool_alloc.c        # Fixed-size object pool (corm_objpool)
+│   │   ├── slab.c              # Multi-size-class slab allocator
+│   │   ├── arena_query.c       # Arena-backed corm_query_t wrapper
+│   │   └── arena_result.c      # Arena-backed corm_result_t wrapper
 │   └── backend/                # Database drivers
 │       ├── backend.c           # Registry
 │       ├── sqlite3.c           # SQLite3 driver
 │       ├── mysql.c             # MySQL driver (prepared statements & advisory locks)
 │       └── postgres.c          # PostgreSQL driver (PQexecParams, PQprepare & advisory locks)
+├── tools/corm-gen/             # Code generator CLI (corm-gen)
+│   ├── corm_gen.c              # SQL/SQLite → CORM model file generator
+│   └── CMakeLists.txt
+├── benchmark/                  # Performance benchmark suite
+│   ├── main.c                  # Benchmark orchestrator
+│   ├── common.h                # Shared types (bench_result_t, Person model)
+│   ├── bench_insert.c          # INSERT: raw SQLite vs CORM
+│   ├── bench_select.c          # SELECT: raw SQLite vs CORM
+│   ├── bench_update.c          # UPDATE: raw SQLite vs CORM
+│   ├── bench_transaction.c     # Transactions: BEGIN/COMMIT loop
+│   └── bench_pool.c            # Connection pool throughput
 ├── fuzzers/                    # LLVM fuzzer targets (fuzz_builder, fuzz_dialect)
-├── tests/                      # 17 CTest suites + benchmarks & integration tests
+├── tests/                      # 24 CTest suites + integration tests
 ├── examples/                   # Usage examples (basic.c, sqlite_full.c, mysql_example.c, postgres_example.c)
 └── docs/                       # Architecture, Driver Guide, RFCs & design specifications
     ├── ARCHITECTURE.md         # Internal architecture & design details
@@ -164,15 +201,31 @@ Supported scheme prefixes: `sqlite3://`, `sqlite://`, `mysql://`, `postgres://`,
 
 ### Transactions
 
+**Legacy API** (auto-managed):
+
 | Function | Description |
 |---|---|
 | `corm_begin(db)` | Begin transaction |
 | `corm_commit(db)` | Commit transaction |
 | `corm_rollback(db)` | Rollback transaction |
-| `corm_transaction(db, fn, arg)` | Execute closure within auto transaction (BEGIN -> fn -> COMMIT/ROLLBACK) |
+| `corm_transaction(db, fn, arg)` | Execute closure within auto transaction (BEGIN → fn → COMMIT/ROLLBACK) |
 | `corm_savepoint(db, name)` | Create named savepoint |
 | `corm_rollback_to(db, name)` | Rollback to savepoint |
 | `corm_release_savepoint(db, name)` | Release savepoint |
+
+**Nested transaction API** (`corm_tx_t`) — supports nested savepoints:
+
+| Function | Description |
+|---|---|
+| `corm_tx_begin(db, &tx)` | Begin transaction (BEGIN at depth 0, SAVEPOINT at depth > 0) |
+| `corm_tx_commit(tx)` | Commit (COMMIT at depth 0, RELEASE SAVEPOINT at depth > 0) |
+| `corm_tx_rollback(tx)` | Rollback (ROLLBACK at depth 0, ROLLBACK TO + RELEASE at depth > 0) |
+| `corm_tx_savepoint(tx, name)` | Create named savepoint within nested tx |
+| `corm_tx_rollback_to(tx, name)` | Rollback to named savepoint |
+| `corm_tx_release_savepoint(tx, name)` | Release named savepoint |
+| `corm_tx_free(tx)` | Free transaction handle |
+
+RAII macro: `CORM_AUTO_TX corm_tx_t* tx;` — auto-calls `corm_tx_free()` on scope exit.
 
 ### Logger
 
@@ -270,6 +323,39 @@ Batch functions (`corm_create_batch`, `corm_update_batch`, `corm_delete_batch`) 
 | `corm_create_one(db, model, record, &id)` | Insert one record |
 | `corm_find_all(db, model, where, records, &count)` | Find all matching rows |
 
+### Expression Tree
+
+Build WHERE conditions as an AST instead of raw SQL strings:
+
+```c
+corm_expr_t* expr =
+    corm_expr_and(
+        corm_expr_gt(corm_expr_column("age"), corm_expr_int(18)),
+        corm_expr_eq(corm_expr_column("status"), corm_expr_text("active")));
+
+corm_query_where_expr(q, expr);  /* expr is owned by the query */
+```
+
+**Literal constructors** (deep-copies text/blob, inline int/bool):
+
+| Function | SQL Output |
+|---|---|
+| `corm_expr_column("name")` | `name` |
+| `corm_expr_int(42)` | `42` (inline) |
+| `corm_expr_bool(true)` | `1` (inline) |
+| `corm_expr_text("hello")` | `?` + param bind |
+| `corm_expr_null()` | `NULL` |
+
+**Comparison operators**: `corm_expr_eq`, `corm_expr_neq`, `corm_expr_gt`, `corm_expr_ge`, `corm_expr_lt`, `corm_expr_le`, `corm_expr_like`
+
+**Logical operators**: `corm_expr_and()`, `corm_expr_or()`, `corm_expr_not()`
+
+**Null tests**: `corm_expr_is_null()`, `corm_expr_is_not_null()`
+
+**Rendering**: `corm_expr_render(expr, sql_buf, backend_type, &param_idx)` — visitor-based SQL generation with dialect-aware placeholders (`?` or `$N`)
+
+**Param binding**: `corm_expr_bind_params(expr, query)` — auto-binds text/blob literals into query params (int/bool are inlined, no params needed)
+
 ### Result Set Accessors
 
 | Function | Description |
@@ -294,11 +380,122 @@ Batch functions (`corm_create_batch`, `corm_update_batch`, `corm_delete_batch`) 
 | Function | Description |
 |---|---|
 | `corm_init()` | Register all available backends |
-| `corm_last_error(db, buf, size)` | Get last error message |
+| `corm_last_error(db, buf, size)` | Get last error message (deprecated) |
+| `corm_get_error(db)` | Get structured `corm_error_t*` with code, message, SQL |
 | `corm_err_string(err)` | Get string for error code |
 | `corm_register_backend(type, backend)` | Register a custom backend |
 | `corm_find_model(db, name)` | Look up model by struct name |
 | `corm_find_field(model, name)` | Look up field by name |
+| `corm_abi_version(db)` | Return library ABI version number |
+| `corm_check_abi(db)` | Runtime ABI safety check (returns 0 if mismatch) |
+
+### Async Queries (`corm_future_t`)
+
+Submit queries for background execution with pthread workers:
+
+```c
+corm_query_t* q = corm_query_new(db, &user_model);
+corm_query_op(q, CORM_OP_SELECT);
+corm_query_where(q, "age > ?");
+corm_query_bind(q, (corm_value_t){.v.i = 18});
+
+corm_future_t* f = NULL;
+corm_query_async(q, &f);   /* submits to worker thread */
+corm_future_wait(f);       /* blocks until done */
+
+const corm_result_t* r = corm_future_get_result(f);
+int64_t rows = corm_future_get_affected_rows(f);
+corm_future_free(f);       /* joins thread, cleans up */
+```
+
+| Function | Description |
+|---|---|
+| `corm_query_async(query, &future)` | Submit query for async execution |
+| `corm_future_wait(future)` | Block until completion |
+| `corm_future_ready(future)` | Non-blocking poll (returns int) |
+| `corm_future_status(future)` | `CORM_FUTURE_PENDING` or `CORM_FUTURE_DONE` |
+| `corm_future_get_error(future)` | Error code (CORM_OK if success) |
+| `corm_future_get_result(future)` | Result set (caller must release) |
+| `corm_future_get_affected_rows(future)` | INSERT/UPDATE/DELETE count |
+| `corm_future_free(future)` | Cleanup — blocks if still pending |
+
+### Arena Allocator
+
+Bump-pointer arena, fixed-size pool, and multi-class slab allocator:
+
+```c
+/* Arena — O(1) reset by advancing pointer */
+corm_arena_t* arena = NULL;
+corm_arena_create(4096, &arena);
+void* p = corm_arena_alloc(arena, sizeof(int) * 100);
+corm_arena_reset(arena);  /* instant — no per-block free */
+corm_arena_destroy(arena);
+
+/* Object pool — O(1) alloc/free for fixed-size objects */
+corm_objpool_t* pool = NULL;
+corm_objpool_create(sizeof(MyStruct), 64, &pool);
+MyStruct* s = corm_objpool_alloc(pool);
+corm_objpool_free(pool, s);
+corm_objpool_destroy(pool);
+
+/* Slab — multi-size-class free lists */
+corm_slab_t* slab = NULL;
+corm_slab_create(16, 8192, &slab);  /* classes 16B..8KB, powers of 2 */
+void* p = corm_slab_alloc(slab, 37);  /* rounds up to 64B class */
+corm_slab_free(slab, p);
+corm_slab_destroy(slab);
+```
+
+### Arena-Backed Query & Result
+
+`corm_arena_query_t` embeds a `corm_query_t` + arena. All internal buffers are allocated from the arena, so cleanup is O(1):
+
+```c
+corm_arena_query_t* aq = corm_arena_query_new(db, &model, 4096);
+corm_query_where_expr(&aq->base, expr);
+corm_result_t* result = NULL;
+corm_find(&aq->base, &result);
+corm_arena_query_free(aq);  /* O(1) arena reset + destroy */
+```
+
+### Schema Metadata (JSON / Protocol Buffers / OpenAPI)
+
+Serialize model records to common formats:
+
+```c
+/* Record → JSON */
+char* json = NULL;
+corm_model_to_json(&user_model, &user, &json);
+printf("%s\n", json);
+/* → {"id":1,"name":"Alice","age":30} */
+corm_free(json);
+
+/* JSON → Record */
+corm_model_from_json(&user_model, &restored, "{\"id\":1,\"name\":\"Bob\"}");
+
+/* Model → Protobuf .proto definition */
+char proto[1024];
+corm_model_to_proto(&user_model, proto, sizeof(proto));
+/* → message User { optional int32 id = 1; required string name = 2; ... } */
+
+/* Model → OpenAPI 3.0 schema fragment */
+char oa[2048];
+corm_model_to_openapi(&user_model, oa, sizeof(oa));
+/* → {"type":"object","properties":{"id":{"type":"integer",...}},...} */
+```
+
+### Connection Pool Stats (Prometheus)
+
+```c
+corm_pool_stats_t stats = {0};
+corm_pool_get_stats(pool, &stats);
+/* stats.total  — total open connections (atomic, lock-free) */
+/* stats.active — connections currently in use (atomic, lock-free) */
+/* stats.idle   — connections in idle queue (mutex-protected) */
+/* stats.waiters— pending acquirers (always 0 in current impl) */
+```
+
+The health checker thread runs at `conn_max_lifetime_ms / 4` intervals (min 1s), evicting stale connections by both max lifetime and idle timeout.
 
 ## Configuration
 
@@ -337,18 +534,44 @@ The logger receives every SQL execution event with timing information (`elapsed_
 
 ## Error Codes
 
+Error codes use hex layout `0xXYZZ` for category and sub-code identification:
+
 | Code | Value | Meaning |
 |---|---|---|
-| `CORM_OK` | 0 | Success |
-| `CORM_ERR_GENERIC` | -1 | Generic error |
-| `CORM_ERR_NOMEM` | -2 | Out of memory |
-| `CORM_ERR_NOTFOUND` | -3 | Record not found |
-| `CORM_ERR_DUP` | -4 | Duplicate key |
-| `CORM_ERR_BACKEND` | -5 | Backend unavailable |
-| `CORM_ERR_TYPE` | -6 | Type mismatch |
-| `CORM_ERR_NULL` | -7 | Null pointer |
-| `CORM_ERR_BOUNDS` | -8 | Out of bounds |
-| `CORM_ERR_MISMATCH` | -9 | Column/field mismatch |
+| `CORM_OK` | `0x0000` | Success |
+| `CORM_ERR_GENERIC` | `0xFF00` | Generic / catch-all error |
+| `CORM_ERR_NOMEM` | `0x0100` | Memory allocation failure |
+| `CORM_ERR_CONN` | `0x0200` | Connection failed |
+| `CORM_ERR_AUTH` | `0x0201` | Authentication failed |
+| `CORM_ERR_RESET` | `0x0202` | Connection reset |
+| `CORM_ERR_CLOSED` | `0x0203` | Connection already closed |
+| `CORM_ERR_QUERY` | `0x0300` | Generic query execution error |
+| `CORM_ERR_DUP` | `0x0301` | Duplicate key / unique constraint |
+| `CORM_ERR_NOTNULL` | `0x0302` | NOT NULL constraint violation |
+| `CORM_ERR_CONSTRAINT` | `0x0303` | Generic constraint violation |
+| `CORM_ERR_TIMEOUT` | `0x0304` | Query execution timeout |
+| `CORM_ERR_NOTFOUND` | `0x0400` | Table / record not found |
+| `CORM_ERR_MISMATCH` | `0x0401` | Schema/model mismatch |
+| `CORM_ERR_BACKEND` | `0x0402` | Backend unavailable or unsupported |
+| `CORM_ERR_TYPE` | `0x0500` | Type mismatch |
+| `CORM_ERR_NULL` | `0x0501` | NULL argument where prohibited |
+| `CORM_ERR_BOUNDS` | `0x0502` | Index or array out of bounds |
+| `CORM_ERR_NESTED` | `0x0600` | Nested transaction not allowed |
+| `CORM_ERR_TX` | `0x0601` | Transaction error |
+| `CORM_ERR_POOL` | `0x0700` | Pool error |
+| `CORM_ERR_LOCK` | `0x0701` | Lock acquisition failed |
+| `CORM_ERR_DRIVER` | `0x0800` | Driver registration error |
+| `CORM_ERR_ABORT` | `0x8000` | Internal abort (assertion failure) |
+
+### Getting Error Details
+
+```c
+const corm_error_t* err = corm_get_error(db);
+fprintf(stderr, "code=0x%04X msg=%s sql=%s backend=%d\n",
+        err->code, err->message, err->sql, err->backend);
+```
+
+`corm_error_t` contains: `code`, `message`, `sql`, `backend`, `os_errno`.
 
 ## Model Definition
 
@@ -480,16 +703,19 @@ cd build
 ctest --output-on-failure
 ```
 
-16 CTest suites + real-DB integration targets:
+24 CTest suites:
 
 | Suite | Type | Purpose |
 |---|---|---|
-| `test_core` | Unit | Connection lifecycle, transactions, error handling |
+| `test_core` | Unit | Connection lifecycle, transactions, error handling, ABI checks |
 | `test_model` | Unit | Model registry, field mapping, type helpers |
+| `test_jsonb` | Integration | JSONB type round-trip |
+| `test_upsert` | Integration | INSERT ON CONFLICT / ON DUPLICATE KEY |
+| `test_migrator` | Integration | Schema migrations with advisory locking |
 | `test_query` | Unit | Query builder, SQL generation, placeholders |
 | `test_sqlite` | Integration | SQLite backend, type round-trips, NULL handling |
 | `test_backend_drivers` | Integration | Driver registration and validation |
-| `test_pool` | Integration | Connection pool acquire/release/destroy |
+| `test_pool` | Integration | Connection pool acquire/release/destroy + stats |
 | `test_pool_torture` | Integration | High-concurrency multithreaded pool stress test |
 | `test_migration` | Integration | Auto-migration CREATE TABLE & INDEX handling |
 | `test_hooks` | Integration | Before/after CRUD hook callbacks |
@@ -500,9 +726,16 @@ ctest --output-on-failure
 | `test_soft_delete` | Integration | Soft delete mechanism |
 | `test_logger` | Integration | Logger callback and timing |
 | `test_corm_api` | Unit | Savepoint validation, future API-level tests |
-| `test_mysql_integration` | Integration | Real MySQL server integration test (optional) |
-| `test_postgres_integration` | Integration | Real PostgreSQL server integration test (optional) |
-| `bench_crud` | Benchmark | Performance measurements for CRUD vs raw SQLite |
+| `test_optimization` | Unit | Performance sanity checks |
+| `test_arena` | Unit | Arena, objpool, slab, arena query/result, expression tree |
+| `test_model_schema` | Unit | JSON/proto/OpenAPI serialization, field introspection |
+| `test_async` | Unit | Async future API (pthread workers, condvar wait) |
+| `test_corm_gen` | Unit | Code generator from SQL DDL |
+
+Sanitizer builds (each run in isolation):
+- `CORM_ENABLE_ASAN=ON` — AddressSanitizer (heap buffer overflows, use-after-free)
+- `CORM_ENABLE_UBSAN=ON` — UndefinedBehaviorSanitizer (signed overflow, alignment)
+- `CORM_ENABLE_TSAN=ON` — ThreadSanitizer (data races, lock-order inversions)
 
 ## Build Options
 
@@ -513,7 +746,26 @@ ctest --output-on-failure
 | `CORM_WITH_POSTGRES` | OFF | Build PostgreSQL backend |
 | `CORM_BUILD_TESTS` | ON | Build test suites |
 | `CORM_BUILD_EXAMPLES` | ON | Build example programs |
-| `CORM_ENABLE_BENCHMARKS` | OFF | Build benchmark (`bench_crud`) and LLVM fuzzer targets |
-| `CORM_ENABLE_ASAN` | OFF | Enable AddressSanitizer |
+| `CORM_ENABLE_BENCHMARKS` | OFF | Build benchmark suite (`benchmark/`) and LLVM fuzzer targets |
+| `CORM_ENABLE_ASAN` | OFF | Enable AddressSanitizer (Debug only) |
+| `CORM_ENABLE_UBSAN` | OFF | Enable UndefinedBehaviorSanitizer (Debug only) |
+| `CORM_ENABLE_TSAN` | OFF | Enable ThreadSanitizer (Debug only, mutually exclusive with ASan/UBSan) |
 | `CMAKE_BUILD_TYPE` | Debug | Debug / Release / RelWithDebInfo |
+
+## Code Generator (`corm-gen`)
+
+Generate CORM model files from an existing SQLite database or SQL DDL:
+
+```bash
+# From an existing SQLite database
+corm-gen --db mydb.sqlite --output models/ --prefix m_
+
+# From a SQL schema file
+corm-gen --sql schema.sql --output models/ --prefix m_
+
+# Filter to a specific table
+corm-gen --db mydb.sqlite --table users --output models/ -v
+```
+
+Output: per-table `.h` + `.c` files with PascalCase struct typedef + `corm_model_t` declaration using `CORM_FIELD` / `CORM_FIELD2` macros.
 

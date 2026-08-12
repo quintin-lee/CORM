@@ -5,15 +5,49 @@ All notable changes to CORM will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- Distributed advisory lock hooks (`advisory_lock`, `advisory_unlock`) to `corm_backend_t` virtual method table (implemented for PostgreSQL and MySQL)
-- Parameterized raw query API `corm_raw_params()` for executing custom SELECT queries with typed parameters
-- Hash table dynamic rehash (`corm_hash_rehash`) when load factor > 0.75 in `hash.h`
-- O(1) hash bucket index (djb2) in prepared statement cache `corm_stmt_cache_t`
-- Fast-path batch deletion (`DELETE FROM ... WHERE pk IN (...)`) for single primary key models without hooks
-- Comprehensive optimization test suite `tests/test_optimization.c`
-- Custom backend driver development guide `docs/BACKEND_DRIVER_GUIDE.md`
+- **Memory Arena**: `corm_arena_t` (bump-pointer, O(1) reset), `corm_objpool_t` (fixed-size object pool), `corm_slab_t` (multi-size-class slab allocator) in `src/memory/`
+- **Arena-backed query/result**: `corm_arena_query_t` and `corm_arena_result_t` embed arenas for O(1) cleanup instead of N individual frees
+- **Expression tree**: `corm_expr_t` AST with column/literal/binop/unop/not types; visitor-based SQL rendering with dialect-aware placeholders; auto-parameter binding for text/blob literals
+- **ABI version**: `CORM_ABI_VERSION 1`, `corm_abi_version()`, `corm_check_abi()` for shared-library runtime safety
+- **Structured error system**: Hex error codes `0xXYZZ`, `corm_error_t` struct (code, message, sql, backend, os_errno), `corm_get_error()`
+- **Schema metadata**: `corm_model_to_json()`, `corm_model_from_json()`, `corm_model_to_proto()`, `corm_model_to_openapi()` for record serialization and schema generation
+- **Async future API**: `corm_future_t` with pthread worker threads, `corm_query_async()`, condvar wait, non-blocking poll
+- **Nested transactions**: `corm_tx_t` with auto-savepoint naming, `CORM_AUTO_TX` RAII macro
+- **Connection pool stats**: `corm_pool_stats_t` with lock-free total/active counts and mutex-guarded idle count — Prometheus-compatible
+- **Health checker thread**: Background pthread evicts stale connections by max lifetime and idle timeout at `conn_max_lifetime_ms/4` intervals (min 1s)
+- **corm-gen CLI tool**: `tools/corm-gen/corm_gen.c` — generates CORM model `.h`/`.c` files from SQL DDL or existing SQLite databases
+- **Benchmark suite**: `benchmark/` with INSERT, SELECT, UPDATE, transaction, and pool throughput benchmarks vs raw SQLite
+- **RFC document system**: `docs/rfcs/` with lifecycle states and 3 completed design docs
+- **CORM_FIELD2 macro**: Extended field macro with label and description fields
+- **CORM_FLAG_INDEX**: Index flag with auto-migration support
+- Test suites: `test_arena`, `test_model_schema`, `test_async`, `test_corm_gen` (24 total)
 
 ### Changed
+- Error codes migrated from negative integers to positive hex codes (`0xXYZZ`)
+- `struct corm` gains `abi_version` (first field), `corm_error_t last_err` (structured)
+- `corm_pool_t` gains atomic `total_count`, `active_count`, `health_check_seq` fields and `_Atomic bool shutdown`
+- `corm_result_t` gains `pthread_mutex_t refcount_lock` for thread-safe retain/release
+- `corm_future_t` is now an opaque type with full struct definition in public header
+- C standard upgraded from C99 to C11 (required for `_Atomic` and `<stdatomic.h>`)
+- Pool stats read `idle` under mutex to stay consistent with `current_open` snapshot
+- Benchmark results: INSERT 1.60x, SELECT 1.74x, UPDATE 1.30x, TXN 0.86x (CORM faster via stmt cache)
+
+### Fixed
+- **SQLite row leak**: `rows[]` individually-allocated pointers not freed in `corm_result_release()` — added `_data_block` overlap check before free
+- **MySQL build**: Missing `#include <inttypes.h>` for `PRId64`
+- **Arena query lifetime**: `arena_query_t` allocated from arena via `calloc` so it survives arena destroy
+- **corm_pool_create name clash**: Renamed to `corm_objpool_*` to avoid conflicting with connection pool
+- **Circular include**: `expr.h → result.h → query.h → expr.h` — fixed by including `internal/strbuf.h` directly in `expr.h`
+- **Expr ownership**: `corm_expr_free()` only called for `expr_where` when not arena-backed
+- **Pool mutex const**: Cast away const on `pool->lock` in `corm_pool_get_stats()`
+- **Bit-field truncation**: Changed 1-bit `int` fields to `unsigned int` in `corm_gen.c` col_t struct
+- **JSONB handling**: Added `CORM_JSONB` cases to `corm_field_get_value()`, `corm_field_set_value()`, and `sqlite_bind_params()`
+- **TSan data race**: Moved `completed = 1` write inside mutex lock in `corm_future_worker()`
+- **TSan thread leak**: Added `pthread_join()` in `corm_future_free()`
+- **ASan struct size mismatch**: Exposed full `corm_future_t` in public header instead of opaque forward declaration
+- **Query leak in async tests**: Added `corm_query_free()` calls and proper query array tracking in `test_async.c`
+
+## [0.1.0] - 2026-07-22
 - Refactored `src/query.c` (1340 lines) into three focused modules: `query.c` (builder), `query_exec.c` (exec/aggregates), `query_batch.c` (batch ops)
 - Consolidated parameter binding in PostgreSQL backend into `pg_bind_params` helper, replacing duplicate allocations with `corm_allocator` calls
 - Consolidated query execution scaffolding (`corm_exec_scaffold`) in `src/corm.c` for timing, error reporting, and logging
