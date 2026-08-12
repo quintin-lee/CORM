@@ -138,8 +138,8 @@ corm_future_worker(void* arg)
 
 done:
     f->status = CORM_FUTURE_DONE;
-    f->completed = 1;
     pthread_mutex_lock(&f->lock);
+    f->completed = 1;
     pthread_cond_broadcast(&f->cond);
     pthread_mutex_unlock(&f->lock);
     return NULL;
@@ -342,6 +342,7 @@ corm_future_free(corm_future_t* future)
     if (!future->completed) {
         corm_future_wait(future);
     }
+    pthread_join(future->tid, NULL);
     if (future->result) {
         corm_result_release(future->result);
         future->result = NULL;
