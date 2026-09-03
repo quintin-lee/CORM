@@ -63,6 +63,51 @@ append_with_placeholders(corm_strbuf_t*      sql,
     return pi - start_index;
 }
 
+/* Count placeholders an expression tree will bind (must match
+ * corm_expr_bind_params: one param per non-null TEXT/STRING/JSON/JSONB/BLOB). */
+static int
+count_expr_params(const corm_expr_t* e)
+{
+    if (!e) {
+        return 0;
+    }
+    switch (e->type) {
+    case CORM_EXPR_COLUMN:
+        return 0;
+    case CORM_EXPR_LITERAL: {
+        const corm_value_t* v = &e->data.lit.value;
+        if (v->is_null) {
+            return 0;
+        }
+        return (v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
+                v->type == CORM_JSONB || v->type == CORM_BLOB)
+                   ? 1
+                   : 0;
+    }
+    case CORM_EXPR_BINOP:
+        return count_expr_params(e->data.bin.left) + count_expr_params(e->data.bin.right);
+    case CORM_EXPR_UNOP:
+    case CORM_EXPR_NOT:
+        return count_expr_params(e->data.unop.operand);
+    }
+    return 0;
+}
+
+static void
+drop_tail_params(corm_query_t* q, int n)
+{
+    while (n > 0 && q->param_count > 0) {
+        corm_value_t* v = &q->params[--q->param_count];
+        if (v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
+            v->type == CORM_JSONB) {
+            corm_free(v->v.s);
+        } else if (v->type == CORM_BLOB) {
+            corm_free(v->v.blob.data);
+        }
+        n--;
+    }
+}
+
 corm_err_t
 corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 {
@@ -86,6 +131,7 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             corm_strbuf_append(sql, " WHERE ");
             int pi = 0;
             corm_expr_render(q->expr_where, sql, bt, &pi);
+            drop_tail_params(q, count_expr_params(q->expr_where));
             corm_expr_bind_params(q->expr_where, q);
         } else if (q->where.len > 0) {
             corm_strbuf_append(sql, " WHERE ");
