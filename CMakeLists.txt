@@ -328,6 +328,20 @@ if(CORM_WITH_POSTGRES AND PostgreSQL_FOUND)
     target_link_libraries(test_postgres_integration corm ${PostgreSQL_LIBRARIES})
 endif()
 
+# Tests call side-effecting APIs inside assert(). Keep assertions live so the
+# tests execute for real under NDEBUG configs (e.g. Release); otherwise every
+# checked call is compiled out and failures go silent (or NULL handles crash).
+get_property(_corm_all_targets DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_t IN LISTS _corm_all_targets)
+    if(_t MATCHES "^test_")
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(${_t} PRIVATE -UNDEBUG)
+        elseif(MSVC)
+            target_compile_options(${_t} PRIVATE /UNDEBUG)
+        endif()
+    endif()
+endforeach()
+
     endif()
 endif()
 
