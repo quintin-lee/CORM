@@ -106,6 +106,15 @@ extern corm_err_t corm_tx_release_savepoint(corm_tx_t* tx, const char* name);
 extern void corm_tx_free(corm_tx_t* tx);
 
 #if defined(__GNUC__) || defined(__clang__)
+/** RAII scope guard cleanup function for corm_tx_t pointers. */
+static inline void
+corm_tx_auto_free_cleanup(corm_tx_t** txp)
+{
+    if (txp && *txp) {
+        corm_tx_free(*txp);
+        *txp = NULL;
+    }
+}
 /** Automatic RAII cleanup macro for corm_tx_t pointers. */
 #define CORM_AUTO_TX corm_tx_t* __attribute__((cleanup(corm_tx_auto_free_cleanup)))
 #endif

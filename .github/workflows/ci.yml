@@ -46,7 +46,7 @@ jobs:
           -DCORM_BUILD_EXAMPLES=ON
           -DCORM_ENABLE_ASAN=$([ '${{ matrix.config.sanitizer }}' = 'asan'  ] && echo ON  || echo OFF)
           -DCORM_ENABLE_UBSAN=$([ '${{ matrix.config.sanitizer }}' = 'ubsan' ] && echo ON  || echo OFF)
-          -DCORM_ENABLE_TSAN =$([ '${{ matrix.config.sanitizer }}' = 'tsan'  ] && echo ON  || echo OFF)
+          -DCORM_ENABLE_TSAN=$([ '${{ matrix.config.sanitizer }}' = 'tsan'  ] && echo ON  || echo OFF)
 
       - name: Build
         run: cmake --build build --parallel $(nproc)

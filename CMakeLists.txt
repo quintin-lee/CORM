@@ -168,11 +168,12 @@ add_library(corm ${CORM_SOURCES})
 if(CORM_EXTRA_LIBS)
     target_link_libraries(corm PUBLIC ${CORM_EXTRA_LIBS})
 endif()
-if(CLANG_FORMAT)
-    add_dependencies(corm format)
-endif()
 
 # ── Target includes and definitions ──
+# NOTE: src/ stays PUBLIC for now — public header include/corm/query.h embeds
+# corm_strbuf_t by value via internal/strbuf.h, so every consumer needs src/ on
+# its include path. Fully privatizing src/ requires moving strbuf into the
+# public ABI (deferred: ABI refactor track).
 target_include_directories(corm PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
 )
@@ -195,6 +196,11 @@ endif()
 if(CORM_WITH_POSTGRES AND PostgreSQL_FOUND)
     target_compile_definitions(corm PRIVATE CORM_HAVE_POSTGRES)
     target_include_directories(corm PRIVATE ${PostgreSQL_INCLUDE_DIRS})
+endif()
+
+# ── Warnings (library only; third-party backend headers stay unaffected) ──
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(corm PRIVATE -Wall -Wextra)
 endif()
 
 # ── Format else (clang-format not found) ──
@@ -273,7 +279,7 @@ if(CORM_BUILD_TESTS)
         target_link_libraries(test_preload corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_preload COMMAND test_preload)
 
-        add_executable(test_stmt_cache tests/test_stmt_cache.c src/internal/stmt_cache.c)
+        add_executable(test_stmt_cache tests/test_stmt_cache.c)
         target_link_libraries(test_stmt_cache corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_stmt_cache COMMAND test_stmt_cache)
 

@@ -15,6 +15,14 @@
 
 #ifdef CORM_HAVE_MYSQL
 
+/* Adapter matching corm_stmt_cache destroy_fn signature; all call sites
+ * guarantee stmt != NULL before invoking. */
+static void
+mysql_stmt_close_void(void* stmt)
+{
+    mysql_stmt_close((MYSQL_STMT*)stmt);
+}
+
 static corm_err_t
 mysql_open(corm_t* db, const char* dsn)
 {
@@ -94,7 +102,7 @@ mysql_open(corm_t* db, const char* dsn)
     db->conn = handle;
 
     /* Set up statement cache destroy function */
-    corm_stmt_cache_set_destroy_fn(db->stmt_cache, (void (*)(void*))mysql_stmt_close);
+    corm_stmt_cache_set_destroy_fn(db->stmt_cache, mysql_stmt_close_void);
 
     return CORM_OK;
 }

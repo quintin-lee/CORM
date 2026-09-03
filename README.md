@@ -742,8 +742,8 @@ Sanitizer builds (each run in isolation):
 | CMake Option | Default | Description |
 |---|---|---|
 | `CORM_WITH_SQLITE3` | ON | Build SQLite3 backend |
-| `CORM_WITH_MYSQL` | OFF | Build MySQL backend |
-| `CORM_WITH_POSTGRES` | OFF | Build PostgreSQL backend |
+| `CORM_WITH_MYSQL` | ON | Build MySQL backend |
+| `CORM_WITH_POSTGRES` | ON | Build PostgreSQL backend |
 | `CORM_BUILD_TESTS` | ON | Build test suites |
 | `CORM_BUILD_EXAMPLES` | ON | Build example programs |
 | `CORM_ENABLE_BENCHMARKS` | OFF | Build benchmark suite (`benchmark/`) and LLVM fuzzer targets |

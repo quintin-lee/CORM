@@ -799,7 +799,7 @@ corm_model_to_openapi(const corm_model_t* model, char* buf, size_t bufsz)
         return CORM_ERR_BOUNDS;
     }
     char*  p = buf + n;
-    size_t remaining = (size_t)n < (int)bufsz ? bufsz - (size_t)n : 0;
+    size_t remaining = bufsz - (size_t)n;
 
     int first = 1;
     for (int i = 0; i < model->field_count; i++) {
