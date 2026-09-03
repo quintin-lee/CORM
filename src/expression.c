@@ -480,12 +480,10 @@ expr_collect_params(const corm_expr_t* e, corm_query_t* q)
                 corm_value_t* np =
                     (corm_value_t*)corm_realloc(q->params, (size_t)new_cap * sizeof(corm_value_t));
                 if (!np) {
-                    /* Clean up the copy we just made */
-                    if (param.v.s) {
-                        corm_free(param.v.s);
-                    }
-                    if (param.v.blob.data) {
+                    if (param.type == CORM_BLOB) {
                         corm_free(param.v.blob.data);
+                    } else {
+                        corm_free(param.v.s);
                     }
                     return -1;
                 }

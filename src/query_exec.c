@@ -24,7 +24,8 @@ corm_param_deep_copy(corm_value_t* val)
 static void
 corm_param_free(corm_value_t* val)
 {
-    if ((val->type == CORM_TEXT || val->type == CORM_STRING || val->type == CORM_JSON) &&
+    if ((val->type == CORM_TEXT || val->type == CORM_STRING || val->type == CORM_JSON ||
+         val->type == CORM_JSONB) &&
         val->v.s) {
         corm_free(val->v.s);
         val->v.s = NULL;

@@ -33,6 +33,17 @@ strbuf_free_all(corm_strbuf_t** sbs, int n)
 
 /* ── Clone params ── */
 
+static void
+free_single_param(corm_value_t* v)
+{
+    if (v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
+        v->type == CORM_JSONB) {
+        corm_free(v->v.s);
+    } else if (v->type == CORM_BLOB) {
+        corm_free(v->v.blob.data);
+    }
+}
+
 static corm_err_t
 clone_params(const corm_value_t* src, int count, corm_value_t** out, int* out_count)
 {
@@ -53,8 +64,7 @@ clone_params(const corm_value_t* src, int count, corm_value_t** out, int* out_co
                 dst[i].v.s = corm_strdup(src[i].v.s);
                 if (!dst[i].v.s) {
                     for (int j = 0; j < i; j++) {
-                        corm_free(dst[j].v.s);
-                        corm_free(dst[j].v.blob.data);
+                        free_single_param(&dst[j]);
                     }
                     corm_free(dst);
                     return CORM_ERR_NOMEM;
@@ -64,8 +74,7 @@ clone_params(const corm_value_t* src, int count, corm_value_t** out, int* out_co
             dst[i].v.blob.data = (uint8_t*)corm_malloc(src[i].v.blob.len);
             if (!dst[i].v.blob.data) {
                 for (int j = 0; j < i; j++) {
-                    corm_free(dst[j].v.s);
-                    corm_free(dst[j].v.blob.data);
+                    free_single_param(&dst[j]);
                 }
                 corm_free(dst);
                 return CORM_ERR_NOMEM;
@@ -86,8 +95,7 @@ free_params(corm_value_t* p, int n)
         return;
     }
     for (int i = 0; i < n; i++) {
-        corm_free(p[i].v.s);
-        corm_free(p[i].v.blob.data);
+        free_single_param(&p[i]);
     }
     corm_free(p);
 }

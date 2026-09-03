@@ -27,7 +27,8 @@ corm_param_deep_copy(corm_value_t* val)
 static void
 corm_param_free(corm_value_t* val)
 {
-    if ((val->type == CORM_TEXT || val->type == CORM_STRING || val->type == CORM_JSON) &&
+    if ((val->type == CORM_TEXT || val->type == CORM_STRING || val->type == CORM_JSON ||
+         val->type == CORM_JSONB) &&
         val->v.s) {
         corm_free(val->v.s);
         val->v.s = NULL;
@@ -176,7 +177,8 @@ corm_query_or_where_expr(corm_query_t* q, corm_expr_t* expr)
     }
     if (q->expr_where) {
         corm_expr_t* combined = corm_expr_or(q->expr_where, expr);
-        corm_expr_free(expr);
+        /* corm_expr_or adopts both inputs (frees them on alloc failure),
+         * so expr must NOT be freed here; it is owned by combined. */
         q->expr_where = combined;
     } else {
         q->expr_where = expr;
