@@ -293,7 +293,25 @@ corm_begin(corm_t* db)
     if (!db || !db->backend) {
         return CORM_ERR_NULL;
     }
-    return db->backend->begin(db);
+    pthread_mutex_lock(&db->backend_lock);
+    if (db->async_inflight > 0) {
+        corm_set_err_msg(db,
+                         "Cannot begin transaction: %d async operation(s) in flight",
+                         db->async_inflight);
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_BUSY;
+    }
+    if (db->tx_depth != 0) {
+        corm_set_err_msg(db, "Cannot begin transaction: transaction already active");
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_NESTED;
+    }
+    corm_err_t err = db->backend->begin(db);
+    if (err == CORM_OK) {
+        db->tx_depth = 1;
+    }
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
 }
 
 corm_err_t
@@ -302,7 +320,15 @@ corm_commit(corm_t* db)
     if (!db || !db->backend) {
         return CORM_ERR_NULL;
     }
-    return db->backend->commit(db);
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend->commit(db);
+    if (err == CORM_OK) {
+        db->tx_depth = 0;
+        db->sp_count = 0;
+        db->sp_seq = 0;
+    }
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
 }
 
 corm_err_t
@@ -311,7 +337,15 @@ corm_rollback(corm_t* db)
     if (!db || !db->backend) {
         return CORM_ERR_NULL;
     }
-    return db->backend->rollback(db);
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend->rollback(db);
+    if (err == CORM_OK) {
+        db->tx_depth = 0;
+        db->sp_count = 0;
+        db->sp_seq = 0;
+    }
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
 }
 
 corm_err_t
@@ -457,6 +491,15 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
     if (!tx) {
         return CORM_ERR_NOMEM;
     }
+    pthread_mutex_lock(&db->backend_lock);
+    if (db->async_inflight > 0) {
+        corm_set_err_msg(db,
+                         "Cannot begin transaction: %d async operation(s) in flight",
+                         db->async_inflight);
+        pthread_mutex_unlock(&db->backend_lock);
+        corm_free(tx);
+        return CORM_ERR_BUSY;
+    }
     tx->db = db;
     tx->depth = db->tx_depth;
     tx->sp_idx = -1;
@@ -466,6 +509,7 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
         /* Top-level: issue BEGIN */
         corm_err_t err = db->backend->begin(db);
         if (err != CORM_OK) {
+            pthread_mutex_unlock(&db->backend_lock);
             corm_free(tx);
             return err;
         }
@@ -475,6 +519,7 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
         snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", db->sp_seq++);
         corm_err_t err = corm_savepoint(db, sp_name);
         if (err != CORM_OK) {
+            pthread_mutex_unlock(&db->backend_lock);
             corm_free(tx);
             return err;
         }
@@ -482,6 +527,7 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
     }
     db->tx_depth++;
     *out = tx;
+    pthread_mutex_unlock(&db->backend_lock);
     return CORM_OK;
 }
 
@@ -493,25 +539,26 @@ corm_tx_commit(corm_tx_t* tx)
     }
     corm_t* db = tx->db;
 
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err;
     if (db->tx_depth == 1) {
         /* Top-level: COMMIT */
-        corm_err_t err = db->backend->commit(db);
+        err = db->backend->commit(db);
         db->tx_depth = 0;
         db->sp_count = 0;
         db->sp_seq = 0;
-        corm_free(tx);
-        return err;
+    } else {
+        /* Nested: release our savepoint */
+        char sp_name[64];
+        snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", tx->sp_idx);
+        err = corm_release_savepoint(db, sp_name);
+        db->tx_depth--;
+        if (db->tx_depth == 0) {
+            db->sp_count = 0;
+            db->sp_seq = 0;
+        }
     }
-
-    /* Nested: release our savepoint */
-    char sp_name[64];
-    snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", tx->sp_idx);
-    corm_err_t err = corm_release_savepoint(db, sp_name);
-    db->tx_depth--;
-    if (db->tx_depth == 0) {
-        db->sp_count = 0;
-        db->sp_seq = 0;
-    }
+    pthread_mutex_unlock(&db->backend_lock);
     corm_free(tx);
     return err;
 }
@@ -524,28 +571,29 @@ corm_tx_rollback(corm_tx_t* tx)
     }
     corm_t* db = tx->db;
 
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err;
     if (db->tx_depth == 1) {
         /* Top-level: ROLLBACK */
-        corm_err_t err = db->backend->rollback(db);
+        err = db->backend->rollback(db);
         db->tx_depth = 0;
         db->sp_count = 0;
         db->sp_seq = 0;
-        corm_free(tx);
-        return err;
+    } else {
+        /* Nested: rollback to our savepoint, then release it */
+        char sp_name[64];
+        snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", tx->sp_idx);
+        err = corm_rollback_to(db, sp_name);
+        if (err == CORM_OK) {
+            err = corm_release_savepoint(db, sp_name);
+        }
+        db->tx_depth--;
+        if (db->tx_depth == 0) {
+            db->sp_count = 0;
+            db->sp_seq = 0;
+        }
     }
-
-    /* Nested: rollback to our savepoint, then release it */
-    char sp_name[64];
-    snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", tx->sp_idx);
-    corm_err_t err = corm_rollback_to(db, sp_name);
-    if (err == CORM_OK) {
-        err = corm_release_savepoint(db, sp_name);
-    }
-    db->tx_depth--;
-    if (db->tx_depth == 0) {
-        db->sp_count = 0;
-        db->sp_seq = 0;
-    }
+    pthread_mutex_unlock(&db->backend_lock);
     corm_free(tx);
     return err;
 }

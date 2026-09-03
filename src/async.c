@@ -102,6 +102,14 @@ free_params(corm_value_t* p, int n)
 
 /* ── Worker thread ── */
 
+static void
+async_release_slot(corm_t* db)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    db->async_inflight--;
+    pthread_mutex_unlock(&db->backend_lock);
+}
+
 static void*
 corm_future_worker(void* arg)
 {
@@ -145,6 +153,9 @@ corm_future_worker(void* arg)
     corm_strbuf_free(&sql);
 
 done:
+    if (q->db) {
+        async_release_slot(q->db);
+    }
     f->status = CORM_FUTURE_DONE;
     pthread_mutex_lock(&f->lock);
     f->completed = 1;
@@ -165,8 +176,21 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
         return CORM_ERR_NULL;
     }
 
+    /* Refuse overlap with an open transaction before cloning anything:
+     * the worker would otherwise execute inside (or around) another
+     * thread's tx. Callers get CORM_ERR_BUSY instead of silent mixing. */
+    corm_t* db = query->db;
+    pthread_mutex_lock(&db->backend_lock);
+    if (db->tx_depth > 0) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_BUSY;
+    }
+    db->async_inflight++;
+    pthread_mutex_unlock(&db->backend_lock);
+
     corm_future_t* f = (corm_future_t*)corm_malloc(sizeof(corm_future_t));
     if (!f) {
+        async_release_slot(db);
         return CORM_ERR_NOMEM;
     }
     memset(f, 0, sizeof(*f));
@@ -182,6 +206,7 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
         pthread_mutex_destroy(&f->lock);
         pthread_cond_destroy(&f->cond);
         corm_free(f);
+        async_release_slot(db);
         return CORM_ERR_NOMEM;
     }
     memset(f->query_copy, 0, sizeof(*f->query_copy));
@@ -234,6 +259,7 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
             pthread_mutex_destroy(&f->lock);
             pthread_cond_destroy(&f->cond);
             corm_free(f);
+            async_release_slot(db);
             return CORM_ERR_NOMEM;
         }
     }
@@ -246,6 +272,7 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
         pthread_mutex_destroy(&f->lock);
         pthread_cond_destroy(&f->cond);
         corm_free(f);
+        async_release_slot(db);
         return err;
     }
     f->query_copy->params = f->params_copy;
@@ -258,6 +285,7 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
         pthread_mutex_destroy(&f->lock);
         pthread_cond_destroy(&f->cond);
         corm_free(f);
+        async_release_slot(db);
         return CORM_ERR_GENERIC;
     }
 

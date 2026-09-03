@@ -79,6 +79,7 @@ typedef enum {
     /* Pool / resource (0x07xx) */
     CORM_ERR_POOL = 0x0700, /**< Pool error */
     CORM_ERR_LOCK = 0x0701, /**< Lock acquisition failed */
+    CORM_ERR_BUSY = 0x0702, /**< Resource busy: tx open while async in flight, or vice versa */
 
     /* Backend driver (0x08xx) */
     CORM_ERR_DRIVER = 0x0800, /**< Driver registration/initialization error */

@@ -27,7 +27,8 @@ struct corm {
     corm_backend_t*       backend;     /**< Per-db ops copy (exec/query lock backend_lock) */
     const corm_backend_t* backend_real; /**< Static backend ops backing the copy */
     corm_backend_t        backend_ops;  /**< Per-db copy: exec/query replaced with locked wrappers */
-    pthread_mutex_t backend_lock; /**< Recursive: serializes backend traffic on this handle */
+    pthread_mutex_t backend_lock; /**< Recursive: serializes backend traffic on this handle;
+                              also guards tx bookkeeping and async_inflight below */
     void*           conn;    corm_config_t   config;
     corm_registry_t registry;
 
@@ -59,6 +60,7 @@ struct corm {
     int tx_depth; /**< Current transaction nesting depth (0 = no active tx) */
     int sp_count; /**< Number of auto-savepoints created for tx nesting */
     int sp_seq;   /**< Global sequence counter for auto-savepoint names */
+    int async_inflight; /**< Futures running on this handle; tx/async overlap is refused */
 };
 
 /** Set db->last_err with a formatted message and optional SQL.
