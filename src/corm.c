@@ -141,15 +141,36 @@ corm_locked_exec(corm_t* db, const char* sql, corm_value_t* params, int param_co
 
 static corm_err_t
 corm_locked_query(corm_t*      db,
-                  const char*  sql,
-                  corm_value_t* params,
-                  int          param_count,
-                  struct corm_result** out)
+                   const char*  sql,
+                   corm_value_t* params,
+                   int          param_count,
+                   struct corm_result** out)
 {
     pthread_mutex_lock(&db->backend_lock);
     corm_err_t err = db->backend_real->query(db, sql, params, param_count, out);
     pthread_mutex_unlock(&db->backend_lock);
     return err;
+}
+
+/* Attribution getters run under the same lock so a value can never be read
+ * while another thread's exec is in flight (see exec->getter pairing at the
+ * call sites, which extends this critical section across both calls). */
+static int64_t
+corm_locked_last_id(corm_t* db)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    int64_t id = db->backend_real->last_insert_id(db);
+    pthread_mutex_unlock(&db->backend_lock);
+    return id;
+}
+
+static int
+corm_locked_affected(corm_t* db)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    int n = db->backend_real->rows_affected(db);
+    pthread_mutex_unlock(&db->backend_lock);
+    return n;
 }
 
 corm_err_t
@@ -232,6 +253,8 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     db->backend_ops = *db->backend;
     db->backend_ops.exec = corm_locked_exec;
     db->backend_ops.query = corm_locked_query;
+    db->backend_ops.last_insert_id = corm_locked_last_id;
+    db->backend_ops.rows_affected = corm_locked_affected;
     db->backend = &db->backend_ops;
 
     if (!db->backend->open) {

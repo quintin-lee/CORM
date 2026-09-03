@@ -349,11 +349,20 @@ corm_create(corm_query_t* q, void* record, int64_t* insert_id)
         return err;
     }
 
+    /* Hold the lock across exec->getter: another thread's exec must not land
+     * between them or last_insert_id would be attributed to the wrong row. */
+    pthread_mutex_lock(&q->db->backend_lock);
     err = q->db->backend->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
     corm_strbuf_free(&sql);
 
+    int64_t got_id = 0;
     if (err == CORM_OK) {
-        int64_t id = q->db->backend->last_insert_id(q->db);
+        got_id = q->db->backend->last_insert_id(q->db);
+    }
+    pthread_mutex_unlock(&q->db->backend_lock);
+
+    if (err == CORM_OK) {
+        int64_t id = got_id;
         if (insert_id) {
             *insert_id = id;
         }
@@ -395,12 +404,19 @@ corm_update_internal(corm_query_t* q, int* affected, void* record)
         return err;
     }
 
+    pthread_mutex_lock(&q->db->backend_lock);
     err = q->db->backend->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
     corm_strbuf_free(&sql);
 
+    int got_affected = 0;
+    if (err == CORM_OK) {
+        got_affected = q->db->backend->rows_affected(q->db);
+    }
+    pthread_mutex_unlock(&q->db->backend_lock);
+
     if (err == CORM_OK) {
         if (affected) {
-            *affected = q->db->backend->rows_affected(q->db);
+            *affected = got_affected;
         }
         if (q && q->model && q->model->after_update) {
             q->model->after_update(q->db, record);
@@ -445,12 +461,19 @@ corm_delete_internal(corm_query_t* q, int* affected, void* record)
         return err;
     }
 
+    pthread_mutex_lock(&q->db->backend_lock);
     err = q->db->backend->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
     corm_strbuf_free(&sql);
 
+    int got_affected = 0;
+    if (err == CORM_OK) {
+        got_affected = q->db->backend->rows_affected(q->db);
+    }
+    pthread_mutex_unlock(&q->db->backend_lock);
+
     if (err == CORM_OK) {
         if (affected) {
-            *affected = q->db->backend->rows_affected(q->db);
+            *affected = got_affected;
         }
         if (q && q->model && q->model->after_delete) {
             q->model->after_delete(q->db, record);

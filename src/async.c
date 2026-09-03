@@ -143,10 +143,15 @@ corm_future_worker(void* arg)
         break;
     case CORM_OP_UPDATE:
     case CORM_OP_DELETE: {
+        /* Pair exec->getter under one hold: the raw rows_affected_val field
+         * is backend-specific (sqlite never writes it) and racy; the locked
+         * backend getter is authoritative. */
+        pthread_mutex_lock(&q->db->backend_lock);
         f->err = bt->exec(q->db, corm_strbuf_cstr(&sql), f->params_copy, f->param_count);
         if (f->err == CORM_OK && q->db) {
-            f->affected_rows = (int64_t)q->db->rows_affected_val;
+            f->affected_rows = (int64_t)q->db->backend->rows_affected(q->db);
         }
+        pthread_mutex_unlock(&q->db->backend_lock);
         break;
     }
     }

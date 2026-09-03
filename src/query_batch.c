@@ -240,11 +240,13 @@ corm_delete_batch_fast(corm_t*       db,
         }
         corm_strbuf_append(&sql, ")");
 
+        pthread_mutex_lock(&db->backend_lock);
         corm_err_t err = db->backend->exec(db, corm_strbuf_cstr(&sql), params, param_idx);
         corm_strbuf_free(&sql);
         corm_free(params);
 
         if (err != CORM_OK) {
+            pthread_mutex_unlock(&db->backend_lock);
             corm_rollback(db);
             if (affected_count) {
                 *affected_count = total_affected;
@@ -252,6 +254,7 @@ corm_delete_batch_fast(corm_t*       db,
             return err;
         }
         total_affected += db->backend->rows_affected(db);
+        pthread_mutex_unlock(&db->backend_lock);
     }
 
     corm_commit(db);

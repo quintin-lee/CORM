@@ -72,7 +72,10 @@ typedef struct corm_backend {
                             const char*  src,
                             size_t       len);  /**< Escape string for SQL safety */
     int64_t (*last_insert_id)(struct corm* db); /**< Return last inserted row ID */
-    int (*rows_affected)(struct corm* db);      /**< Return rows affected by last exec */
+    int (*rows_affected)(struct corm* db);      /**< Return rows affected by last exec.
+                                                 * Direct SPI users: hold db->backend_lock across
+                                                 * the exec->getter pair or the value may belong
+                                                 * to another thread's exec. */
     corm_err_t (*describe_table)(struct corm*         db,
                                  const char*          table_name,
                                  corm_column_info_t** out,
