@@ -2,10 +2,44 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <sys/stat.h>
 
-static const char* CORM_GEN = "/home/quintin/Data/source/c_cpp/CORM/build/corm-gen";
-static int         failures = 0;
+static char g_gen_path[1024];
+
+/* Locate the corm-gen binary: $CORM_GEN wins, else <exe_dir>/../corm-gen
+ * (ctest lays out <build>/tests/test_corm_gen next to <build>/corm-gen). */
+static const char*
+gen_path(void)
+{
+    if (g_gen_path[0] != '\0') {
+        return g_gen_path;
+    }
+    const char* env = getenv("CORM_GEN");
+    if (env != NULL && env[0] != '\0') {
+        snprintf(g_gen_path, sizeof(g_gen_path), "%s", env);
+        return g_gen_path;
+    }
+    ssize_t n = readlink("/proc/self/exe", g_gen_path, sizeof(g_gen_path) - 16);
+    if (n > 0) {
+        g_gen_path[n] = '\0';
+        char* slash = strrchr(g_gen_path, '/');
+        if (slash != NULL) {
+            *slash = '\0';
+            slash = strrchr(g_gen_path, '/');
+            if (slash != NULL) {
+                snprintf(slash,
+                         sizeof(g_gen_path) - (size_t)(slash - g_gen_path),
+                         "/corm-gen");
+                return g_gen_path;
+            }
+        }
+    }
+    snprintf(g_gen_path, sizeof(g_gen_path), "corm-gen");
+    return g_gen_path;
+}
+
+static int failures = 0;
 
 #define ASSERT(cond, msg)                                                                          \
     do {                                                                                           \
@@ -34,12 +68,12 @@ run_gen(const char* sql, const char* out_dir, const char* prefix)
         snprintf(cmd,
                  sizeof(cmd),
                  "%s --sql %s --output %s --prefix %s 2>/dev/null",
-                 CORM_GEN,
+                 gen_path(),
                  path,
                  out_dir,
                  prefix);
     } else {
-        snprintf(cmd, sizeof(cmd), "%s --sql %s --output %s 2>/dev/null", CORM_GEN, path, out_dir);
+        snprintf(cmd, sizeof(cmd), "%s --sql %s --output %s 2>/dev/null", gen_path(), path, out_dir);
     }
     int rc = system(cmd);
     remove(path);
@@ -80,9 +114,11 @@ main(void)
         ASSERT(run_gen(sql, "/tmp/cg_t1", NULL) == 0, "gen failed");
         char* h = read_file("/tmp/cg_t1/items.h");
         ASSERT(h != NULL, "items.h missing");
-        ASSERT(strstr(h, "CORM_FIELD(Items, id, CORM_INT") != NULL, "missing CORM_INT for id");
-        ASSERT(strstr(h, "CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC") != NULL,
-               "missing PK|AUTOINC flags");
+        if (h != NULL) {
+            ASSERT(strstr(h, "CORM_FIELD(Items, id, CORM_INT") != NULL, "missing CORM_INT for id");
+            ASSERT(strstr(h, "CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC") != NULL,
+                   "missing PK|AUTOINC flags");
+        }
         free(h);
         printf("PASS\n");
     }
@@ -95,9 +131,11 @@ main(void)
         ASSERT(run_gen(sql, "/tmp/cg_t2", NULL) == 0, "gen failed");
         char* h = read_file("/tmp/cg_t2/users.h");
         ASSERT(h != NULL, "users.h missing");
-        ASSERT(strstr(h, "CORM_FIELD(Users, email, CORM_TEXT") != NULL,
-               "missing CORM_TEXT for email");
-        ASSERT(strstr(h, "CORM_FLAG_NOT_NULL") != NULL, "missing NOT NULL flag");
+        if (h != NULL) {
+            ASSERT(strstr(h, "CORM_FIELD(Users, email, CORM_TEXT") != NULL,
+                   "missing CORM_TEXT for email");
+            ASSERT(strstr(h, "CORM_FLAG_NOT_NULL") != NULL, "missing NOT NULL flag");
+        }
         free(h);
         printf("PASS\n");
     }
@@ -110,7 +148,9 @@ main(void)
         ASSERT(run_gen(sql, "/tmp/cg_t3", NULL) == 0, "gen failed");
         char* h = read_file("/tmp/cg_t3/orders.h");
         ASSERT(h != NULL, "orders.h missing");
-        ASSERT(strstr(h, "\"pending\"") != NULL, "missing string default");
+        if (h != NULL) {
+            ASSERT(strstr(h, "\"pending\"") != NULL, "missing string default");
+        }
         free(h);
         printf("PASS\n");
     }
@@ -123,7 +163,9 @@ main(void)
         ASSERT(run_gen(sql, "/tmp/cg_t4", NULL) == 0, "gen failed");
         char* h = read_file("/tmp/cg_t4/flags.h");
         ASSERT(h != NULL, "flags.h missing");
-        ASSERT(strstr(h, "\"1\"") != NULL, "missing numeric default");
+        if (h != NULL) {
+            ASSERT(strstr(h, "\"1\"") != NULL, "missing numeric default");
+        }
         free(h);
         printf("PASS\n");
     }
@@ -136,8 +178,10 @@ main(void)
         ASSERT(run_gen(sql, "/tmp/cg_t5", NULL) == 0, "gen failed");
         char* h = read_file("/tmp/cg_t5/prices.h");
         ASSERT(h != NULL, "prices.h missing");
-        ASSERT(strstr(h, "double") != NULL, "missing double type");
-        ASSERT(strstr(h, "CORM_DOUBLE") != NULL, "missing CORM_DOUBLE");
+        if (h != NULL) {
+            ASSERT(strstr(h, "double") != NULL, "missing double type");
+            ASSERT(strstr(h, "CORM_DOUBLE") != NULL, "missing CORM_DOUBLE");
+        }
         free(h);
         printf("PASS\n");
     }
@@ -150,8 +194,10 @@ main(void)
         ASSERT(run_gen(sql, "/tmp/cg_t6", NULL) == 0, "gen failed");
         char* h = read_file("/tmp/cg_t6/events.h");
         ASSERT(h != NULL, "events.h missing");
-        ASSERT(strstr(h, "int64_t") != NULL, "missing int64_t");
-        ASSERT(strstr(h, "CORM_DATETIME") != NULL, "missing CORM_DATETIME");
+        if (h != NULL) {
+            ASSERT(strstr(h, "int64_t") != NULL, "missing int64_t");
+            ASSERT(strstr(h, "CORM_DATETIME") != NULL, "missing CORM_DATETIME");
+        }
         free(h);
         printf("PASS\n");
     }
@@ -180,7 +226,9 @@ main(void)
         ASSERT(file_exists("/tmp/cg_t8/p_products.h"), "p_products.h missing");
         char* h = read_file("/tmp/cg_t8/p_products.h");
         ASSERT(h != NULL, "p_products.h missing");
-        ASSERT(strstr(h, "P_products") != NULL, "missing P_products struct name");
+        if (h != NULL) {
+            ASSERT(strstr(h, "P_products") != NULL, "missing P_products struct name");
+        }
         free(h);
         printf("PASS\n");
     }
@@ -192,9 +240,11 @@ main(void)
         ASSERT(run_gen(sql, "/tmp/cg_t10", NULL) == 0, "gen failed");
         char* h = read_file("/tmp/cg_t10/config.h");
         ASSERT(h != NULL, "config.h missing");
-        ASSERT(strstr(h, "key[128]") != NULL, "missing VARCHAR(128) -> key[128]");
-        ASSERT(strstr(h, "CORM_STRING") != NULL, "missing CORM_STRING for VARCHAR");
-        ASSERT(strstr(h, "value[256]") != NULL, "missing TEXT -> value[256]");
+        if (h != NULL) {
+            ASSERT(strstr(h, "key[128]") != NULL, "missing VARCHAR(128) -> key[128]");
+            ASSERT(strstr(h, "CORM_STRING") != NULL, "missing CORM_STRING for VARCHAR");
+            ASSERT(strstr(h, "value[256]") != NULL, "missing TEXT -> value[256]");
+        }
         free(h);
         printf("PASS\n");
     }
@@ -208,8 +258,10 @@ main(void)
         ASSERT(run_gen(sql, "/tmp/cg_t11", NULL) == 0, "gen failed");
         char* h = read_file("/tmp/cg_t11/order_items.h");
         ASSERT(h != NULL, "order_items.h missing");
-        ASSERT(strstr(h, "order_id") != NULL, "missing order_id field");
-        ASSERT(strstr(h, "product_id") != NULL, "missing product_id field");
+        if (h != NULL) {
+            ASSERT(strstr(h, "order_id") != NULL, "missing order_id field");
+            ASSERT(strstr(h, "product_id") != NULL, "missing product_id field");
+        }
         free(h);
         printf("PASS\n");
     }
