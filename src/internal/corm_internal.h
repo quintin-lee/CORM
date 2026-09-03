@@ -11,6 +11,7 @@ void* corm_calloc(size_t num, size_t size);
 
 #include "hash.h"
 #include "stmt_cache.h"
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 
@@ -22,10 +23,12 @@ corm_err_t corm_model_registry_init(corm_registry_t* reg);
 void       corm_model_registry_free(corm_registry_t* reg);
 
 struct corm {
-    uint32_t        abi_version; /**< CORM_ABI_VERSION — runtime ABI check */
-    corm_backend_t* backend;
-    void*           conn;
-    corm_config_t   config;
+    uint32_t              abi_version; /**< CORM_ABI_VERSION — runtime ABI check */
+    corm_backend_t*       backend;     /**< Per-db ops copy (exec/query lock backend_lock) */
+    const corm_backend_t* backend_real; /**< Static backend ops backing the copy */
+    corm_backend_t        backend_ops;  /**< Per-db copy: exec/query replaced with locked wrappers */
+    pthread_mutex_t backend_lock; /**< Recursive: serializes backend traffic on this handle */
+    void*           conn;    corm_config_t   config;
     corm_registry_t registry;
 
     /* ── Error state ── */

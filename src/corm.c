@@ -127,6 +127,31 @@ corm_open(const char* dsn, corm_t** out)
     return corm_open_with_config(dsn, config, out);
 }
 
+/* Serialize backend traffic on one handle: async workers and sync callers
+ * share db->conn, db->stmt_cache and db error state. Recursive: backend
+ * begin/commit call back into exec. */
+static corm_err_t
+corm_locked_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->exec(db, sql, params, param_count);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
+corm_locked_query(corm_t*      db,
+                  const char*  sql,
+                  corm_value_t* params,
+                  int          param_count,
+                  struct corm_result** out)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->query(db, sql, params, param_count, out);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
 corm_err_t
 corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
 {
@@ -138,6 +163,12 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     if (!db) {
         return CORM_ERR_NOMEM;
     }
+
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&db->backend_lock, &attr);
+    pthread_mutexattr_destroy(&attr);
 
     db->config = config;
     db->abi_version = CORM_ABI_VERSION;
@@ -162,6 +193,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     /* Init model registry */
     corm_err_t err = corm_model_registry_init(&db->registry);
     if (err) {
+        pthread_mutex_destroy(&db->backend_lock);
         corm_free(db);
         return err;
     }
@@ -177,10 +209,10 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     err = corm_dsn_parse(dsn, &backend_type, &dsn_body);
     if (err) {
         corm_model_registry_free(&db->registry);
+        pthread_mutex_destroy(&db->backend_lock);
         corm_free(db);
         return err;
     }
-
     db->backend = corm_get_backend(backend_type);
     if (!db->backend) {
         corm_set_err_msg(db,
@@ -189,12 +221,22 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
                          : backend_type == CORM_BACKEND_POSTGRES ? "postgres"
                                                                  : "sqlite3");
         corm_model_registry_free(&db->registry);
+        pthread_mutex_destroy(&db->backend_lock);
         corm_free(db);
         return CORM_ERR_NOTFOUND;
     }
 
+    /* Per-handle ops copy: exec/query run under backend_lock so async
+     * workers and sync callers cannot share conn/stmt_cache concurrently. */
+    db->backend_real = db->backend;
+    db->backend_ops = *db->backend;
+    db->backend_ops.exec = corm_locked_exec;
+    db->backend_ops.query = corm_locked_query;
+    db->backend = &db->backend_ops;
+
     if (!db->backend->open) {
         corm_model_registry_free(&db->registry);
+        pthread_mutex_destroy(&db->backend_lock);
         corm_free(db);
         return CORM_ERR_BACKEND;
     }
@@ -203,6 +245,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     err = db->backend->open(db, dsn_body);
     if (err) {
         corm_model_registry_free(&db->registry);
+        pthread_mutex_destroy(&db->backend_lock);
         corm_free(db);
         return err;
     }
@@ -228,6 +271,7 @@ corm_close(corm_t* db)
     }
     db->stmt_cache = NULL;
     corm_model_registry_free(&db->registry);
+    pthread_mutex_destroy(&db->backend_lock);
     corm_free(db);
     return CORM_OK;
 }
