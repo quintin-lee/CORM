@@ -147,7 +147,7 @@ json_escape(char* dst, const char* s, size_t len)
             break;
         default:
             if (c < 0x20) {
-                dst += sprintf(dst, "\\u00%02x", c);
+                dst += snprintf(dst, 7, "\\u00%02x", c);
             } else {
                 *dst++ = (char)c;
             }
@@ -547,7 +547,7 @@ corm_model_to_json(const corm_model_t* model, const void* record, char** out)
         total += strlen(f->name) + 3; /* "name": */
         total += 2;                   /* " " */
 
-        char tmp[256];
+        char tmp[512];
         corm_field_encode(f, record, tmp, sizeof(tmp));
         size_t escaped = json_escape_len(tmp, strlen(tmp));
         total += escaped + 2; /* escaped string + quotes */
@@ -558,39 +558,70 @@ corm_model_to_json(const corm_model_t* model, const void* record, char** out)
         return CORM_ERR_NOMEM;
     }
 
-    char* p = buf;
-    *p++ = '{';
+    char*  p = buf;
+    size_t remaining = total + 1;
+    int    n = snprintf(p, remaining, "{");
+    if (n < 0 || (size_t)n >= remaining) {
+        corm_free(buf);
+        return CORM_ERR_BOUNDS;
+    }
+    p += n;
+    remaining -= (size_t)n;
     int first = 1;
     for (int i = 0; i < model->field_count; i++) {
         corm_field_t* f = &model->fields[i];
         if (!first) {
-            *p++ = ',';
+            n = snprintf(p, remaining, ",");
+            if (n < 0 || (size_t)n >= remaining) {
+                corm_free(buf);
+                return CORM_ERR_BOUNDS;
+            }
+            p += n;
+            remaining -= (size_t)n;
         }
         first = 0;
 
-        /* key */
-        *p++ = '"';
-        p += sprintf(p, "%s", f->name);
-        *p++ = '"';
-        *p++ = ':';
-        *p++ = ' ';
+        n = snprintf(p, remaining, "\"%s\": ", f->name);
+        if (n < 0 || (size_t)n >= remaining) {
+            corm_free(buf);
+            return CORM_ERR_BOUNDS;
+        }
+        p += n;
+        remaining -= (size_t)n;
 
-        /* value */
         char encoded[512];
         corm_field_encode(f, record, encoded, sizeof(encoded));
 
         if (f->type == CORM_INT || f->type == CORM_INT64 || f->type == CORM_FLOAT ||
             f->type == CORM_DOUBLE || f->type == CORM_BOOL) {
-            p += sprintf(p, "%s", encoded);
+            n = snprintf(p, remaining, "%s", encoded);
+            if (n < 0 || (size_t)n >= remaining) {
+                corm_free(buf);
+                return CORM_ERR_BOUNDS;
+            }
+            p += n;
+            remaining -= (size_t)n;
         } else {
+            size_t escaped = json_escape_len(encoded, strlen(encoded));
+            if (escaped + 3 > remaining) {
+                corm_free(buf);
+                return CORM_ERR_BOUNDS;
+            }
             *p++ = '"';
+            remaining--;
             json_escape(p, encoded, strlen(encoded));
-            p += strlen(p);
+            size_t w = strlen(p);
+            p += w;
+            remaining -= w;
             *p++ = '"';
+            remaining--;
         }
     }
-    *p++ = '}';
-    *p = '\0';
+    n = snprintf(p, remaining, "}");
+    if (n < 0 || (size_t)n >= remaining) {
+        corm_free(buf);
+        return CORM_ERR_BOUNDS;
+    }
 
     *out = buf;
     return CORM_OK;

@@ -7,6 +7,13 @@
 corm_result_t*
 corm_result_new(int column_count, int row_count)
 {
+    if (column_count < 0 || row_count < 0) {
+        return NULL;
+    }
+    if (column_count > 0 &&
+        (size_t)row_count > SIZE_MAX / sizeof(corm_value_t) / (size_t)column_count) {
+        return NULL;
+    }
     corm_result_t* r = (corm_result_t*)corm_calloc(1, sizeof(corm_result_t));
     if (!r) {
         return NULL;
@@ -88,7 +95,8 @@ corm_result_release(corm_result_t* r)
         if (r->rows && r->rows[i]) {
             for (int j = 0; j < r->column_count; j++) {
                 corm_value_t* v = &r->rows[i][j];
-                if ((v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON) &&
+                if ((v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
+                     v->type == CORM_JSONB) &&
                     v->v.s) {
                     corm_free(v->v.s);
                 }

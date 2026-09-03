@@ -1,4 +1,5 @@
 #include "corm_pub.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +53,9 @@ corm_strdup(const char* s)
 void*
 corm_calloc(size_t num, size_t size)
 {
+    if (size != 0 && num > SIZE_MAX / size) {
+        return NULL;
+    }
     size_t total = num * size;
     void*  ptr = g_malloc_fn(total);
     if (ptr) {
