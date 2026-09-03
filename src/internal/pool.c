@@ -1,17 +1,41 @@
 #include "internal/pool.h"
 #include "corm_internal.h"
 #include <errno.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+/* EINTR-safe sleep: nanosleep may return early when a signal arrives;
+ * resume with the remaining time instead of waking up early. */
+static void
+corm_sleep_ns(struct timespec req)
+{
+    struct timespec rem = req;
+    while (nanosleep(&rem, &rem) == -1 && errno == EINTR) {
+    }
+}
+
+/* Thread-local seed for rand_r: rand() shares global state and is not
+ * required to be thread-safe; concurrent pool acquires from multiple
+ * threads must not race on the PRNG. */
+static _Thread_local unsigned int corm_jitter_seed = 0;
 
 /* Retry sleep with random jitter (50% of base_ns) to avoid thundering herd */
 static void
 corm_retry_sleep(long base_ns)
 {
-    long            jitter = (long)(((double)rand() / RAND_MAX) * (base_ns / 2));
+    if (corm_jitter_seed == 0) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        corm_jitter_seed = (unsigned int)(now.tv_nsec ^ (intptr_t)&corm_jitter_seed);
+        if (corm_jitter_seed == 0) {
+            corm_jitter_seed = 0x9e3779b9u;
+        }
+    }
+    long            jitter = (long)(((double)rand_r(&corm_jitter_seed) / RAND_MAX) * (base_ns / 2));
     struct timespec ts = {.tv_sec = 0, .tv_nsec = base_ns + jitter};
-    nanosleep(&ts, NULL);
+    corm_sleep_ns(ts);
 }
 
 /* ── Health checker thread ──
@@ -33,7 +57,7 @@ corm_pool_health_check(void* arg)
 
     while (!atomic_load_explicit(&pool->shutdown, memory_order_relaxed)) {
         struct timespec ts = {0, (long)interval_ms * 1000000L};
-        nanosleep(&ts, NULL);
+        corm_sleep_ns(ts);
 
         if (atomic_load_explicit(&pool->shutdown, memory_order_relaxed)) {
             break;
@@ -91,6 +115,9 @@ corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
 {
     if (!dsn || !out_pool) {
         return CORM_ERR_NULL;
+    }
+    if (strlen(dsn) >= sizeof(((corm_pool_t*)NULL)->dsn)) {
+        return CORM_ERR_BOUNDS;
     }
     corm_pool_t* pool = calloc(1, sizeof(corm_pool_t));
     if (!pool) {

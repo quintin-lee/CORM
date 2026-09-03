@@ -1,4 +1,5 @@
 #include "corm_pub.h"
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,6 +8,10 @@
 
 #include "internal/corm_internal.h"
 
+/* Guards g_*_fn hooks: corm_set_allocator may run concurrently with
+ * allocation calls from pool/async worker threads. Callbacks must not
+ * re-enter corm_* allocation (non-recursive lock). */
+static pthread_mutex_t g_alloc_lock = PTHREAD_MUTEX_INITIALIZER;
 static corm_malloc_fn  g_malloc_fn = malloc;
 static corm_realloc_fn g_realloc_fn = realloc;
 static corm_free_fn    g_free_fn = free;
@@ -18,36 +23,53 @@ corm_set_allocator(corm_malloc_fn  malloc_fn,
                    corm_free_fn    free_fn,
                    corm_strdup_fn  strdup_fn)
 {
+    pthread_mutex_lock(&g_alloc_lock);
     g_malloc_fn = malloc_fn ? malloc_fn : malloc;
     g_realloc_fn = realloc_fn ? realloc_fn : realloc;
     g_free_fn = free_fn ? free_fn : free;
     g_strdup_fn = strdup_fn ? strdup_fn : strdup;
+    pthread_mutex_unlock(&g_alloc_lock);
 }
 
 void*
 corm_malloc(size_t size)
 {
-    return g_malloc_fn(size);
+    pthread_mutex_lock(&g_alloc_lock);
+    corm_malloc_fn fn = g_malloc_fn;
+    pthread_mutex_unlock(&g_alloc_lock);
+    return fn(size);
 }
 
 void*
 corm_realloc(void* ptr, size_t size)
 {
-    return g_realloc_fn(ptr, size);
+    pthread_mutex_lock(&g_alloc_lock);
+    corm_realloc_fn fn = g_realloc_fn;
+    pthread_mutex_unlock(&g_alloc_lock);
+    return fn(ptr, size);
 }
 
 void
 corm_free(void* ptr)
 {
     if (ptr) {
-        g_free_fn(ptr);
+        pthread_mutex_lock(&g_alloc_lock);
+        corm_free_fn fn = g_free_fn;
+        pthread_mutex_unlock(&g_alloc_lock);
+        fn(ptr);
     }
 }
 
 char*
 corm_strdup(const char* s)
 {
-    return s ? g_strdup_fn(s) : NULL;
+    if (!s) {
+        return NULL;
+    }
+    pthread_mutex_lock(&g_alloc_lock);
+    corm_strdup_fn fn = g_strdup_fn;
+    pthread_mutex_unlock(&g_alloc_lock);
+    return fn(s);
 }
 
 void*
@@ -57,7 +79,10 @@ corm_calloc(size_t num, size_t size)
         return NULL;
     }
     size_t total = num * size;
-    void*  ptr = g_malloc_fn(total);
+    pthread_mutex_lock(&g_alloc_lock);
+    corm_malloc_fn fn = g_malloc_fn;
+    pthread_mutex_unlock(&g_alloc_lock);
+    void* ptr = fn(total);
     if (ptr) {
         memset(ptr, 0, total);
     }
@@ -123,10 +148,12 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     db->os_errno = 0;
 
     /* Initialize per-connection allocators to global defaults */
+    pthread_mutex_lock(&g_alloc_lock);
     db->malloc_fn = g_malloc_fn;
     db->realloc_fn = g_realloc_fn;
     db->free_fn = g_free_fn;
     db->strdup_fn = g_strdup_fn;
+    pthread_mutex_unlock(&g_alloc_lock);
     db->owning_pool = NULL;
     db->tx_depth = 0;
     db->sp_count = 0;
@@ -528,16 +555,6 @@ corm_tx_free(corm_tx_t* tx)
     corm_free(tx);
 }
 
-/* RAII cleanup helper */
-static void
-corm_tx_auto_free_cleanup(corm_tx_t** txp)
-{
-    if (txp && *txp) {
-        corm_tx_free(*txp);
-        *txp = NULL;
-    }
-}
-
 /* ── Raw SQL ── */
 
 void
@@ -694,7 +711,7 @@ corm_err_string(corm_err_t err)
 
 /* Internal: builds the static corm_error_t result on first call per thread.
  * Reuses a thread-local buffer to avoid allocation. */
-static corm_error_t corm_error_storage;
+static _Thread_local corm_error_t corm_error_storage;
 
 const corm_error_t*
 corm_get_error(const corm_t* db)
@@ -766,10 +783,12 @@ corm_set_connection_allocator(corm_t*         db,
     if (!db) {
         return;
     }
+    pthread_mutex_lock(&g_alloc_lock);
     db->malloc_fn = malloc_fn ? malloc_fn : g_malloc_fn;
     db->realloc_fn = realloc_fn ? realloc_fn : g_realloc_fn;
     db->free_fn = free_fn ? free_fn : g_free_fn;
     db->strdup_fn = strdup_fn ? strdup_fn : g_strdup_fn;
+    pthread_mutex_unlock(&g_alloc_lock);
 }
 
 /* ── Backend initialization ── */
