@@ -36,9 +36,9 @@ placeholder1(corm_t* db, char* buf, size_t bufsz)
 }
 
 /* Check if a migration name is already in the tracking table.
- * Returns 1 if found, 0 if not, negative on error. */
-static int
-is_migration_applied(corm_t* db, const char* name)
+ * Returns CORM_OK with *applied set to 1/0, or the backend error. */
+static corm_err_t
+is_migration_applied(corm_t* db, const char* name, int* applied)
 {
     char ph[16];
     placeholder1(db, ph, sizeof(ph));
@@ -53,11 +53,12 @@ is_migration_applied(corm_t* db, const char* name)
     corm_strbuf_free(&sql);
     if (err != CORM_OK) {
         corm_result_release(res);
-        return -1;
+        return err;
     }
-    int found = (res && res->row_count > 0 && !res->rows[0][0].is_null) ? 1 : 0;
+    *applied =
+        (res && res->row_count > 0 && !res->rows[0][0].is_null) ? 1 : 0;
     corm_result_release(res);
-    return found;
+    return CORM_OK;
 }
 
 /* ── Public API ── */
@@ -93,7 +94,7 @@ corm_migrator_add(corm_migrator_t* m, corm_migration_t migration)
         return CORM_ERR_NULL;
     }
     if (m->count >= MAX_MIGRATIONS) {
-        return CORM_ERR_NOMEM;
+        return CORM_ERR_BOUNDS;
     }
 
     int idx = m->count;
@@ -150,12 +151,6 @@ corm_migrator_up(corm_migrator_t* m, int steps)
     }
 
     /* Build parameterized INSERT SQL once */
-    if (err != CORM_OK) {
-        unlock_migrations(m->db);
-        return err;
-    }
-
-    /* Build parameterized INSERT SQL once */
     char ph1[16], ph2[16];
     corm_dialect_placeholder_str(m->db->backend->type, 0, ph1, sizeof(ph1));
     corm_dialect_placeholder_str(m->db->backend->type, 1, ph2, sizeof(ph2));
@@ -172,14 +167,15 @@ corm_migrator_up(corm_migrator_t* m, int steps)
             break;
         }
 
-        int already = is_migration_applied(m->db, m->migrations[i].name);
-        if (already < 0) {
+        int applied_now = 0;
+        err = is_migration_applied(m->db, m->migrations[i].name, &applied_now);
+        if (err != CORM_OK) {
             corm_strbuf_free(&insert_sql);
             corm_rollback(m->db);
             unlock_migrations(m->db);
-            return CORM_ERR_GENERIC;
+            return err;
         }
-        if (already) {
+        if (applied_now) {
             continue;
         }
 
@@ -217,8 +213,11 @@ corm_migrator_up(corm_migrator_t* m, int steps)
 corm_err_t
 corm_migrator_down(corm_migrator_t* m, int steps)
 {
-    if (!m || steps <= 0) {
+    if (!m) {
         return CORM_ERR_NULL;
+    }
+    if (steps <= 0) {
+        return CORM_ERR_BOUNDS;
     }
 
     corm_err_t err = lock_migrations(m->db);
@@ -340,13 +339,19 @@ corm_migrator_status(corm_migrator_t* m, corm_migration_info_t** out, int* count
 
     int written = 0;
     for (int i = 0; i < m->count; i++) {
-        snprintf(info[written].name, sizeof(info[written].name), "%s", m->migrations[i].name);
-
-        int applied = is_migration_applied(m->db, m->migrations[i].name);
-        if (applied < 0) {
+        int n = snprintf(info[written].name, sizeof(info[written].name), "%s", m->migrations[i].name);
+        if (n < 0 || n >= (int)sizeof(info[written].name)) {
             corm_strbuf_free(&at_sql);
             corm_free(info);
-            return CORM_ERR_GENERIC;
+            return CORM_ERR_BOUNDS;
+        }
+
+        int        applied = 0;
+        corm_err_t aerr = is_migration_applied(m->db, m->migrations[i].name, &applied);
+        if (aerr != CORM_OK) {
+            corm_strbuf_free(&at_sql);
+            corm_free(info);
+            return aerr;
         }
         info[written].applied = applied;
 

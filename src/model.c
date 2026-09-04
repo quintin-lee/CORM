@@ -12,11 +12,6 @@ corm_model_registry_init(corm_registry_t* reg)
     if (err) {
         return err;
     }
-    err = corm_hash_init(&reg->models_by_name, 32);
-    if (err) {
-        corm_hash_free(&reg->models_by_table);
-        return err;
-    }
     return CORM_OK;
 }
 
@@ -24,7 +19,6 @@ void
 corm_model_registry_free(corm_registry_t* reg)
 {
     corm_hash_free(&reg->models_by_table);
-    corm_hash_free(&reg->models_by_name);
 }
 
 corm_err_t
