@@ -36,7 +36,12 @@ mysql_open(corm_t* db, const char* dsn)
     /* Very simple parsing for common formats */
     const char* p = dsn;
     char        buf[1024];
-    strncpy(buf, dsn, sizeof(buf) - 1);
+    size_t      dsn_len = strlen(dsn);
+    if (dsn_len >= sizeof(buf)) {
+        corm_set_err_msg(db, "DSN too long (%zu bytes)", dsn_len);
+        return CORM_ERR_BOUNDS;
+    }
+    memcpy(buf, dsn, dsn_len + 1);
 
     /* Check for user@host or user:pass@host */
     char* at = strchr(buf, '@');
@@ -44,10 +49,16 @@ mysql_open(corm_t* db, const char* dsn)
         *at = '\0';
         char* colon = strchr(buf, ':');
         if (colon) {
-            strncpy(user, buf, (size_t)(colon - buf));
-            strncpy(pass, colon + 1, sizeof(pass) - 1);
+            if (corm_copy_field(user, sizeof(user), buf, (size_t)(colon - buf)) != CORM_OK ||
+                corm_copy_field(pass, sizeof(pass), colon + 1, strlen(colon + 1)) != CORM_OK) {
+                corm_set_err_msg(db, "DSN user/password too long");
+                return CORM_ERR_BOUNDS;
+            }
         } else {
-            strncpy(user, buf, sizeof(user) - 1);
+            if (corm_copy_field(user, sizeof(user), buf, strlen(buf)) != CORM_OK) {
+                corm_set_err_msg(db, "DSN user too long");
+                return CORM_ERR_BOUNDS;
+            }
         }
         p = at + 1;
     } else {
@@ -57,11 +68,16 @@ mysql_open(corm_t* db, const char* dsn)
     /* Parse host:port/dbname */
     char* slash = strchr(p, '/');
     if (slash) {
-        strncpy(dbname, slash + 1, sizeof(dbname) - 1);
+        if (corm_copy_field(dbname, sizeof(dbname), slash + 1, strlen(slash + 1)) != CORM_OK) {
+            corm_set_err_msg(db, "DSN dbname too long");
+            return CORM_ERR_BOUNDS;
+        }
         size_t hostlen = (size_t)(slash - p);
-        if (hostlen > 0 && hostlen < sizeof(host)) {
-            strncpy(host, p, hostlen);
-            host[hostlen] = '\0';
+        if (hostlen > 0) {
+            if (corm_copy_field(host, sizeof(host), p, hostlen) != CORM_OK) {
+                corm_set_err_msg(db, "DSN host too long");
+                return CORM_ERR_BOUNDS;
+            }
         }
         /* Check for host:port */
         char* hcolon = strchr(host, ':');
@@ -74,11 +90,16 @@ mysql_open(corm_t* db, const char* dsn)
         char* hcolon = strchr(p, ':');
         if (hcolon) {
             size_t hostlen = (size_t)(hcolon - p);
-            strncpy(host, p, hostlen);
-            host[hostlen] = '\0';
+            if (corm_copy_field(host, sizeof(host), p, hostlen) != CORM_OK) {
+                corm_set_err_msg(db, "DSN host too long");
+                return CORM_ERR_BOUNDS;
+            }
             port = atoi(hcolon + 1);
         } else {
-            strncpy(host, p, sizeof(host) - 1);
+            if (corm_copy_field(host, sizeof(host), p, strlen(p)) != CORM_OK) {
+                corm_set_err_msg(db, "DSN host too long");
+                return CORM_ERR_BOUNDS;
+            }
         }
     }
 
@@ -128,7 +149,24 @@ corm_mysql_ping(corm_t* db)
     return mysql_ping(handle) == 0 ? CORM_OK : CORM_ERR_BACKEND;
 }
 
-/* Bind corm_value_t params into a MYSQL_BIND array (caller must free) */
+/* Free a MYSQL_BIND array from mysql_bind_params, releasing the
+ * per-param DATETIME string buffers (all other buffers are borrowed). */
+static void
+mysql_free_bind(MYSQL_BIND* bind, corm_value_t* params, int param_count)
+{
+    if (!bind) {
+        return;
+    }
+    for (int i = 0; i < param_count; i++) {
+        if (!params[i].is_null && params[i].type == CORM_DATETIME) {
+            free(bind[i].buffer);
+        }
+    }
+    free(bind);
+}
+
+/* Bind corm_value_t params into a MYSQL_BIND array (caller frees with
+ * mysql_free_bind, which also releases DATETIME string buffers) */
 static MYSQL_BIND*
 mysql_bind_params(corm_value_t* params, int param_count)
 {
@@ -230,20 +268,20 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 
     if (mysql_stmt_bind_param(stmt, bind) != 0) {
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-        free(bind);
+        mysql_free_bind(bind, params, param_count);
         return CORM_ERR_BACKEND;
     }
 
     if (mysql_stmt_execute(stmt) != 0) {
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-        free(bind);
+        mysql_free_bind(bind, params, param_count);
         return CORM_ERR_BACKEND;
     }
 
     db->last_insert_id_val = (int64_t)mysql_stmt_insert_id(stmt);
     db->rows_affected_val = (int)mysql_stmt_affected_rows(stmt);
 
-    free(bind);
+    mysql_free_bind(bind, params, param_count);
     /* Do NOT close cached stmt — reuse next time */
     return CORM_OK;
 }
@@ -389,10 +427,10 @@ mysql_stmt_query(corm_t*         db,
         }
         if (mysql_stmt_bind_param(stmt, bind) != 0) {
             corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-            free(bind);
+            mysql_free_bind(bind, params, param_count);
             return CORM_ERR_BACKEND;
         }
-        free(bind);
+        mysql_free_bind(bind, params, param_count);
     }
 
     if (mysql_stmt_execute(stmt) != 0) {
@@ -664,9 +702,19 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
     if (!handle) {
         return CORM_ERR_BACKEND;
     }
+    if (!table_name) {
+        return CORM_ERR_NULL;
+    }
 
+    /* mysql_real_escape_string can double every byte; escaped[256] fits
+     * names up to 127 chars plus the NUL. */
+    size_t name_len = strlen(table_name);
+    if (name_len > 127) {
+        corm_set_err_msg(db, "table name too long (%zu bytes)", name_len);
+        return CORM_ERR_BOUNDS;
+    }
     char escaped[256];
-    mysql_real_escape_string(handle, escaped, table_name, (unsigned long)strlen(table_name));
+    mysql_real_escape_string(handle, escaped, table_name, (unsigned long)name_len);
 
     char sql[512];
     snprintf(sql, sizeof(sql), "SHOW COLUMNS FROM `%s`", escaped);

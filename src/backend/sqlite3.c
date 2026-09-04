@@ -101,10 +101,24 @@ sqlite_open(corm_t* db, const char* dsn)
         sqlite3_close(handle);
         return CORM_ERR_BACKEND;
     }
-    /* Enable WAL mode for better concurrency */
-    sqlite3_exec(handle, "PRAGMA journal_mode=WAL", NULL, NULL, NULL);
+    /* Enable WAL mode for better concurrency; a silent failure here
+     * would void the concurrency assumption, so propagate it. */
+    char* errmsg = NULL;
+    rc = sqlite3_exec(handle, "PRAGMA journal_mode=WAL", NULL, NULL, &errmsg);
+    if (rc != SQLITE_OK) {
+        corm_set_err_msg(db, "%s", errmsg ? errmsg : "PRAGMA journal_mode failed");
+        sqlite3_free(errmsg);
+        sqlite3_close(handle);
+        return CORM_ERR_BACKEND;
+    }
     /* Enable foreign keys */
-    sqlite3_exec(handle, "PRAGMA foreign_keys=ON", NULL, NULL, NULL);
+    rc = sqlite3_exec(handle, "PRAGMA foreign_keys=ON", NULL, NULL, &errmsg);
+    if (rc != SQLITE_OK) {
+        corm_set_err_msg(db, "%s", errmsg ? errmsg : "PRAGMA foreign_keys failed");
+        sqlite3_free(errmsg);
+        sqlite3_close(handle);
+        return CORM_ERR_BACKEND;
+    }
     db->conn = handle;
     /* Wire up statement cache cleanup */
     if (db->stmt_cache) {
@@ -428,16 +442,23 @@ static corm_err_t
 sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out, int* count)
 {
     sqlite3* handle = (sqlite3*)db->conn;
-    char     sql[512];
+    if (!handle || !table_name || !out || !count) {
+        return CORM_ERR_NULL;
+    }
 
-    snprintf(sql,
-             sizeof(sql),
-             "SELECT name, \"unique\" FROM pragma_index_list('%s') "
-             "WHERE name NOT LIKE 'sqlite_%%'",
-             table_name);
+    /* %q doubles single-quotes: table_name sits inside a string literal,
+     * where %w (identifier quoting) would be wrong. */
+    char* sql = sqlite3_mprintf("SELECT name, \"unique\" FROM pragma_index_list('%q') "
+                                "WHERE name NOT LIKE 'sqlite_%%'",
+                                table_name);
+    if (!sql) {
+        return CORM_ERR_NOMEM;
+    }
 
     sqlite3_stmt* stmt;
-    if (sqlite3_prepare_v2(handle, sql, -1, &stmt, NULL) != SQLITE_OK) {
+    corm_err_t    prep = sqlite3_prepare_v2(handle, sql, -1, &stmt, NULL);
+    sqlite3_free(sql);
+    if (prep != SQLITE_OK) {
         return CORM_ERR_BACKEND;
     }
 
@@ -475,10 +496,18 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
         if (!(*out)[i].name) {
             continue;
         }
-        snprintf(sql, sizeof(sql), "SELECT name FROM pragma_index_info('%s')", (*out)[i].name);
-        if (sqlite3_prepare_v2(handle, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        /* Index names come from the db itself; %q keeps a hostile db file
+         * from breaking out of the string literal. */
+        char* idx_sql =
+            sqlite3_mprintf("SELECT name FROM pragma_index_info('%q')", (*out)[i].name);
+        if (!idx_sql) {
             continue;
         }
+        if (sqlite3_prepare_v2(handle, idx_sql, -1, &stmt, NULL) != SQLITE_OK) {
+            sqlite3_free(idx_sql);
+            continue;
+        }
+        sqlite3_free(idx_sql);
         if (sqlite3_step(stmt) == SQLITE_ROW) {
             const char* col = (const char*)sqlite3_column_text(stmt, 0);
             (*out)[i].column = col ? strdup(col) : NULL;

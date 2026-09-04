@@ -230,6 +230,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     err = corm_dsn_parse(dsn, &backend_type, &dsn_body);
     if (err) {
         corm_model_registry_free(&db->registry);
+        corm_stmt_cache_destroy(db->stmt_cache);
         pthread_mutex_destroy(&db->backend_lock);
         corm_free(db);
         return err;
@@ -242,6 +243,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
                          : backend_type == CORM_BACKEND_POSTGRES ? "postgres"
                                                                  : "sqlite3");
         corm_model_registry_free(&db->registry);
+        corm_stmt_cache_destroy(db->stmt_cache);
         pthread_mutex_destroy(&db->backend_lock);
         corm_free(db);
         return CORM_ERR_NOTFOUND;
@@ -259,6 +261,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
 
     if (!db->backend->open) {
         corm_model_registry_free(&db->registry);
+        corm_stmt_cache_destroy(db->stmt_cache);
         pthread_mutex_destroy(&db->backend_lock);
         corm_free(db);
         return CORM_ERR_BACKEND;
@@ -268,6 +271,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     err = db->backend->open(db, dsn_body);
     if (err) {
         corm_model_registry_free(&db->registry);
+        corm_stmt_cache_destroy(db->stmt_cache);
         pthread_mutex_destroy(&db->backend_lock);
         corm_free(db);
         return err;

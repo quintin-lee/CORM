@@ -14,6 +14,20 @@ void* corm_calloc(size_t num, size_t size);
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
+
+/* Bounded field copy for DSN parsing: copies exactly len bytes, always
+ * NUL-terminates. Returns CORM_OK, or CORM_ERR_BOUNDS when len overflows. */
+static inline corm_err_t
+corm_copy_field(char* dst, size_t dstsz, const char* src, size_t len)
+{
+    if (len >= dstsz) {
+        return CORM_ERR_BOUNDS;
+    }
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+    return CORM_OK;
+}
 
 typedef struct {
     corm_hash_t models_by_table;
