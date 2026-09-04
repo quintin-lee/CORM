@@ -66,6 +66,7 @@ typedef enum {
     CORM_ERR_NOTFOUND = 0x0400, /**< Table / record not found */
     CORM_ERR_MISMATCH = 0x0401, /**< Schema/model mismatch */
     CORM_ERR_BACKEND = 0x0402,  /**< Backend unavailable or unsupported */
+    CORM_ERR_NOBACKEND = 0x0403, /**< Backend driver not compiled in */
 
     /* Type / value (0x05xx) */
     CORM_ERR_TYPE = 0x0500,   /**< Type mismatch */
@@ -79,7 +80,7 @@ typedef enum {
     /* Pool / resource (0x07xx) */
     CORM_ERR_POOL = 0x0700, /**< Pool error */
     CORM_ERR_LOCK = 0x0701, /**< Lock acquisition failed */
-    CORM_ERR_BUSY = 0x0702, /**< Resource busy: tx open while async in flight, or vice versa */
+    CORM_ERR_BUSY = 0x0702, /**< Resource busy: tx/async/close interleaving refused */
 
     /* Backend driver (0x08xx) */
     CORM_ERR_DRIVER = 0x0800, /**< Driver registration/initialization error */

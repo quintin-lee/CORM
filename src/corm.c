@@ -140,11 +140,8 @@ corm_locked_exec(corm_t* db, const char* sql, corm_value_t* params, int param_co
 }
 
 static corm_err_t
-corm_locked_query(corm_t*      db,
-                   const char*  sql,
-                   corm_value_t* params,
-                   int          param_count,
-                   struct corm_result** out)
+corm_locked_query(
+    corm_t* db, const char* sql, corm_value_t* params, int param_count, struct corm_result** out)
 {
     pthread_mutex_lock(&db->backend_lock);
     corm_err_t err = db->backend_real->query(db, sql, params, param_count, out);
@@ -264,7 +261,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
         corm_stmt_cache_destroy(db->stmt_cache);
         pthread_mutex_destroy(&db->backend_lock);
         corm_free(db);
-        return CORM_ERR_BACKEND;
+        return CORM_ERR_NOBACKEND;
     }
 
     /* Open connection */
@@ -298,6 +295,14 @@ corm_close(corm_t* db)
      * slip in between this check and teardown. */
     pthread_mutex_lock(&db->backend_lock);
     if (db->async_inflight > 0) {
+        corm_set_err_msg(db,
+                         "Cannot close: %d async operation(s) in flight",
+                         db->async_inflight);
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_BUSY;
+    }
+    if (db->tx_depth > 0) {
+        corm_set_err_msg(db, "Cannot close: transaction still open, commit or roll back first");
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BUSY;
     }
@@ -333,9 +338,8 @@ corm_begin(corm_t* db)
     }
     pthread_mutex_lock(&db->backend_lock);
     if (db->async_inflight > 0) {
-        corm_set_err_msg(db,
-                         "Cannot begin transaction: %d async operation(s) in flight",
-                         db->async_inflight);
+        corm_set_err_msg(
+            db, "Cannot begin transaction: %d async operation(s) in flight", db->async_inflight);
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BUSY;
     }
@@ -531,9 +535,8 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
     }
     pthread_mutex_lock(&db->backend_lock);
     if (db->async_inflight > 0) {
-        corm_set_err_msg(db,
-                         "Cannot begin transaction: %d async operation(s) in flight",
-                         db->async_inflight);
+        corm_set_err_msg(
+            db, "Cannot begin transaction: %d async operation(s) in flight", db->async_inflight);
         pthread_mutex_unlock(&db->backend_lock);
         corm_free(tx);
         return CORM_ERR_BUSY;

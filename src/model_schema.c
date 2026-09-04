@@ -681,10 +681,45 @@ corm_model_from_json(const corm_model_t* model, void* record, const char* json)
                         buf[di++] = '\r';
                         si++;
                         break;
-                    case 'u':
-                        /* simplified: skip \uXXXX */
-                        si += 4;
+                    case 'u': {
+                        /* \uXXXX decodes to UTF-8; malformed escapes are hard
+                         * errors, never silent data loss. */
+                        if (si + 5 >= slen) {
+                            return CORM_ERR_BOUNDS; /* truncated escape */
+                        }
+                        unsigned cp = 0;
+                        for (int k = 2; k <= 5; k++) {
+                            char c = src[si + (size_t)k];
+                            cp <<= 4;
+                            if (c >= '0' && c <= '9') {
+                                cp |= (unsigned)(c - '0');
+                            } else if (c >= 'a' && c <= 'f') {
+                                cp |= (unsigned)(c - 'a' + 10);
+                            } else if (c >= 'A' && c <= 'F') {
+                                cp |= (unsigned)(c - 'A' + 10);
+                            } else {
+                                return CORM_ERR_TYPE; /* invalid hex digit */
+                            }
+                        }
+                        if (cp >= 0xD800 && cp <= 0xDFFF) {
+                            return CORM_ERR_TYPE; /* lone surrogate */
+                        }
+                        if (di + 3 >= sizeof(buf)) {
+                            return CORM_ERR_BOUNDS;
+                        }
+                        if (cp < 0x80) {
+                            buf[di++] = (char)cp;
+                        } else if (cp < 0x800) {
+                            buf[di++] = (char)(0xC0 | (cp >> 6));
+                            buf[di++] = (char)(0x80 | (cp & 0x3F));
+                        } else {
+                            buf[di++] = (char)(0xE0 | (cp >> 12));
+                            buf[di++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                            buf[di++] = (char)(0x80 | (cp & 0x3F));
+                        }
+                        si += 5;
                         break;
+                    }
                     default:
                         buf[di++] = src[si];
                         break;
