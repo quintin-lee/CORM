@@ -101,9 +101,11 @@ corm_migrator_add(corm_migrator_t* m, corm_migration_t migration)
     m->migrations[idx].up_sql = corm_strdup(migration.up_sql);
     m->migrations[idx].down_sql = migration.down_sql ? corm_strdup(migration.down_sql) : NULL;
 
-    if (!m->migrations[idx].name || !m->migrations[idx].up_sql) {
+    if (!m->migrations[idx].name || !m->migrations[idx].up_sql ||
+        (migration.down_sql && !m->migrations[idx].down_sql)) {
         corm_free((void*)m->migrations[idx].name);
         corm_free((void*)m->migrations[idx].up_sql);
+        corm_free((void*)m->migrations[idx].down_sql);
         return CORM_ERR_NOMEM;
     }
     m->count++;
@@ -230,12 +232,15 @@ corm_migrator_down(corm_migrator_t* m, int steps)
         return err;
     }
 
-    /* Query the most recently applied migration names, ordered most recent first
-   */
+    /* Query the most recently applied migration names, ordered most recent first.
+     * Portable across backends: rowid is SQLite-only, so order by the
+     * recorded timestamp (name breaks same-second ties deterministically). */
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
-    corm_strbuf_appendf(
-        &sql, "SELECT name FROM " MIGRATIONS_TABLE " ORDER BY rowid DESC LIMIT %d", steps);
+    corm_strbuf_appendf(&sql,
+                        "SELECT name FROM " MIGRATIONS_TABLE
+                        " ORDER BY applied_at DESC, name DESC LIMIT %d",
+                        steps);
     corm_result_t* res = NULL;
     err = corm_raw(m->db, corm_strbuf_cstr(&sql), &res);
     corm_strbuf_free(&sql);

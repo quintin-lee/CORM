@@ -79,6 +79,9 @@ corm_find_model(corm_t* db, const char* table_name)
 corm_field_t*
 corm_find_field(corm_model_t* model, const char* field_name)
 {
+    if (!model || !field_name) {
+        return NULL;
+    }
     for (int i = 0; i < model->field_count; i++) {
         if (strcmp(model->fields[i].name, field_name) == 0) {
             return &model->fields[i];
@@ -92,6 +95,12 @@ corm_value_t
 corm_field_get_value(void* record, corm_field_t* field)
 {
     corm_value_t val;
+    if (!record || !field) {
+        val.is_null = true;
+        val.type = CORM_TEXT;
+        val.v.s = NULL;
+        return val;
+    }
     val.is_null = false;
     val.type = field->type;
     uint8_t* ptr = (uint8_t*)record + field->offset;
@@ -138,6 +147,9 @@ corm_field_get_value(void* record, corm_field_t* field)
 void
 corm_field_set_value(void* record, corm_field_t* field, corm_value_t* val)
 {
+    if (!record || !field || !val) {
+        return;
+    }
     uint8_t* ptr = (uint8_t*)record + field->offset;
     switch (field->type) {
     case CORM_INT:
