@@ -222,10 +222,21 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
     f->query_copy->offset = query->offset;
     f->query_copy->unscoped = query->unscoped;
     f->query_copy->distinct = query->distinct;
-    f->query_copy->expr_where = query->expr_where;
+    /* Deep-copy the expr tree; the worker owns the clone, so the caller may
+     * mutate or free the original query immediately after submit. */
+    f->query_copy->expr_where = corm_expr_clone(query->expr_where);
+    if (query->expr_where && !f->query_copy->expr_where) {
+        pthread_mutex_destroy(&f->lock);
+        pthread_cond_destroy(&f->cond);
+        corm_free(f->query_copy);
+        corm_free(f);
+        async_release_slot(db);
+        return CORM_ERR_NOMEM;
+    }
     /* Deep-copy params; worker owns f->params_copy.
      * Steal params from original query to prevent double-free.
-     * Caller must NOT call corm_query_free(q) after corm_query_async. */
+     * The original query keeps its expr tree (cloned above) and strbufs, so
+     * the caller may mutate or free it as soon as submit returns. */
     ((corm_query_t*)query)->params = NULL;
     ((corm_query_t*)query)->param_count = 0;
     ((corm_query_t*)query)->param_cap = 0;
@@ -261,8 +272,10 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
         strbuf_clone(sbs[i], ssbs[i]);
         if (!sbs[i]->buf && ssbs[i]->len > 0) {
             strbuf_free_all(sbs, i);
+            corm_expr_free(f->query_copy->expr_where);
             pthread_mutex_destroy(&f->lock);
             pthread_cond_destroy(&f->cond);
+            corm_free(f->query_copy);
             corm_free(f);
             async_release_slot(db);
             return CORM_ERR_NOMEM;
@@ -274,8 +287,10 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
         clone_params(query->params, query->param_count, &f->params_copy, &f->param_count);
     if (err != CORM_OK) {
         strbuf_free_all(sbs, 10);
+        corm_expr_free(f->query_copy->expr_where);
         pthread_mutex_destroy(&f->lock);
         pthread_cond_destroy(&f->cond);
+        corm_free(f->query_copy);
         corm_free(f);
         async_release_slot(db);
         return err;
@@ -287,8 +302,10 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
     if (pthread_create(&f->tid, NULL, corm_future_worker, f) != 0) {
         free_params(f->params_copy, f->param_count);
         strbuf_free_all(sbs, 10);
+        corm_expr_free(f->query_copy->expr_where);
         pthread_mutex_destroy(&f->lock);
         pthread_cond_destroy(&f->cond);
+        corm_free(f->query_copy);
         corm_free(f);
         async_release_slot(db);
         return CORM_ERR_GENERIC;
@@ -402,6 +419,7 @@ corm_future_free(corm_future_t* future)
         &future->query_copy->returning,
     };
     strbuf_free_all(sbs, 10);
+    corm_expr_free(future->query_copy->expr_where);
     pthread_mutex_destroy(&future->lock);
     pthread_cond_destroy(&future->cond);
     corm_free(future->query_copy);

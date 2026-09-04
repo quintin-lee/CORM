@@ -163,6 +163,12 @@ int corm_expr_bind_params(corm_expr_t* expr, struct corm_query* q);
  */
 void corm_expr_free(corm_expr_t* expr);
 
+/**
+ * Deep-copy an expression tree. Returns NULL on allocation failure
+ * (or for unknown node types); NULL input yields NULL.
+ */
+corm_expr_t* corm_expr_clone(const corm_expr_t* expr);
+
 #ifdef __cplusplus
 }
 #endif

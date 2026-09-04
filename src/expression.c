@@ -525,3 +525,86 @@ corm_expr_free(corm_expr_t* expr)
 {
     expr_free_node(expr);
 }
+
+/* ── Deep clone ── */
+
+corm_expr_t*
+corm_expr_clone(const corm_expr_t* src)
+{
+    if (!src) {
+        return NULL;
+    }
+    corm_expr_t* dst = expr_alloc();
+    if (!dst) {
+        return NULL;
+    }
+    dst->type = src->type;
+    switch (src->type) {
+    case CORM_EXPR_COLUMN:
+        /* name is a caller-owned static literal, shared like free_node shares it */
+        dst->data.col = src->data.col;
+        break;
+    case CORM_EXPR_LITERAL:
+        dst->data.lit.type = src->data.lit.type;
+        dst->data.lit.value = src->data.lit.value;
+        if ((src->data.lit.value.type == CORM_TEXT || src->data.lit.value.type == CORM_STRING ||
+             src->data.lit.value.type == CORM_JSON || src->data.lit.value.type == CORM_JSONB) &&
+            src->data.lit.value.v.s) {
+            dst->data.lit.value.v.s = corm_strdup(src->data.lit.value.v.s);
+            if (!dst->data.lit.value.v.s) {
+                corm_free(dst);
+                return NULL;
+            }
+        } else if (src->data.lit.value.type == CORM_BLOB && src->data.lit.value.v.blob.data) {
+            dst->data.lit.value.v.blob.data =
+                (uint8_t*)corm_malloc(src->data.lit.value.v.blob.len);
+            if (!dst->data.lit.value.v.blob.data) {
+                corm_free(dst);
+                return NULL;
+            }
+            memcpy(dst->data.lit.value.v.blob.data,
+                   src->data.lit.value.v.blob.data,
+                   src->data.lit.value.v.blob.len);
+        }
+        break;
+    case CORM_EXPR_BINOP:
+        dst->data.bin.type = CORM_EXPR_BINOP;
+        dst->data.bin.op = src->data.bin.op;
+        dst->data.bin.left = NULL;
+        dst->data.bin.right = NULL;
+        if (src->data.bin.left) {
+            dst->data.bin.left = corm_expr_clone(src->data.bin.left);
+            if (!dst->data.bin.left) {
+                corm_free(dst);
+                return NULL;
+            }
+        }
+        if (src->data.bin.right) {
+            dst->data.bin.right = corm_expr_clone(src->data.bin.right);
+            if (!dst->data.bin.right) {
+                corm_expr_free(dst->data.bin.left);
+                corm_free(dst);
+                return NULL;
+            }
+        }
+        break;
+    case CORM_EXPR_UNOP:
+    case CORM_EXPR_NOT:
+        dst->data.unop.type = src->type;
+        dst->data.unop.op = src->data.unop.op;
+        dst->data.unop.operand = NULL;
+        if (src->data.unop.operand) {
+            dst->data.unop.operand = corm_expr_clone(src->data.unop.operand);
+            if (!dst->data.unop.operand) {
+                corm_free(dst);
+                return NULL;
+            }
+        }
+        break;
+    default:
+        /* Unknown variant: fail closed rather than ship a shallow copy. */
+        corm_free(dst);
+        return NULL;
+    }
+    return dst;
+}
