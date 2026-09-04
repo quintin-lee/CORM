@@ -2,6 +2,13 @@
 
 All notable changes to CORM will be documented in this file.
 
+## [0.2.0]
+
+### Added
+- **Public strbuf header**: `corm_strbuf_t` promoted from `src/internal/` to `include/corm/strbuf.h`; no public header reaches outside `include/` anymore
+- **Atomic exec attribution**: optional `exec2` SPI hook (exec + last-id/affected out-params, called under `backend_lock`); all in-tree call sites migrated, legacy `exec` + getters kept as fallback
+- **Concurrency hardening**: per-db recursive `backend_lock`, `CORM_ERR_BUSY` tx/async mutual rejection, async submit deep-copies the expr tree (caller retains query ownership)
+
 ## [Unreleased]
 
 ### Added
