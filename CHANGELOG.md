@@ -54,6 +54,9 @@ All notable changes to CORM will be documented in this file.
 - **ASan struct size mismatch**: Exposed full `corm_future_t` in public header instead of opaque forward declaration
 - **Query leak in async tests**: Added `corm_query_free()` calls and proper query array tracking in `test_async.c`
 
+### Removed
+- **Arena allocators no longer shipped in the library**: `arena.c`, `pool_alloc.c`, `slab.c`, `arena_query.c`, `arena_result.c` moved out of `libcorm` (test-only via `test_arena`); the corresponding `include/corm/{arena,arena_query,arena_result,pool_alloc,slab}.h` headers are no longer installed
+
 ## [0.1.0] - 2026-07-22
 - Refactored `src/query.c` (1340 lines) into three focused modules: `query.c` (builder), `query_exec.c` (exec/aggregates), `query_batch.c` (batch ops)
 - Consolidated parameter binding in PostgreSQL backend into `pg_bind_params` helper, replacing duplicate allocations with `corm_allocator` calls

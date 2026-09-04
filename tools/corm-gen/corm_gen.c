@@ -76,15 +76,6 @@ static int         g_verbose    = 0;
 
 /* ── Helpers ───────────────────────────────────────────────────────── */
 
-static void die(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
-    fputc('\n', stderr);
-    exit(1);
-}
-
 static void die_fmt(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -92,11 +83,6 @@ static void die_fmt(const char *fmt, ...) {
     va_end(ap);
     fputc('\n', stderr);
     exit(1);
-}
-
-static void strip_trailing_whitespace(char *s) {
-    int n = (int)strlen(s);
-    while (n > 0 && isspace((unsigned char)s[n - 1])) s[--n] = '\0';
 }
 
 /* ── SQLite DB schema reader ──────────────────────────────────────── */
@@ -141,7 +127,6 @@ static void read_schema_from_db(const char *path, tbl_t **out_tables, int *out_c
         if (sqlite3_prepare_v2(db, sql, -1, &cs, NULL) != SQLITE_OK)
             die_fmt("SQL error: %s", sqlite3_errmsg(db));
 
-        int has_pk = 0;
         while ((rc = sqlite3_step(cs)) == SQLITE_ROW) {
             col_t *c = &tables[i].cols[tables[i].col_count];
             memset(c, 0, sizeof(*c));
@@ -156,7 +141,6 @@ static void read_schema_from_db(const char *path, tbl_t **out_tables, int *out_c
             if (tp) strncpy(c->sql_type, (const char *)tp, sizeof(c->sql_type) - 1);
             c->not_null = nul;
             c->pk = pk;
-            if (pk) has_pk++;
             if (dv) {
                 strncpy(c->default_val, (const char *)dv, sizeof(c->default_val) - 1);
                 c->has_default = 1;
@@ -184,25 +168,6 @@ static void read_schema_from_db(const char *path, tbl_t **out_tables, int *out_c
 
 static void skip_whitespace(const char **p) {
     while (**p && isspace((unsigned char)**p)) (*p)++;
-}
-
-static int parse_string_literal(const char **p, char *buf, size_t sz) {
-    if (**p != '\'') return 0;
-    (*p)++;
-    size_t i = 0;
-    while (**p && **p != '\'' && i < sz - 1) buf[i++] = *(*p)++;
-    if (**p == '\'') (*p)++;
-    buf[i] = '\0';
-    return 1;
-}
-
-static int parse_number_literal(const char **p, char *buf, size_t sz) {
-    size_t i = 0;
-    while (**p && (isdigit((unsigned char)**p) || **p == '.' || **p == '-' || **p == '+')) {
-        if (i < sz - 1) buf[i++] = *(*p)++;
-    }
-    buf[i] = '\0';
-    return i > 0;
 }
 
 static void skip_identifier(const char **p) {
@@ -300,11 +265,18 @@ static void read_schema_from_sql(const char *path, tbl_t **out_tables, int *out_
             int ni = 0;
             if (*p == '"') {
                 p++;
-                while (*p && *p != '"') tbl_name[ni++] = *p++;
+                while (*p && *p != '"') {
+                    if (ni >= (int)sizeof(tbl_name) - 1)
+                        die_fmt("Table name too long (max %u)", (unsigned)sizeof(tbl_name) - 1);
+                    tbl_name[ni++] = *p++;
+                }
                 if (*p) p++;
             } else {
-                while (*p && !isspace((unsigned char)*p) && *p != '(' && *p != ',')
+                while (*p && !isspace((unsigned char)*p) && *p != '(' && *p != ',') {
+                    if (ni >= (int)sizeof(tbl_name) - 1)
+                        die_fmt("Table name too long (max %u)", (unsigned)sizeof(tbl_name) - 1);
                     tbl_name[ni++] = *p++;
+                }
             }
             tbl_name[ni] = '\0';
             skip_whitespace(&p);
@@ -378,12 +350,19 @@ static void read_schema_from_sql(const char *path, tbl_t **out_tables, int *out_
                 int ni = 0;
                 if (*p == '"') {
                     p++;
-                    while (*p && *p != '"') col.name[ni++] = *p++;
+                    while (*p && *p != '"') {
+                        if (ni >= (int)sizeof(col.name) - 1)
+                            die_fmt("Column name too long (max %u)", (unsigned)sizeof(col.name) - 1);
+                        col.name[ni++] = *p++;
+                    }
                     if (*p) p++;
                 } else {
                     while (*p && !isspace((unsigned char)*p) && *p != ',' && *p != '(' &&
-                           *p != ')')
+                           *p != ')') {
+                        if (ni >= (int)sizeof(col.name) - 1)
+                            die_fmt("Column name too long (max %u)", (unsigned)sizeof(col.name) - 1);
                         col.name[ni++] = *p++;
+                    }
                 }
                 col.name[ni] = '\0';
 
@@ -505,14 +484,17 @@ static void emit_header(tbl_t *tbl, const char *output_dir, const char *prefix, 
     snprintf(hdr_path, sizeof(hdr_path), "%s/%s%s.h", output_dir, pfx, tbl->name);
     snprintf(src_path, sizeof(src_path), "%s/%s%s.c", output_dir, pfx, tbl->name);
 
-    /* Build the C struct type name. */
+    /* Build the C struct type name (fail closed on overflow). */
     char struct_name[512];
+    if (strlen(pfx) + strlen(tbl->name) >= sizeof(struct_name))
+        die_fmt("Table name too long: %s%s", pfx, tbl->name);
     snprintf(struct_name, sizeof(struct_name), "%s%s", pfx, tbl->name);
     /* Convert first letter to uppercase. */
     if (struct_name[0] >= 'a' && struct_name[0] <= 'z') struct_name[0] -= 32;
 
-    /* Build include guard. */
-    char guard[512];
+    /* Build include guard. Sized so truncation is impossible by construction
+     * (struct_name < 512 by the check above, suffix is 13 chars). */
+    char guard[sizeof(struct_name) + 16];
     snprintf(guard, sizeof(guard), "CORM_MODEL_%s_H", struct_name);
     for (char *q = guard; *q; q++) {
         if (!isalnum((unsigned char)*q) && *q != '_') *q = '_';

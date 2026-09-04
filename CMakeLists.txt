@@ -153,11 +153,6 @@ set(CORM_SOURCES
     src/backend/postgres.c
     src/internal/stmt_cache.c
     src/internal/pool.c
-    src/memory/arena.c
-    src/memory/pool_alloc.c
-    src/memory/slab.c
-    src/memory/arena_query.c
-    src/memory/arena_result.c
     src/expression.c
     src/model_schema.c
     src/async.c
@@ -170,10 +165,10 @@ if(CORM_EXTRA_LIBS)
 endif()
 
 # ── Target includes and definitions ──
-# NOTE: src/ stays PUBLIC for now — public header include/corm/query.h embeds
-# corm_strbuf_t by value via internal/strbuf.h, so every consumer needs src/ on
-# its include path. Fully privatizing src/ requires moving strbuf into the
-# public ABI (deferred: ABI refactor track).
+# NOTE: src/ stays PUBLIC: the test/example/fuzzer tree includes
+# src/corm_pub.h directly (17 tests, 4 examples, 2 fuzzers), and three tests
+# include internal/ headers. Moving corm_pub.h into include/ would let this
+# go PRIVATE (deferred: header-layout refactor).
 target_include_directories(corm PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
 )
@@ -300,7 +295,15 @@ if(CORM_BUILD_TESTS)
         add_test(NAME test_optimization COMMAND test_optimization)
 
         add_executable(test_arena tests/test_arena.c)
+        target_sources(test_arena PRIVATE
+            src/memory/arena.c
+            src/memory/pool_alloc.c
+            src/memory/slab.c
+            src/memory/arena_query.c
+            src/memory/arena_result.c
+        )
         target_link_libraries(test_arena corm ${CORM_EXTRA_LIBS})
+        target_include_directories(test_arena PRIVATE src)
         add_test(NAME test_arena COMMAND test_arena)
 
         add_executable(test_model_schema tests/test_model_schema.c)
@@ -413,7 +416,13 @@ configure_file(corm.pc.in corm.pc @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/corm.pc DESTINATION lib/pkgconfig)
 
 install(TARGETS corm EXPORT cormTargets DESTINATION lib)
-install(DIRECTORY include/corm DESTINATION include)
+install(DIRECTORY include/corm DESTINATION include
+    PATTERN "arena.h" EXCLUDE
+    PATTERN "arena_query.h" EXCLUDE
+    PATTERN "arena_result.h" EXCLUDE
+    PATTERN "pool_alloc.h" EXCLUDE
+    PATTERN "slab.h" EXCLUDE
+)
 
 install(EXPORT cormTargets
     FILE cormTargets.cmake
