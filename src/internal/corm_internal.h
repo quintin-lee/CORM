@@ -61,6 +61,8 @@ struct corm {
     int sp_count; /**< Number of auto-savepoints created for tx nesting */
     int sp_seq;   /**< Global sequence counter for auto-savepoint names */
     int async_inflight; /**< Futures running on this handle; tx/async overlap is refused */
+    int closing; /**< Set by corm_close under backend_lock: refuses new submits so
+                      check-then-teardown cannot race a concurrent submit */
 };
 
 /** Set db->last_err with a formatted message and optional SQL.

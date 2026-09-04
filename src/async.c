@@ -192,6 +192,10 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
      * thread's tx. Callers get CORM_ERR_BUSY instead of silent mixing. */
     corm_t* db = query->db;
     pthread_mutex_lock(&db->backend_lock);
+    if (db->closing) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_BUSY;
+    }
     if (db->tx_depth > 0) {
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BUSY;

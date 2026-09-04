@@ -288,6 +288,17 @@ corm_close(corm_t* db)
     if (!db) {
         return CORM_ERR_NULL;
     }
+    /* Fail closed while futures are in flight: the workers still touch
+     * db (backend ops, backend_lock, conn). Free all futures first.
+     * closing is set under the same lock so a concurrent submit cannot
+     * slip in between this check and teardown. */
+    pthread_mutex_lock(&db->backend_lock);
+    if (db->async_inflight > 0) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_BUSY;
+    }
+    db->closing = 1;
+    pthread_mutex_unlock(&db->backend_lock);
     corm_stmt_cache_destroy(db->stmt_cache);
     if (db->backend && db->conn) {
         db->backend->close(db);
