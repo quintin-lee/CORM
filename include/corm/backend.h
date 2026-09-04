@@ -87,6 +87,17 @@ typedef struct corm_backend {
     corm_err_t (*advisory_lock)(struct corm* db, int64_t lock_id); /**< Acquire distributed lock */
     corm_err_t (*advisory_unlock)(struct corm* db,
                                   int64_t      lock_id);           /**< Release distributed lock */
+    corm_err_t (*exec2)(struct corm*  db,
+                        const char*   sql,
+                        corm_value_t* params,
+                        int           param_count,
+                        int64_t*      out_last_id,
+                        int*          out_affected); /**< Atomic exec + attribution. Optional:
+                                                     * NULL = not implemented, core falls back
+                                                     * to exec + getters (racy for out-of-tree
+                                                     * backends under concurrency). In-tree
+                                                     * backends must implement it. Invoked with
+                                                     * backend_lock already held; must NOT lock. */
 } corm_backend_t;
 
 #endif                                                             /* CORM_BACKEND_H */

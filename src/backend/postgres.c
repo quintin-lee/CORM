@@ -486,6 +486,22 @@ pg_last_id(corm_t* db)
 }
 
 static corm_err_t
+pg_exec2(corm_t* db, const char* sql, corm_value_t* params, int param_count,
+         int64_t* out_last_id, int* out_affected)
+{
+    corm_err_t err = pg_exec(db, sql, params, param_count);
+    if (err == CORM_OK) {
+        if (out_last_id != NULL) {
+            *out_last_id = pg_last_id(db);
+        }
+        if (out_affected != NULL) {
+            *out_affected = pg_affected(db);
+        }
+    }
+    return err;
+}
+
+static corm_err_t
 pg_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, int* count)
 {
     PGconn* handle = (PGconn*)db->conn;
@@ -642,6 +658,7 @@ static corm_backend_t postgres_backend = {
     .describe_indexes = pg_describe_indexes,
     .advisory_lock = pg_advisory_lock,
     .advisory_unlock = pg_advisory_unlock,
+    .exec2 = pg_exec2,
 };
 
 __attribute__((constructor)) static void

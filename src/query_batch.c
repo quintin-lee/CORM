@@ -241,7 +241,17 @@ corm_delete_batch_fast(corm_t*       db,
         corm_strbuf_append(&sql, ")");
 
         pthread_mutex_lock(&db->backend_lock);
-        corm_err_t err = db->backend->exec(db, corm_strbuf_cstr(&sql), params, param_idx);
+        int got_affected = 0;
+        corm_err_t err;
+        if (db->backend->exec2 != NULL) {
+            err = db->backend->exec2(db, corm_strbuf_cstr(&sql), params, param_idx,
+                                     NULL, &got_affected);
+        } else {
+            err = db->backend->exec(db, corm_strbuf_cstr(&sql), params, param_idx);
+            if (err == CORM_OK) {
+                got_affected = db->backend->rows_affected(db);
+            }
+        }
         corm_strbuf_free(&sql);
         corm_free(params);
 
@@ -253,7 +263,7 @@ corm_delete_batch_fast(corm_t*       db,
             }
             return err;
         }
-        total_affected += db->backend->rows_affected(db);
+        total_affected += got_affected;
         pthread_mutex_unlock(&db->backend_lock);
     }
 

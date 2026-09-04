@@ -642,6 +642,22 @@ mysql_affected(corm_t* db)
 }
 
 static corm_err_t
+mysql_exec2(corm_t* db, const char* sql, corm_value_t* params, int param_count,
+            int64_t* out_last_id, int* out_affected)
+{
+    corm_err_t err = mysql_exec(db, sql, params, param_count);
+    if (err == CORM_OK) {
+        if (out_last_id != NULL) {
+            *out_last_id = mysql_last_id(db);
+        }
+        if (out_affected != NULL) {
+            *out_affected = mysql_affected(db);
+        }
+    }
+    return err;
+}
+
+static corm_err_t
 mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, int* count)
 {
     MYSQL* handle = (MYSQL*)db->conn;
@@ -807,6 +823,7 @@ static corm_backend_t mysql_backend = {
     .describe_indexes = mysql_describe_indexes,
     .advisory_lock = mysql_advisory_lock,
     .advisory_unlock = mysql_advisory_unlock,
+    .exec2 = mysql_exec2,
 };
 
 __attribute__((constructor)) static void
