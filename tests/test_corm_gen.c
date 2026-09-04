@@ -28,9 +28,7 @@ gen_path(void)
             *slash = '\0';
             slash = strrchr(g_gen_path, '/');
             if (slash != NULL) {
-                snprintf(slash,
-                         sizeof(g_gen_path) - (size_t)(slash - g_gen_path),
-                         "/corm-gen");
+                snprintf(slash, sizeof(g_gen_path) - (size_t)(slash - g_gen_path), "/corm-gen");
                 return g_gen_path;
             }
         }
@@ -73,7 +71,8 @@ run_gen(const char* sql, const char* out_dir, const char* prefix)
                  out_dir,
                  prefix);
     } else {
-        snprintf(cmd, sizeof(cmd), "%s --sql %s --output %s 2>/dev/null", gen_path(), path, out_dir);
+        snprintf(
+            cmd, sizeof(cmd), "%s --sql %s --output %s 2>/dev/null", gen_path(), path, out_dir);
     }
     int rc = system(cmd);
     remove(path);

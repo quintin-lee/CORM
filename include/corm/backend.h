@@ -100,4 +100,4 @@ typedef struct corm_backend {
                                                      * backend_lock already held; must NOT lock. */
 } corm_backend_t;
 
-#endif                                                             /* CORM_BACKEND_H */
+#endif                                               /* CORM_BACKEND_H */

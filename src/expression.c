@@ -556,8 +556,7 @@ corm_expr_clone(const corm_expr_t* src)
                 return NULL;
             }
         } else if (src->data.lit.value.type == CORM_BLOB && src->data.lit.value.v.blob.data) {
-            dst->data.lit.value.v.blob.data =
-                (uint8_t*)corm_malloc(src->data.lit.value.v.blob.len);
+            dst->data.lit.value.v.blob.data = (uint8_t*)corm_malloc(src->data.lit.value.v.blob.len);
             if (!dst->data.lit.value.v.blob.data) {
                 corm_free(dst);
                 return NULL;

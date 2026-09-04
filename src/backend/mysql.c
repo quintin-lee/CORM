@@ -680,8 +680,12 @@ mysql_affected(corm_t* db)
 }
 
 static corm_err_t
-mysql_exec2(corm_t* db, const char* sql, corm_value_t* params, int param_count,
-            int64_t* out_last_id, int* out_affected)
+mysql_exec2(corm_t*       db,
+            const char*   sql,
+            corm_value_t* params,
+            int           param_count,
+            int64_t*      out_last_id,
+            int*          out_affected)
 {
     corm_err_t err = mysql_exec(db, sql, params, param_count);
     if (err == CORM_OK) {

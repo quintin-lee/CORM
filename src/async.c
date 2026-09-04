@@ -146,8 +146,8 @@ corm_future_worker(void* arg)
         pthread_mutex_lock(&q->db->backend_lock);
         int got_affected = 0;
         if (bt->exec2 != NULL) {
-            f->err = bt->exec2(q->db, corm_strbuf_cstr(&sql), f->params_copy, f->param_count,
-                               NULL, &got_affected);
+            f->err = bt->exec2(
+                q->db, corm_strbuf_cstr(&sql), f->params_copy, f->param_count, NULL, &got_affected);
         } else {
             f->err = bt->exec(q->db, corm_strbuf_cstr(&sql), f->params_copy, f->param_count);
             if (f->err == CORM_OK && q->db) {

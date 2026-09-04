@@ -37,14 +37,15 @@ corm_err_t corm_model_registry_init(corm_registry_t* reg);
 void       corm_model_registry_free(corm_registry_t* reg);
 
 struct corm {
-    uint32_t              abi_version; /**< CORM_ABI_VERSION — runtime ABI check */
-    corm_backend_t*       backend;     /**< Per-db ops copy (exec/query lock backend_lock) */
+    uint32_t              abi_version;  /**< CORM_ABI_VERSION — runtime ABI check */
+    corm_backend_t*       backend;      /**< Per-db ops copy (exec/query lock backend_lock) */
     const corm_backend_t* backend_real; /**< Static backend ops backing the copy */
-    corm_backend_t        backend_ops;  /**< Per-db copy: exec/query replaced with locked wrappers */
-    pthread_mutex_t backend_lock; /**< Recursive: serializes backend traffic on this handle;
+    corm_backend_t        backend_ops; /**< Per-db copy: exec/query replaced with locked wrappers */
+    pthread_mutex_t       backend_lock; /**< Recursive: serializes backend traffic on this handle;
                               also guards tx bookkeeping and async_inflight below */
-    void*           conn;    corm_config_t   config;
-    corm_registry_t registry;
+    void*                 conn;
+    corm_config_t         config;
+    corm_registry_t       registry;
 
     /* ── Error state ── */
     corm_err_t  last_err;       /**< Current error code */
@@ -71,11 +72,11 @@ struct corm {
     corm_pool_t* owning_pool;
 
     /* ── Nested transaction state ── */
-    int tx_depth; /**< Current transaction nesting depth (0 = no active tx) */
-    int sp_count; /**< Number of auto-savepoints created for tx nesting */
-    int sp_seq;   /**< Global sequence counter for auto-savepoint names */
+    int tx_depth;       /**< Current transaction nesting depth (0 = no active tx) */
+    int sp_count;       /**< Number of auto-savepoints created for tx nesting */
+    int sp_seq;         /**< Global sequence counter for auto-savepoint names */
     int async_inflight; /**< Futures running on this handle; tx/async overlap is refused */
-    int closing; /**< Set by corm_close under backend_lock: refuses new submits so
+    int closing;        /**< Set by corm_close under backend_lock: refuses new submits so
                       check-then-teardown cannot race a concurrent submit */
 };
 

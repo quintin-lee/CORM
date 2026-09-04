@@ -131,8 +131,8 @@ pg_open(corm_t* db, const char* dsn)
     }
 
     /* Build conninfo string (values single-quoted per libpq rules) */
-    char*       end = conninfo + sizeof(conninfo);
-    corm_err_t  kv_err = CORM_OK;
+    char*      end = conninfo + sizeof(conninfo);
+    corm_err_t kv_err = CORM_OK;
     {
         int n = snprintf(p, (size_t)(end - p), "port=%d", port);
         if (n < 0 || (size_t)n >= (size_t)(end - p)) {
@@ -555,8 +555,12 @@ pg_last_id(corm_t* db)
 static int pg_affected(corm_t* db);
 
 static corm_err_t
-pg_exec2(corm_t* db, const char* sql, corm_value_t* params, int param_count,
-         int64_t* out_last_id, int* out_affected)
+pg_exec2(corm_t*       db,
+         const char*   sql,
+         corm_value_t* params,
+         int           param_count,
+         int64_t*      out_last_id,
+         int*          out_affected)
 {
     corm_err_t err = pg_exec(db, sql, params, param_count);
     if (err == CORM_OK) {

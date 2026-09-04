@@ -397,9 +397,8 @@ retry_acquire:
             corm_close(db);
             pthread_mutex_lock(&pool->lock);
             pool->current_open--;
-            atomic_store_explicit(&pool->total_count,
-                                  pool->current_open + pool->idle_count,
-                                  memory_order_release);
+            atomic_store_explicit(
+                &pool->total_count, pool->current_open + pool->idle_count, memory_order_release);
             pthread_cond_signal(&pool->cond);
             pthread_mutex_unlock(&pool->lock);
             return terr;

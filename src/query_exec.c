@@ -354,8 +354,8 @@ corm_create(corm_query_t* q, void* record, int64_t* insert_id)
     pthread_mutex_lock(&q->db->backend_lock);
     int64_t got_id = 0;
     if (q->db->backend->exec2 != NULL) {
-        err = q->db->backend->exec2(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count,
-                                    &got_id, NULL);
+        err = q->db->backend->exec2(
+            q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, &got_id, NULL);
     } else {
         err = q->db->backend->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
         if (err == CORM_OK) {
@@ -411,8 +411,8 @@ corm_update_internal(corm_query_t* q, int* affected, void* record)
     pthread_mutex_lock(&q->db->backend_lock);
     int got_affected = 0;
     if (q->db->backend->exec2 != NULL) {
-        err = q->db->backend->exec2(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count,
-                                    NULL, &got_affected);
+        err = q->db->backend->exec2(
+            q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, NULL, &got_affected);
     } else {
         err = q->db->backend->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
         if (err == CORM_OK) {
@@ -472,8 +472,8 @@ corm_delete_internal(corm_query_t* q, int* affected, void* record)
     pthread_mutex_lock(&q->db->backend_lock);
     int got_affected = 0;
     if (q->db->backend->exec2 != NULL) {
-        err = q->db->backend->exec2(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count,
-                                    NULL, &got_affected);
+        err = q->db->backend->exec2(
+            q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, NULL, &got_affected);
     } else {
         err = q->db->backend->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
         if (err == CORM_OK) {

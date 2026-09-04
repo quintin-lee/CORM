@@ -498,8 +498,7 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
         }
         /* Index names come from the db itself; %q keeps a hostile db file
          * from breaking out of the string literal. */
-        char* idx_sql =
-            sqlite3_mprintf("SELECT name FROM pragma_index_info('%q')", (*out)[i].name);
+        char* idx_sql = sqlite3_mprintf("SELECT name FROM pragma_index_info('%q')", (*out)[i].name);
         if (!idx_sql) {
             continue;
         }
@@ -534,8 +533,12 @@ sqlite_affected(corm_t* db)
 }
 
 static corm_err_t
-sqlite_exec2(corm_t* db, const char* sql, corm_value_t* params, int param_count,
-             int64_t* out_last_id, int* out_affected)
+sqlite_exec2(corm_t*       db,
+             const char*   sql,
+             corm_value_t* params,
+             int           param_count,
+             int64_t*      out_last_id,
+             int*          out_affected)
 {
     corm_err_t err = sqlite_exec(db, sql, params, param_count);
     if (err == CORM_OK) {
