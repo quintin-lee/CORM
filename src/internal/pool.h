@@ -25,6 +25,8 @@ struct corm_pool {
     int               current_open;
     int               idle_count;
     corm_pool_node_t* idle_head;
+    corm_pool_node_t* active_head; /**< Checked-out conns: destroy refuses while non-empty,
+                                    * release rejects dbs not found here (double-release) */
     pthread_mutex_t   lock;
     pthread_cond_t    cond;
 

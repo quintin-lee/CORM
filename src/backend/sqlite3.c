@@ -549,6 +549,8 @@ sqlite_exec2(corm_t* db, const char* sql, corm_value_t* params, int param_count,
     return err;
 }
 
+/* SQLite has no cross-process advisory locks: this is a documented no-op.
+ * Multi-process migrations on SQLite must be externally serialized. */
 static corm_err_t
 sqlite_advisory_lock(corm_t* db, int64_t lock_id)
 {
