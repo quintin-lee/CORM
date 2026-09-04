@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#include "internal/strbuf.h"
+#include "strbuf.h"
 #include "expr.h"
 #include "model.h"
 #include "result.h"

@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#include "internal/strbuf.h"
+#include "strbuf.h"
 #include "types.h"
 
 struct corm_query; /* forward decl — corm_expr_bind_params needs full type */
