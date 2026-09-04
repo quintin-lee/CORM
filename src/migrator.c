@@ -112,12 +112,13 @@ corm_migrator_add(corm_migrator_t* m, corm_migration_t migration)
 
 #define CORM_MIGRATION_LOCK_ID 0x434F524D /* 'CORM' */
 
-static void
+static corm_err_t
 lock_migrations(corm_t* db)
 {
     if (db && db->backend && db->backend->advisory_lock) {
-        db->backend->advisory_lock(db, CORM_MIGRATION_LOCK_ID);
+        return db->backend->advisory_lock(db, CORM_MIGRATION_LOCK_ID);
     }
+    return CORM_OK;
 }
 
 static void
@@ -135,9 +136,18 @@ corm_migrator_up(corm_migrator_t* m, int steps)
         return CORM_ERR_NULL;
     }
 
-    lock_migrations(m->db);
+    corm_err_t err = lock_migrations(m->db);
+    if (err != CORM_OK) {
+        return err;
+    }
 
-    corm_err_t err = corm_begin(m->db);
+    err = corm_begin(m->db);
+    if (err != CORM_OK) {
+        unlock_migrations(m->db);
+        return err;
+    }
+
+    /* Build parameterized INSERT SQL once */
     if (err != CORM_OK) {
         unlock_migrations(m->db);
         return err;
@@ -209,9 +219,12 @@ corm_migrator_down(corm_migrator_t* m, int steps)
         return CORM_ERR_NULL;
     }
 
-    lock_migrations(m->db);
+    corm_err_t err = lock_migrations(m->db);
+    if (err != CORM_OK) {
+        return err;
+    }
 
-    corm_err_t err = corm_begin(m->db);
+    err = corm_begin(m->db);
     if (err != CORM_OK) {
         unlock_migrations(m->db);
         return err;

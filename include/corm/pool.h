@@ -53,11 +53,15 @@ extern corm_err_t corm_pool_release(corm_pool_t* pool, struct corm* db);
  * @param out_stats Receives the snapshot (never NULL) */
 extern void corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_stats);
 
-/** Destroy the pool and all idle connections. Active connections become
- * invalid.
+/** Destroy the pool and all idle connections.
  *
- * @param pool Pool handle (may be NULL) */
-extern void corm_pool_destroy(corm_pool_t* pool);
+ * Refuses with CORM_ERR_BUSY while connections are checked out: the caller
+ * releases everything and retries. Destroying under active borrowers would
+ * leak connections and leave dangling corm_t pointers.
+ *
+ * @param pool Pool handle (may be NULL, returns CORM_OK)
+ * @return CORM_OK on success, CORM_ERR_BUSY if connections are checked out */
+extern corm_err_t corm_pool_destroy(corm_pool_t* pool);
 
 /* ── RAII Scope-Guard Macros ── */
 

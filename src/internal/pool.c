@@ -63,9 +63,12 @@ corm_pool_health_check(void* arg)
             break;
         }
 
-        /* Evict stale connections from the idle queue. */
+        /* Evict stale connections from the idle queue. Collect under lock,
+         * close after unlock (mirrors release path): corm_close may block
+         * on backend I/O and must not stall acquirers. */
         pthread_mutex_lock(&pool->lock);
         corm_pool_node_t** pp = &pool->idle_head;
+        corm_pool_node_t*  evict_list = NULL;
         int64_t            now_ms = 0;
         int                evicted = 0;
         while (*pp) {
@@ -91,14 +94,21 @@ corm_pool_health_check(void* arg)
                 atomic_store_explicit(&pool->total_count,
                                       pool->current_open + pool->idle_count,
                                       memory_order_release);
-                corm_close(n->db);
-                free(n);
+                n->next = evict_list;
+                evict_list = n;
                 evicted++;
             } else {
                 pp = &n->next;
             }
         }
         pthread_mutex_unlock(&pool->lock);
+
+        while (evict_list) {
+            corm_pool_node_t* nxt = evict_list->next;
+            corm_close(evict_list->db);
+            free(evict_list);
+            evict_list = nxt;
+        }
 
         /* Wake waiters if the queue changed — they may now have a slot. */
         if (evicted > 0) {
@@ -109,6 +119,41 @@ corm_pool_health_check(void* arg)
 }
 
 /* ── Create / destroy ── */
+
+/* Track a freshly handed-out connection. Caller must hold pool->lock.
+ * Returns CORM_OK or CORM_ERR_NOMEM (list unchanged). */
+static corm_err_t
+pool_track_active(corm_pool_t* pool, corm_t* db)
+{
+    corm_pool_node_t* node = malloc(sizeof(corm_pool_node_t));
+    if (!node) {
+        return CORM_ERR_NOMEM;
+    }
+    node->db = db;
+    node->created_at_ms = 0;
+    node->last_used_at_ms = 0;
+    node->next = pool->active_head;
+    pool->active_head = node;
+    return CORM_OK;
+}
+
+/* Untrack a released connection. Caller must hold pool->lock.
+ * Returns true iff db was checked out (false = double-release / foreign db). */
+static bool
+pool_untrack_active(corm_pool_t* pool, corm_t* db)
+{
+    corm_pool_node_t** pp = &pool->active_head;
+    while (*pp) {
+        if ((*pp)->db == db) {
+            corm_pool_node_t* dead = *pp;
+            *pp = dead->next;
+            free(dead);
+            return true;
+        }
+        pp = &(*pp)->next;
+    }
+    return false;
+}
 
 corm_err_t
 corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
@@ -145,32 +190,50 @@ corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
     return CORM_OK;
 }
 
-void
+corm_err_t
 corm_pool_destroy(corm_pool_t* pool)
 {
     if (!pool) {
-        return;
+        return CORM_OK;
+    }
+
+    /* Set shutdown first so no new acquire can slip in between the active
+     * check and teardown (acquire fails fast on shutdown). On BUSY the flag
+     * is cleared again so the caller can release and retry; pthread_join
+     * still runs exactly once, on the successful path. */
+    atomic_store_explicit(&pool->shutdown, 1, memory_order_release);
+    pthread_cond_broadcast(&pool->cond);
+
+    pthread_mutex_lock(&pool->lock);
+    bool busy = (pool->active_head != NULL);
+    pthread_mutex_unlock(&pool->lock);
+    if (busy) {
+        atomic_store_explicit(&pool->shutdown, 0, memory_order_release);
+        pthread_cond_broadcast(&pool->cond);
+        return CORM_ERR_BUSY;
     }
 
     /* Signal health checker to exit */
-    atomic_store_explicit(&pool->shutdown, 1, memory_order_release);
-    pthread_cond_broadcast(&pool->cond);
     pthread_join(pool->health_tid, NULL);
 
     pthread_mutex_lock(&pool->lock);
     corm_pool_node_t* curr = pool->idle_head;
+    pool->idle_head = NULL;
+    pool->idle_count = 0;
+    pthread_mutex_unlock(&pool->lock);
+
+    /* Close outside the pool lock: corm_close takes backend locks and may
+     * block on I/O; holding pool->lock across it stalls acquirers. */
     while (curr) {
         corm_pool_node_t* next = curr->next;
         corm_close(curr->db);
         free(curr);
         curr = next;
     }
-    pool->idle_head = NULL;
-    pool->idle_count = 0;
-    pthread_mutex_unlock(&pool->lock);
     pthread_mutex_destroy(&pool->lock);
     pthread_cond_destroy(&pool->cond);
     free(pool);
+    return CORM_OK;
 }
 
 /* ── Stats (lock-free read of total/active/waiters, mutex-guarded read of idle) ── */
@@ -278,6 +341,20 @@ retry_acquire:
         }
 
         if (corm_ping(db) == CORM_OK) {
+            pthread_mutex_lock(&pool->lock);
+            corm_err_t terr = pool_track_active(pool, db);
+            pthread_mutex_unlock(&pool->lock);
+            if (terr != CORM_OK) {
+                corm_close(db);
+                pthread_mutex_lock(&pool->lock);
+                pool->current_open--;
+                atomic_store_explicit(&pool->total_count,
+                                      pool->current_open + pool->idle_count,
+                                      memory_order_release);
+                pthread_cond_signal(&pool->cond);
+                pthread_mutex_unlock(&pool->lock);
+                goto retry_acquire;
+            }
             db->owning_pool = pool;
             atomic_fetch_add_explicit(&pool->active_count, 1, memory_order_relaxed);
             *out_db = db;
@@ -313,6 +390,20 @@ retry_acquire:
     } while (++retried < 3);
 
     if (err == CORM_OK) {
+        pthread_mutex_lock(&pool->lock);
+        corm_err_t terr = pool_track_active(pool, db);
+        pthread_mutex_unlock(&pool->lock);
+        if (terr != CORM_OK) {
+            corm_close(db);
+            pthread_mutex_lock(&pool->lock);
+            pool->current_open--;
+            atomic_store_explicit(&pool->total_count,
+                                  pool->current_open + pool->idle_count,
+                                  memory_order_release);
+            pthread_cond_signal(&pool->cond);
+            pthread_mutex_unlock(&pool->lock);
+            return terr;
+        }
         db->owning_pool = pool;
         atomic_fetch_add_explicit(&pool->active_count, 1, memory_order_relaxed);
         *out_db = db;
@@ -343,9 +434,15 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
         db->owning_pool = NULL;
     }
 
-    atomic_fetch_sub_explicit(&pool->active_count, 1, memory_order_relaxed);
-
     pthread_mutex_lock(&pool->lock);
+
+    /* Reject double-release / foreign dbs before touching any counters */
+    if (!pool_untrack_active(pool, db)) {
+        pthread_mutex_unlock(&pool->lock);
+        return CORM_ERR_NOTFOUND;
+    }
+
+    atomic_fetch_sub_explicit(&pool->active_count, 1, memory_order_relaxed);
 
     /* If pool is shutting down, close immediately instead of returning to idle */
     if (atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
