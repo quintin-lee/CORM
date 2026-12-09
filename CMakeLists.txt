@@ -320,6 +320,7 @@ if(CORM_BUILD_TESTS)
 
 # ── Code generator tests ──
 add_executable(test_corm_gen tests/test_corm_gen.c)
+target_compile_definitions(test_corm_gen PRIVATE CORM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 set_target_properties(test_corm_gen PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
 add_test(NAME test_corm_gen COMMAND test_corm_gen)
 

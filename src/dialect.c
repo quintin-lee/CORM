@@ -7,6 +7,9 @@
 void
 corm_dialect_placeholder_str(corm_backend_type_t backend, int index, char* buf, size_t bufsz)
 {
+    if (!buf || bufsz == 0) {
+        return;
+    }
     switch (backend) {
     case CORM_BACKEND_POSTGRES:
         snprintf(buf, bufsz, "$%d", index + 1);
@@ -53,6 +56,9 @@ void
 corm_dialect_type_name_str(
     corm_backend_type_t backend, corm_field_type_t type, size_t size, char* buf, size_t bufsz)
 {
+    if (!buf || bufsz == 0) {
+        return;
+    }
     switch (backend) {
     case CORM_BACKEND_SQLITE:
         switch (type) {

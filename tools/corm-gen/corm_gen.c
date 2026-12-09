@@ -128,6 +128,9 @@ static void read_schema_from_db(const char *path, tbl_t **out_tables, int *out_c
             die_fmt("SQL error: %s", sqlite3_errmsg(db));
 
         while ((rc = sqlite3_step(cs)) == SQLITE_ROW) {
+            if (tables[i].col_count >= SQLITE_MAX_COLUMNS) {
+                break;
+            }
             col_t *c = &tables[i].cols[tables[i].col_count];
             memset(c, 0, sizeof(*c));
 
@@ -183,8 +186,8 @@ static corm_type_t sql_type_to_corm(const char *type_str) {
     t[sizeof(t) - 1] = '\0';
     for (char *q = t; *q; q++) *q = (char)tolower((unsigned char)*q);
 
-    if (strstr(t, "int")  != NULL) return TYPE_INT;
     if (strstr(t, "bigint") != NULL) return TYPE_INT64;
+    if (strstr(t, "int")  != NULL) return TYPE_INT;
     if (strstr(t, "float") != NULL) return TYPE_FLOAT;
     if (strstr(t, "double") != NULL || strstr(t, "real") != NULL) return TYPE_DOUBLE;
     if (strstr(t, "bool") != NULL || strstr(t, "boolean") != NULL) return TYPE_BOOL;
@@ -226,12 +229,15 @@ static void read_schema_from_sql(const char *path, tbl_t **out_tables, int *out_
     if (!clean) die_fmt("malloc failed");
     size_t ci = 0;
     for (size_t i = 0; i < n; ) {
-        if (buf[i] == '-' && buf[i + 1] == '-') {
+        if (i + 1 < n && buf[i] == '-' && buf[i + 1] == '-') {
             while (i < n && buf[i] != '\n') i++;
-        } else if (buf[i] == '/' && buf[i + 1] == '*') {
+        } else if (i + 1 < n && buf[i] == '/' && buf[i + 1] == '*') {
             i += 2;
-            while (i < n - 1 && !(buf[i] == '*' && buf[i + 1] == '/')) i++;
-            i += 2;
+            while (i + 1 < n && !(buf[i] == '*' && buf[i + 1] == '/')) i++;
+            if (i + 1 < n)
+                i += 2;
+            else
+                i = n;
         } else {
             clean[ci++] = buf[i++];
         }
@@ -251,12 +257,18 @@ static void read_schema_from_sql(const char *path, tbl_t **out_tables, int *out_
             skip_whitespace(&p);
 
             /* Skip optional IF NOT EXISTS. */
-            if (strncasecmp(p, "IF", 2) == 0) {
+            if (strncasecmp(p, "IF", 2) == 0 && isspace((unsigned char)p[2])) {
                 p += 2;
                 skip_whitespace(&p);
-                while (*p && strncasecmp(p, "TABLE", 5) != 0) p++;
-                if (*p) p += 5;
-                skip_whitespace(&p);
+                if (strncasecmp(p, "NOT", 3) == 0 && isspace((unsigned char)p[3])) {
+                    p += 3;
+                    skip_whitespace(&p);
+                    if (strncasecmp(p, "EXISTS", 6) == 0 &&
+                        (isspace((unsigned char)p[6]) || p[6] == '"' || p[6] == '`')) {
+                        p += 6;
+                        skip_whitespace(&p);
+                    }
+                }
             }
 
             /* Read table name. */
@@ -522,9 +534,9 @@ static void emit_header(tbl_t *tbl, const char *output_dir, const char *prefix, 
         case TYPE_DOUBLE:   fprintf(fh, "    double%38s%s;\n", "", c->name); break;
         case TYPE_BOOL:     fprintf(fh, "    bool%43s%s;\n", "", c->name); break;
         case TYPE_DATETIME: fprintf(fh, "    int64_t%34s%s;\n", "", c->name); break;
-        case TYPE_BLOB:     fprintf(fh, "    uint8_t%34s%s[];\n", "", c->name); break;
+        case TYPE_BLOB:     fprintf(fh, "    uint8_t%34s%s[256];\n", "", c->name); break;
         case TYPE_JSON:
-        case TYPE_TEXT:
+        case TYPE_TEXT:     fprintf(fh, "    char*%37s%s;\n", "", c->name); break;
         case TYPE_STRING: {
             /* Determine string size. */
             int arr_size = 256;
@@ -540,10 +552,7 @@ static void emit_header(tbl_t *tbl, const char *output_dir, const char *prefix, 
                     if (sz > 0 && sz < 65536) arr_size = sz;
                 }
             }
-            if (ct == TYPE_STRING)
-                fprintf(fh, "    char%38s%s[%d];\n", "", c->name, arr_size);
-            else
-                fprintf(fh, "    char%38s%s[%d];\n", "", c->name, arr_size);
+            fprintf(fh, "    char%38s%s[%d];\n", "", c->name, arr_size);
             break;
         }
         default: fprintf(fh, "    char%40s%s[%d];\n", "", c->name, 256); break;
@@ -577,16 +586,20 @@ static void emit_header(tbl_t *tbl, const char *output_dir, const char *prefix, 
         default:            type_str = "CORM_TEXT";     break;
         }
 
-        const char *def_str = c->has_default ? c->default_val : "NULL";
-        char flags_str[64] = "";
+        char flags_str[128] = "";
         int  fi = 0;
         if (flags & CORM_FLAG_PRIMARY)      { if (fi) strcat(flags_str, " | "); strcat(flags_str, "CORM_FLAG_PRIMARY"); fi++; }
         if (flags & CORM_FLAG_AUTOINC)      { if (fi) strcat(flags_str, " | "); strcat(flags_str, "CORM_FLAG_AUTOINC"); fi++; }
         if (flags & CORM_FLAG_NOT_NULL)     { if (fi) strcat(flags_str, " | "); strcat(flags_str, "CORM_FLAG_NOT_NULL");  fi++; }
         if (flags & CORM_FLAG_UNIQUE)       { if (fi) strcat(flags_str, " | "); strcat(flags_str, "CORM_FLAG_UNIQUE");    fi++; }
         if (fi == 0) strcpy(flags_str, "0");
-        fprintf(fh, "    CORM_FIELD(%s, %s, %s, %s, \"%s\"),\n",
-                struct_name, c->name, type_str, flags_str, def_str);
+        if (c->has_default) {
+            fprintf(fh, "    CORM_FIELD(%s, %s, %s, %s, \"%s\"),\n",
+                    struct_name, c->name, type_str, flags_str, c->default_val);
+        } else {
+            fprintf(fh, "    CORM_FIELD(%s, %s, %s, %s, NULL),\n",
+                    struct_name, c->name, type_str, flags_str);
+        }
     }
     fprintf(fh, "};\n\n");
 

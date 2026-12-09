@@ -242,7 +242,9 @@ main(void)
         if (h != NULL) {
             ASSERT(strstr(h, "key[128]") != NULL, "missing VARCHAR(128) -> key[128]");
             ASSERT(strstr(h, "CORM_STRING") != NULL, "missing CORM_STRING for VARCHAR");
-            ASSERT(strstr(h, "value[256]") != NULL, "missing TEXT -> value[256]");
+            ASSERT(strstr(h, "char*") != NULL && strstr(h, "value;") != NULL,
+                   "missing TEXT -> char* value");
+            ASSERT(strstr(h, "CORM_TEXT") != NULL, "missing CORM_TEXT for value");
         }
         free(h);
         printf("PASS\n");
@@ -262,6 +264,43 @@ main(void)
             ASSERT(strstr(h, "product_id") != NULL, "missing product_id field");
         }
         free(h);
+        printf("PASS\n");
+    }
+
+    TEST("SQL: IF NOT EXISTS, BIGINT, BLOB, all flags, bare NULL default, compiles");
+    {
+        const char* sql = "CREATE TABLE IF NOT EXISTS all_types ("
+                          "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL UNIQUE, "
+                          "big_id BIGINT NOT NULL, "
+                          "payload BLOB, "
+                          "note TEXT, "
+                          "flag BOOLEAN DEFAULT 1"
+                          ");\n";
+        system("rm -rf /tmp/cg_t12");
+        ASSERT(run_gen(sql, "/tmp/cg_t12", NULL) == 0, "gen failed");
+        char* h = read_file("/tmp/cg_t12/all_types.h");
+        ASSERT(h != NULL, "all_types.h missing");
+        if (h != NULL) {
+            ASSERT(strstr(h, "CORM_INT64") != NULL, "missing CORM_INT64 for BIGINT");
+            ASSERT(strstr(h, "CORM_BLOB") != NULL && strstr(h, "payload[256]") != NULL,
+                   "missing fixed-size BLOB buffer");
+            ASSERT(strstr(h,
+                          "CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC | CORM_FLAG_NOT_NULL | "
+                          "CORM_FLAG_UNIQUE") != NULL,
+                   "missing all 4 flags");
+            ASSERT(strstr(h, ", NULL),") != NULL, "missing bare NULL default");
+            ASSERT(strstr(h, "\"NULL\"") == NULL, "unexpected quoted NULL default");
+        }
+        free(h);
+#ifdef CORM_SOURCE_DIR
+        char ccmd[2048];
+        snprintf(ccmd,
+                 sizeof(ccmd),
+                 "cc -Wall -Wextra -Werror -I%s/include -I/tmp/cg_t12 -c "
+                 "/tmp/cg_t12/all_types.c -o /tmp/cg_t12/all_types.o",
+                 CORM_SOURCE_DIR);
+        ASSERT(system(ccmd) == 0, "generated code failed to compile cleanly");
+#endif
         printf("PASS\n");
     }
 

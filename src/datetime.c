@@ -5,6 +5,12 @@
 int64_t
 corm_datetime_from_iso(const char* s, corm_err_t* err)
 {
+    if (!s) {
+        if (err) {
+            *err = CORM_ERR_NULL;
+        }
+        return 0;
+    }
     struct tm tm = {0};
     int       n = 0;
     int       r = sscanf(s,
@@ -23,6 +29,13 @@ corm_datetime_from_iso(const char* s, corm_err_t* err)
         return 0;
     }
     if (s[n] != '\0' && s[n] != 'Z' && s[n] != '.') {
+        if (err) {
+            *err = CORM_ERR_TYPE;
+        }
+        return 0;
+    }
+    if (tm.tm_mon < 1 || tm.tm_mon > 12 || tm.tm_mday < 1 || tm.tm_mday > 31 || tm.tm_hour < 0 ||
+        tm.tm_hour > 23 || tm.tm_min < 0 || tm.tm_min > 59 || tm.tm_sec < 0 || tm.tm_sec > 60) {
         if (err) {
             *err = CORM_ERR_TYPE;
         }
@@ -49,10 +62,12 @@ corm_datetime_to_iso(int64_t ts, char* buf, size_t bufsz)
 {
     struct tm tm;
     time_t    t = (time_t)ts;
-    if (bufsz < 24) {
+    if (!buf || bufsz < 24) {
         return NULL;
     }
-    gmtime_r(&t, &tm);
+    if (!gmtime_r(&t, &tm)) {
+        return NULL;
+    }
     strftime(buf, bufsz, "%Y-%m-%dT%H:%M:%SZ", &tm);
     return buf;
 }

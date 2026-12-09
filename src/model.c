@@ -67,6 +67,9 @@ corm_register_model(corm_t* db, corm_model_t* model)
 corm_model_t*
 corm_find_model(corm_t* db, const char* table_name)
 {
+    if (!db || !table_name) {
+        return NULL;
+    }
     return (corm_model_t*)corm_hash_find(&db->registry.models_by_table, table_name);
 }
 

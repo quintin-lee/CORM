@@ -131,6 +131,30 @@ test_timegm_validation(void)
     int64_t    ts_bad = corm_datetime_from_iso("invalid date string", &err_bad);
     assert(err_bad == CORM_ERR_TYPE);
     assert(ts_bad == 0);
+
+    corm_err_t err_null = CORM_OK;
+    assert(corm_datetime_from_iso(NULL, &err_null) == 0);
+    assert(err_null == CORM_ERR_NULL);
+
+    corm_err_t err_oob = CORM_OK;
+    assert(corm_datetime_from_iso("2025-13-45T00:00:00Z", &err_oob) == 0);
+    assert(err_oob == CORM_ERR_TYPE);
+    assert(corm_datetime_to_iso(0, NULL, 32) == NULL);
+
+    /* Dialect buffer guards & hash/model edge cases */
+    corm_dialect_placeholder_str(CORM_BACKEND_SQLITE, 0, NULL, 0);
+    corm_dialect_type_name_str(CORM_BACKEND_SQLITE, CORM_INT, 0, NULL, 0);
+
+    corm_hash_t empty_ht = CORM_HASH_INIT;
+    assert(corm_hash_find(&empty_ht, "k") == NULL);
+    corm_hash_remove(&empty_ht, "k");
+    assert(corm_hash_insert(&empty_ht, "k", (void*)(uintptr_t)1) == CORM_OK);
+    assert(corm_hash_insert(&empty_ht, "k", (void*)(uintptr_t)2) == CORM_OK);
+    assert(empty_ht.count == 1);
+    assert((uintptr_t)corm_hash_find(&empty_ht, "k") == 2);
+    corm_hash_free(&empty_ht);
+
+    assert(corm_find_model(NULL, "x") == NULL);
     PASS();
 }
 
