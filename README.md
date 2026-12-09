@@ -1,10 +1,11 @@
 # CORM — C Database Adapter
 
-A lightweight, GORM-inspired ORM/query builder for C with multi-backend support (SQLite3, MySQL, PostgreSQL).
+A lightweight, GORM-inspired ORM/query builder for C with multi-backend support (SQLite3, MySQL, PostgreSQL, MongoDB) and pluggable Redis caching & distributed locks.
 
 ## Features
 
-- **Multi-backend**: SQLite3, MySQL, PostgreSQL via vtable dispatch with distributed advisory locking (`pg_advisory_lock`, `GET_LOCK`)
+- **Multi-backend**: SQLite3, MySQL, PostgreSQL, and MongoDB via vtable dispatch (SQL builder + optional structured document hooks) with distributed advisory locking (`pg_advisory_lock`, `GET_LOCK`)
+- **Redis Cache & Distributed Locks**: Pluggable `corm_cache_t` (in-memory & `hiredis` Redis) with query read-through caching, O(1) table-version invalidation, tx rollback isolation, `fail_open` fallback, and explicit `corm_lock_acquire` / `corm_lock_release` / `corm_lock_renew` APIs
 - **Auto-migration**: Create tables and missing columns from model definitions via dynamic buffer SQL generation with parameterized tracking queries
 - **Index Management**: Explicit index creation (`corm_create_index`), deletion (`corm_drop_index`), schema introspection (`corm_describe_indexes`), and auto-migration (`corm_auto_migrate_indexes`)
 - **Query builder**: Fluent API for SELECT/INSERT/UPDATE/DELETE with SQL injection prevention, aggregate functions (SUM, AVG, MIN, MAX), and set expressions
@@ -175,8 +176,10 @@ int main(void) {
 | SQLite3 | `sqlite3:///path/to/db.sqlite` | File path |
 | MySQL | `mysql://user:pass@host:3306/dbname` | Connection string |
 | PostgreSQL | `postgres://user:pass@host:5432/dbname` | Connection string |
+| MongoDB | `mongodb://user:pass@host:27017/dbname` | Document store (`libmongoc`, structured AST queries) |
+| Redis (cache/lock) | `redis://user:pass@host:6379/0` | Used via `corm_cache_redis_open()` + `corm_attach_cache()` |
 
-Supported scheme prefixes: `sqlite3://`, `sqlite://`, `mysql://`, `postgres://`, `postgresql://`.
+Supported DB scheme prefixes: `sqlite3://`, `sqlite://`, `mysql://`, `postgres://`, `postgresql://`, `mongodb://`, `mongodb+srv://`.
 
 ## API Reference
 

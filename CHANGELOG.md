@@ -5,9 +5,15 @@ All notable changes to CORM will be documented in this file.
 ## [0.2.0]
 
 ### Added
+- **MongoDB backend (`CORM_WITH_MONGODB`)**: `src/backend/mongodb.c` powered by `libmongoc-1.0` / `libbson-1.0` with structured AST filtering (`corm_expr_t` -> BSON), `IN` (`corm_expr_in`), `corm_expr_double`, autoinc counters (`_corm_counters`), CRUD, batch inserts, soft-delete, aggregations, index auto-migration, and session transactions
+- **Redis cache & explicit distributed locks (`CORM_WITH_REDIS`)**: `include/corm/cache.h`, `src/cache/cache.c`, `src/cache/redis_cache.c` providing in-memory and `hiredis` Redis KV cache, read-through query caching (`corm_attach_cache`), O(1) table-version invalidation (`INCR`), transaction rollback isolation, `fail_open` degradation, and `corm_lock_acquire` / `corm_lock_release` / `corm_lock_renew`
+- **Structured backend SPI hooks**: Optional `find_query`, `insert_record`, `insert_batch`, `update_query`, `delete_query`, `aggregate_query`, `ensure_model` on `corm_backend_t` plus `CORM_ERR_UNSUPPORTED`
 - **Public strbuf header**: `corm_strbuf_t` promoted from `src/internal/` to `include/corm/strbuf.h`; no public header reaches outside `include/` anymore
 - **Atomic exec attribution**: optional `exec2` SPI hook (exec + last-id/affected out-params, called under `backend_lock`); all in-tree call sites migrated, legacy `exec` + getters kept as fallback
 - **Concurrency hardening**: per-db recursive `backend_lock`, `CORM_ERR_BUSY` tx/async mutual rejection, async submit deep-copies the expr tree (caller retains query ownership)
+
+### Changed
+- `CORM_ABI_VERSION` bumped from `1` to `2` for structured query/backend SPI extensions
 
 ## [Unreleased]
 

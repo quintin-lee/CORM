@@ -422,6 +422,18 @@ if(CORM_WITH_POSTGRES AND PostgreSQL_FOUND)
     target_link_libraries(test_postgres_integration corm ${PostgreSQL_LIBRARIES})
 endif()
 
+if(CORM_WITH_MONGODB AND MONGODB_FOUND)
+    add_executable(test_mongodb_integration tests/test_mongodb_integration.c)
+    target_link_libraries(test_mongodb_integration corm ${MONGOC_LIBRARIES} m)
+    target_include_directories(test_mongodb_integration PRIVATE ${MONGOC_INCLUDE_DIRS})
+endif()
+
+if(CORM_WITH_REDIS AND REDIS_FOUND)
+    add_executable(test_redis_integration tests/test_redis_integration.c)
+    target_link_libraries(test_redis_integration corm ${HIREDIS_LIBRARIES})
+    target_include_directories(test_redis_integration PRIVATE ${HIREDIS_INCLUDE_DIRS})
+endif()
+
 # Tests call side-effecting APIs inside assert(). Keep assertions live so the
 # tests execute for real under NDEBUG configs (e.g. Release); otherwise every
 # checked call is compiled out and failures go silent (or NULL handles crash).
@@ -449,6 +461,10 @@ if(CORM_BUILD_EXAMPLES)
     target_link_libraries(mysql_example corm ${CORM_EXTRA_LIBS})
     add_executable(postgres_example examples/postgres_example.c)
     target_link_libraries(postgres_example corm ${CORM_EXTRA_LIBS})
+    add_executable(mongodb_example examples/mongodb_example.c)
+    target_link_libraries(mongodb_example corm ${CORM_EXTRA_LIBS})
+    add_executable(redis_cache_example examples/redis_cache_example.c)
+    target_link_libraries(redis_cache_example corm ${CORM_EXTRA_LIBS})
 endif()
 
 

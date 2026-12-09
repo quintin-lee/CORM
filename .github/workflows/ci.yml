@@ -99,7 +99,7 @@ jobs:
           fallback-style: 'LLVM'
 
   integration-tests:
-    name: Integration tests (MySQL & PostgreSQL)
+    name: Integration tests (MySQL, PostgreSQL, MongoDB & Redis)
     needs: build-and-test
     runs-on: ubuntu-latest
     services:
@@ -118,6 +118,14 @@ jobs:
           POSTGRES_PASSWORD: testpassword
           POSTGRES_USER: postgres
           POSTGRES_DB: postgres
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
     steps:
       - uses: actions/checkout@v4
 
@@ -128,8 +136,12 @@ jobs:
             libsqlite3-dev \
             libmysqlclient-dev \
             libpq-dev \
+            libmongoc-dev \
+            libbson-dev \
+            libhiredis-dev \
             mysql-client \
-            postgresql-client
+            postgresql-client \
+            redis-tools
 
       - name: Wait for databases
         run: |
@@ -141,9 +153,17 @@ jobs:
           until PGPASSWORD=testpassword pg_isready -h 127.0.0.1 -p 5432 -U postgres; do
             sleep 1
           done
+          echo "Waiting for Redis..."
+          until redis-cli -h 127.0.0.1 -p 6379 ping | grep -q PONG; do
+            sleep 1
+          done
+          echo "Waiting for MongoDB..."
+          until timeout 1 bash -c '</dev/tcp/127.0.0.1/27017' 2>/dev/null; do
+            sleep 1
+          done
           echo "Databases ready."
 
-      - name: Configure CMake (with MySQL & PostgreSQL)
+      - name: Configure CMake (with MySQL, PostgreSQL, MongoDB & Redis)
         run: >
           cmake -B build
           -DCMAKE_C_COMPILER=clang
@@ -151,6 +171,8 @@ jobs:
           -DCORM_WITH_SQLITE3=ON
           -DCORM_WITH_MYSQL=ON
           -DCORM_WITH_POSTGRES=ON
+          -DCORM_WITH_MONGODB=ON
+          -DCORM_WITH_REDIS=ON
           -DCORM_BUILD_TESTS=ON
 
       - name: Build
@@ -160,14 +182,13 @@ jobs:
         env:
           MYSQL_ROOT_PASSWORD: testpassword
           POSTGRES_PASSWORD: testpassword
+          MONGODB_URI: mongodb://127.0.0.1:27017/corm_test
+          REDIS_URI: redis://127.0.0.1:6379/0
         run: |
-          if [ -f ./build/test_mysql_integration ]; then
-            ./build/test_mysql_integration
-          else
-            echo "test_mysql_integration binary not built"
-          fi
-          if [ -f ./build/test_postgres_integration ]; then
-            ./build/test_postgres_integration
-          else
-            echo "test_postgres_integration binary not built"
-          fi
+          for bin in test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration; do
+            if [ ! -f "./build/$bin" ]; then
+              echo "$bin binary not built"
+              exit 1
+            fi
+            "./build/$bin"
+          done

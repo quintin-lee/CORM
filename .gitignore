@@ -28,5 +28,7 @@ basic
 mysql_example
 postgres_example
 sqlite_full
+mongodb_example
+redis_cache_example
 /test_*
 tests/test_corm_gen
