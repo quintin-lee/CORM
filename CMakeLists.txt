@@ -160,6 +160,9 @@ set(CORM_SOURCES
 
 # ── Library ──
 add_library(corm ${CORM_SOURCES})
+# SOVERSION 0 while 0.x: any minor release may extend the ABI
+# (exec2, NOBACKEND, strbuf promotion all landed in 0.2.0).
+set_target_properties(corm PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 0)
 if(CORM_EXTRA_LIBS)
     target_link_libraries(corm PUBLIC ${CORM_EXTRA_LIBS})
 endif()
@@ -393,8 +396,8 @@ if(CORM_ENABLE_BENCHMARKS)
         target_link_libraries(fuzz_builder corm ${CORM_EXTRA_LIBS})
         target_include_directories(fuzz_builder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
         set_target_properties(fuzz_builder PROPERTIES
-            COMPILE_FLAGS "-fsanitize=fuzzer,address,no-omit-frame-pointer"
-            LINK_FLAGS "-fsanitize=fuzzer,address,no-omit-frame-pointer"
+            COMPILE_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
+            LINK_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
             EXCLUDE_FROM_ALL TRUE
         )
 
@@ -402,8 +405,8 @@ if(CORM_ENABLE_BENCHMARKS)
         target_include_directories(fuzz_dialect PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
         target_link_libraries(fuzz_dialect corm)
         set_target_properties(fuzz_dialect PROPERTIES
-            COMPILE_FLAGS "-fsanitize=fuzzer,address,no-omit-frame-pointer"
-            LINK_FLAGS "-fsanitize=fuzzer,address,no-omit-frame-pointer"
+            COMPILE_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
+            LINK_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
             EXCLUDE_FROM_ALL TRUE
         )
     endif()

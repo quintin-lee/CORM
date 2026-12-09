@@ -751,6 +751,14 @@ op_exec_adaptor(corm_t* db, const char* sql, corm_value_t* params, int param_cou
 static corm_err_t
 op_query_adaptor(corm_t* db, const char* sql, corm_value_t* params, int param_count, void* out)
 {
+    if (out == NULL) {
+        /* Result not wanted (e.g. corm_raw DDL): run and drop it so backends
+         * can keep writing *out unconditionally. */
+        corm_result_t* dropped = NULL;
+        corm_err_t     err = db->backend->query(db, sql, params, param_count, &dropped);
+        corm_result_release(dropped);
+        return err;
+    }
     return db->backend->query(db, sql, params, param_count, (corm_result_t**)out);
 }
 

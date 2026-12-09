@@ -111,6 +111,9 @@ drop_tail_params(corm_query_t* q, int n)
 corm_err_t
 corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 {
+    if (!q || !q->model) {
+        return CORM_ERR_NULL;
+    }
     switch (q->op) {
     case CORM_OP_SELECT: {
         corm_strbuf_append(sql, "SELECT ");

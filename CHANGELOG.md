@@ -12,8 +12,6 @@ All notable changes to CORM will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- **Memory Arena**: `corm_arena_t` (bump-pointer, O(1) reset), `corm_objpool_t` (fixed-size object pool), `corm_slab_t` (multi-size-class slab allocator) in `src/memory/`
-- **Arena-backed query/result**: `corm_arena_query_t` and `corm_arena_result_t` embed arenas for O(1) cleanup instead of N individual frees
 - **Expression tree**: `corm_expr_t` AST with column/literal/binop/unop/not types; visitor-based SQL rendering with dialect-aware placeholders; auto-parameter binding for text/blob literals
 - **ABI version**: `CORM_ABI_VERSION 1`, `corm_abi_version()`, `corm_check_abi()` for shared-library runtime safety
 - **Structured error system**: Hex error codes `0xXYZZ`, `corm_error_t` struct (code, message, sql, backend, os_errno), `corm_get_error()`
@@ -51,6 +49,11 @@ All notable changes to CORM will be documented in this file.
 - **JSONB handling**: Added `CORM_JSONB` cases to `corm_field_get_value()`, `corm_field_set_value()`, and `sqlite_bind_params()`
 - **TSan data race**: Moved `completed = 1` write inside mutex lock in `corm_future_worker()`
 - **TSan thread leak**: Added `pthread_join()` in `corm_future_free()`
+- **Pool lifecycle**: `corm_pool_destroy()` returns `CORM_ERR_BUSY` while connections are checked out (active list), double-release returns `CORM_ERR_NOTFOUND`; migrator advisory-lock errors propagate instead of being swallowed
+- **Driver input hardening**: bounded DSN parsing (`CORM_ERR_BOUNDS`), quoted PostgreSQL conninfo values, plugged MySQL DATETIME per-exec bind leaks, bounded `describe` escaping, checked SQLite PRAGMAs
+- **JSON `\uXXXX` decoding**: `corm_model_from_json()` now decodes BMP escapes to UTF-8; truncated/invalid sequences and lone surrogates return errors instead of being silently dropped
+- **Close contracts**: `corm_close()` returns `CORM_ERR_BUSY` while futures are in flight or a transaction is open; missing-backend open failures return the distinct `CORM_ERR_NOBACKEND`
+- **Model/migrator null safety**: `corm_field_get/set_value()` tolerate NULLs, portable `migrator_down` ordering (no `rowid`), honest migrator/model error codes
 - **ASan struct size mismatch**: Exposed full `corm_future_t` in public header instead of opaque forward declaration
 - **Query leak in async tests**: Added `corm_query_free()` calls and proper query array tracking in `test_async.c`
 
