@@ -153,6 +153,13 @@ corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
         if (!m) {
             return CORM_ERR_NULL;
         }
+        if (db->backend->ensure_model != NULL) {
+            corm_err_t em_err = db->backend->ensure_model(db, m);
+            if (em_err != CORM_OK) {
+                return em_err;
+            }
+            continue;
+        }
         corm_err_t ct_err = create_table(db, backend, m);
         if (ct_err != CORM_OK) {
             return ct_err;

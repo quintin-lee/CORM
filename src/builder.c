@@ -84,6 +84,18 @@ count_expr_params(const corm_expr_t* e)
                    ? 1
                    : 0;
     }
+    case CORM_EXPR_LIST: {
+        int total = 0;
+        for (int i = 0; i < e->data.list.count; i++) {
+            const corm_value_t* v = &e->data.list.items[i];
+            if (!v->is_null &&
+                (v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
+                 v->type == CORM_JSONB || v->type == CORM_BLOB)) {
+                total++;
+            }
+        }
+        return total;
+    }
     case CORM_EXPR_BINOP:
         return count_expr_params(e->data.bin.left) + count_expr_params(e->data.bin.right);
     case CORM_EXPR_UNOP:

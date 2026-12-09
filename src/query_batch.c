@@ -13,8 +13,8 @@ batch_tx_begin(corm_t* db, bool* started_tx)
         *started_tx = true;
         return CORM_OK;
     }
-    if (err == CORM_ERR_NESTED) {
-        return CORM_OK; /* caller already owns an outer transaction */
+    if (err == CORM_ERR_NESTED || err == CORM_ERR_UNSUPPORTED) {
+        return CORM_OK; /* caller already owns an outer tx or backend has no tx */
     }
     return err;
 }
@@ -39,6 +39,15 @@ corm_create_batch(
     }
     if (val_count <= 0) {
         return CORM_ERR_MISMATCH;
+    }
+
+    if (db->backend->insert_batch != NULL) {
+        int        got_inserted = 0;
+        corm_err_t berr = db->backend->insert_batch(db, model, records, count, &got_inserted);
+        if (inserted_count) {
+            *inserted_count = got_inserted;
+        }
+        return berr;
     }
 
     /* Cap batch_size to avoid hitting backend parameter limits */
@@ -327,6 +336,34 @@ corm_delete_batch_fast(corm_t*       db,
     return CORM_OK;
 }
 
+static corm_expr_t*
+batch_expr_from_value(const corm_value_t* v)
+{
+    if (!v || v->is_null) {
+        return corm_expr_null();
+    }
+    switch (v->type) {
+    case CORM_INT:
+    case CORM_INT64:
+    case CORM_DATETIME:
+        return corm_expr_int(v->v.i);
+    case CORM_FLOAT:
+    case CORM_DOUBLE:
+        return corm_expr_double(v->v.f);
+    case CORM_BOOL:
+        return corm_expr_bool(v->v.b);
+    case CORM_STRING:
+    case CORM_TEXT:
+    case CORM_JSON:
+    case CORM_JSONB:
+        return corm_expr_text(v->v.s);
+    case CORM_BLOB:
+        return corm_expr_blob(v->v.blob.data, v->v.blob.len);
+    default:
+        return corm_expr_null();
+    }
+}
+
 static corm_err_t
 corm_batch_op_common(corm_t*       db,
                      corm_model_t* model,
@@ -385,20 +422,31 @@ corm_batch_op_common(corm_t*       db,
             corm_query_set(q, model->fields[soft_delete_idx].name, ts);
         }
 
-        corm_strbuf_t where;
-        corm_strbuf_init(&where);
-        for (int k = 0; k < pk_count; k++) {
-            if (k > 0) {
-                corm_strbuf_append(&where, " AND ");
+        if (db->backend->update_query != NULL || db->backend->delete_query != NULL) {
+            corm_expr_t* where_expr = NULL;
+            for (int k = 0; k < pk_count; k++) {
+                corm_value_t pk_val = corm_field_get_value(rec, &model->fields[pk_fields[k]]);
+                corm_expr_t* eq = corm_expr_eq(corm_expr_column(model->fields[pk_fields[k]].name),
+                                               batch_expr_from_value(&pk_val));
+                where_expr = where_expr ? corm_expr_and(where_expr, eq) : eq;
             }
-            corm_strbuf_appendf(&where, "%s = ?", model->fields[pk_fields[k]].name);
-        }
-        corm_query_where(q, corm_strbuf_cstr(&where));
-        corm_strbuf_free(&where);
+            corm_query_where_expr(q, where_expr);
+        } else {
+            corm_strbuf_t where;
+            corm_strbuf_init(&where);
+            for (int k = 0; k < pk_count; k++) {
+                if (k > 0) {
+                    corm_strbuf_append(&where, " AND ");
+                }
+                corm_strbuf_appendf(&where, "%s = ?", model->fields[pk_fields[k]].name);
+            }
+            corm_query_where(q, corm_strbuf_cstr(&where));
+            corm_strbuf_free(&where);
 
-        for (int k = 0; k < pk_count; k++) {
-            corm_value_t pk_val = corm_field_get_value(rec, &model->fields[pk_fields[k]]);
-            corm_query_bind(q, pk_val);
+            for (int k = 0; k < pk_count; k++) {
+                corm_value_t pk_val = corm_field_get_value(rec, &model->fields[pk_fields[k]]);
+                corm_query_bind(q, pk_val);
+            }
         }
 
         int        aff = 0;
@@ -462,8 +510,9 @@ corm_delete_batch(corm_t* db, corm_model_t* model, void* records, int count, int
         }
     }
 
-    /* Fast path: single PK and no delete hooks */
-    if (pk_count == 1 && !model->before_delete && !model->after_delete) {
+    /* Fast path: single PK and no delete hooks (SQL backends only) */
+    if (pk_count == 1 && !model->before_delete && !model->after_delete &&
+        db->backend->delete_query == NULL && db->backend->update_query == NULL) {
         return corm_delete_batch_fast(
             db, model, records, count, pk_fields[0], soft_delete_idx, affected_count);
     }

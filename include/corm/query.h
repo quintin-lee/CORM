@@ -21,6 +21,18 @@ typedef enum {
 
 struct corm;
 
+/** Structured SET assignment recorded by corm_query_set() for non-SQL backends. */
+typedef struct corm_set_item {
+    char*        field;
+    corm_value_t value;
+} corm_set_item_t;
+
+/** Structured ORDER BY term recorded by corm_query_order() for non-SQL backends. */
+typedef struct corm_order_item {
+    char* field;
+    bool  desc;
+} corm_order_item_t;
+
 /** Fluent query builder state. Created by corm_query_new(), freed by
  * corm_query_free(). All builder methods return the same pointer for chaining.
  */
@@ -36,7 +48,16 @@ struct corm_query {
     int           limit, offset;          /**< LIMIT and OFFSET values (0 = none) */
     bool          unscoped;               /**< Skip soft-delete WHERE clause when true */
     bool          distinct;               /**< Enable DISTINCT for SELECT queries */
+    bool          no_cache;               /**< Bypass query cache for this query when true */
     char          preload_rel[64];        /**< Target relation table name for eager preloading */
+
+    /* ── Structured metadata for non-SQL backends ── */
+    corm_set_item_t*   set_items;
+    int                set_count, set_cap;
+    corm_order_item_t* order_items;
+    int                order_count, order_cap;
+    char**             select_fields;
+    int                select_field_count, select_field_cap;
 
     /* ── Upsert / ON CONFLICT ── */
     corm_strbuf_t conflict_cols;   /**< Conflict target column(s) for ON CONFLICT /
@@ -55,6 +76,9 @@ extern corm_query_t* corm_query_distinct(corm_query_t* q);
 
 /** Exclude soft-delete filter from subsequent queries. */
 extern corm_query_t* corm_query_unscoped(corm_query_t* q);
+
+/** Bypass attached read cache for this query. */
+extern corm_query_t* corm_query_no_cache(corm_query_t* q);
 
 /** Create a new query builder for the given model and database. */
 extern corm_query_t* corm_query_new(struct corm* db, corm_model_t* model);

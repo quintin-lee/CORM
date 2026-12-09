@@ -34,6 +34,8 @@ corm_dialect_quote(corm_backend_type_t backend, const char* name)
         return "`";
     case CORM_BACKEND_SQLITE:
         return "\"";
+    case CORM_BACKEND_MONGODB:
+        return "";
     }
     return "";
 }
@@ -48,6 +50,8 @@ corm_dialect_autoinc(corm_backend_type_t backend)
         return "INTEGER AUTO_INCREMENT";
     case CORM_BACKEND_POSTGRES:
         return "SERIAL PRIMARY KEY";
+    case CORM_BACKEND_MONGODB:
+        return "";
     }
     return "";
 }

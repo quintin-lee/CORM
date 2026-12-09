@@ -28,5 +28,5 @@ basic
 mysql_example
 postgres_example
 sqlite_full
-test_*
+/test_*
 tests/test_corm_gen

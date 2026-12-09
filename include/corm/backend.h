@@ -9,7 +9,18 @@ extern "C" {
 #endif
 
 struct corm;
+struct corm_model;
+struct corm_query;
 struct corm_result;
+
+/** Aggregate operation kind for structured backend aggregate_query() hook. */
+typedef enum {
+    CORM_AGG_COUNT = 0,
+    CORM_AGG_SUM,
+    CORM_AGG_AVG,
+    CORM_AGG_MIN,
+    CORM_AGG_MAX
+} corm_agg_op_t;
 
 /** Column descriptor returned by the describe_table backend hook.
  *
@@ -94,6 +105,26 @@ typedef struct corm_backend {
                                                      * backends under concurrency). In-tree
                                                      * backends must implement it. Invoked with
                                                      * backend_lock already held; must NOT lock. */
+
+    /* ── Optional structured hooks for non-SQL backends (NULL = use SQL builder) ── */
+    corm_err_t (*find_query)(struct corm* db, const struct corm_query* q, struct corm_result** out);
+    corm_err_t (*insert_record)(struct corm*             db,
+                                const struct corm_model* model,
+                                const void*              record,
+                                int64_t*                 out_insert_id);
+    corm_err_t (*insert_batch)(struct corm*             db,
+                               const struct corm_model* model,
+                               const void*              records,
+                               int                      count,
+                               int*                     out_inserted);
+    corm_err_t (*update_query)(struct corm* db, const struct corm_query* q, int* out_affected);
+    corm_err_t (*delete_query)(struct corm* db, const struct corm_query* q, int* out_affected);
+    corm_err_t (*aggregate_query)(struct corm*             db,
+                                  const struct corm_query* q,
+                                  corm_agg_op_t            op,
+                                  const char*              field,
+                                  corm_value_t*            out_val);
+    corm_err_t (*ensure_model)(struct corm* db, const struct corm_model* model);
 } corm_backend_t;
 
 #ifdef __cplusplus

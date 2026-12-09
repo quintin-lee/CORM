@@ -18,7 +18,7 @@ extern "C" {
 
 /** ABI version number. Increment when struct layouts or vtable signatures
  * change in a way that breaks binary compatibility. */
-#define CORM_ABI_VERSION 1
+#define CORM_ABI_VERSION 2
 
 /* ── Error codes ──
  *
@@ -59,10 +59,11 @@ typedef enum {
     CORM_ERR_TIMEOUT = 0x0304,    /**< Query execution timeout */
 
     /* Schema / model (0x04xx) */
-    CORM_ERR_NOTFOUND = 0x0400,  /**< Table / record not found */
-    CORM_ERR_MISMATCH = 0x0401,  /**< Schema/model mismatch */
-    CORM_ERR_BACKEND = 0x0402,   /**< Backend unavailable or unsupported */
-    CORM_ERR_NOBACKEND = 0x0403, /**< Backend driver not compiled in */
+    CORM_ERR_NOTFOUND = 0x0400,    /**< Table / record not found */
+    CORM_ERR_MISMATCH = 0x0401,    /**< Schema/model mismatch */
+    CORM_ERR_BACKEND = 0x0402,     /**< Backend unavailable or unsupported */
+    CORM_ERR_NOBACKEND = 0x0403,   /**< Backend driver not compiled in */
+    CORM_ERR_UNSUPPORTED = 0x0404, /**< Operation unsupported by backend */
 
     /* Type / value (0x05xx) */
     CORM_ERR_TYPE = 0x0500,   /**< Type mismatch */
@@ -87,9 +88,10 @@ typedef enum {
 
 /** Supported database backends. */
 typedef enum {
-    CORM_BACKEND_SQLITE,  /**< SQLite3 */
-    CORM_BACKEND_MYSQL,   /**< MySQL / MariaDB */
-    CORM_BACKEND_POSTGRES /**< PostgreSQL */
+    CORM_BACKEND_SQLITE,   /**< SQLite3 */
+    CORM_BACKEND_MYSQL,    /**< MySQL / MariaDB */
+    CORM_BACKEND_POSTGRES, /**< PostgreSQL */
+    CORM_BACKEND_MONGODB   /**< MongoDB (document store) */
 } corm_backend_type_t;
 
 /** Field data types used in model definitions and result sets. */

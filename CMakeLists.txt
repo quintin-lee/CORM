@@ -327,6 +327,10 @@ if(CORM_BUILD_TESTS)
         target_link_libraries(test_model_schema corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_model_schema COMMAND test_model_schema)
 
+        add_executable(test_structured_backend tests/test_structured_backend.c)
+        target_link_libraries(test_structured_backend corm ${CORM_EXTRA_LIBS} pthread)
+        add_test(NAME test_structured_backend COMMAND test_structured_backend)
+
         add_executable(test_async tests/test_async.c)
         target_link_libraries(test_async corm ${CORM_EXTRA_LIBS} pthread)
         set_target_properties(test_async PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

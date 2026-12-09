@@ -115,6 +115,7 @@ corm_arena_query_free(corm_arena_query_t* aq)
     for (int i = 0; i < q->param_count; i++) {
         arena_query_free_param(&q->params[i]);
     }
+    corm_query_free_structured_fields(q);
     /* Reset arena for strbufs and params array (O(1)) */
     corm_arena_reset(aq->arena);
     corm_arena_destroy(aq->arena);
@@ -132,8 +133,10 @@ corm_arena_query_reset(corm_arena_query_t* aq)
     q->offset = 0;
     q->distinct = false;
     q->unscoped = false;
+    q->no_cache = false;
     q->preload_rel[0] = '\0';
     q->param_count = 0;
+    corm_query_free_structured_fields(q);
 
     /* Clear all strbufs — just reset lengths, no malloc/free */
     q->select_cols.len = 0;

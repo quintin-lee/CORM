@@ -98,6 +98,9 @@ corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_
     } else if (strncmp(dsn, "postgresql://", 13) == 0) {
         *out_type = CORM_BACKEND_POSTGRES;
         *out_body = dsn + 13;
+    } else if (strncmp(dsn, "mongodb://", 10) == 0 || strncmp(dsn, "mongodb+srv://", 14) == 0) {
+        *out_type = CORM_BACKEND_MONGODB;
+        *out_body = dsn; /* libmongoc consumes full URI */
     } else {
         *out_type = CORM_BACKEND_SQLITE;
         *out_body = dsn;
@@ -172,6 +175,77 @@ corm_locked_affected(corm_t* db)
     return n;
 }
 
+static corm_err_t
+corm_locked_find_query(corm_t* db, const struct corm_query* q, struct corm_result** out)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->find_query(db, q, out);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
+corm_locked_insert_record(corm_t*                  db,
+                          const struct corm_model* model,
+                          const void*              record,
+                          int64_t*                 out_insert_id)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->insert_record(db, model, record, out_insert_id);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
+corm_locked_insert_batch(
+    corm_t* db, const struct corm_model* model, const void* records, int count, int* out_inserted)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->insert_batch(db, model, records, count, out_inserted);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
+corm_locked_update_query(corm_t* db, const struct corm_query* q, int* out_affected)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->update_query(db, q, out_affected);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
+corm_locked_delete_query(corm_t* db, const struct corm_query* q, int* out_affected)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->delete_query(db, q, out_affected);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
+corm_locked_aggregate_query(corm_t*                  db,
+                            const struct corm_query* q,
+                            corm_agg_op_t            op,
+                            const char*              field,
+                            corm_value_t*            out_val)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->aggregate_query(db, q, op, field, out_val);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
+corm_locked_ensure_model(corm_t* db, const struct corm_model* model)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->ensure_model(db, model);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
 corm_err_t
 corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
 {
@@ -238,6 +312,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
                          "Backend '%s' not found",
                          backend_type == CORM_BACKEND_MYSQL      ? "mysql"
                          : backend_type == CORM_BACKEND_POSTGRES ? "postgres"
+                         : backend_type == CORM_BACKEND_MONGODB  ? "mongodb"
                                                                  : "sqlite3");
         corm_model_registry_free(&db->registry);
         corm_stmt_cache_destroy(db->stmt_cache);
@@ -250,11 +325,20 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
      * workers and sync callers cannot share conn/stmt_cache concurrently. */
     db->backend_real = db->backend;
     db->backend_ops = *db->backend;
-    db->backend_ops.exec = corm_locked_exec;
+    db->backend_ops.exec = db->backend_real->exec ? corm_locked_exec : NULL;
     db->backend_ops.exec2 = db->backend_real->exec2 ? corm_locked_exec2 : NULL;
-    db->backend_ops.query = corm_locked_query;
-    db->backend_ops.last_insert_id = corm_locked_last_id;
-    db->backend_ops.rows_affected = corm_locked_affected;
+    db->backend_ops.query = db->backend_real->query ? corm_locked_query : NULL;
+    db->backend_ops.last_insert_id = db->backend_real->last_insert_id ? corm_locked_last_id : NULL;
+    db->backend_ops.rows_affected = db->backend_real->rows_affected ? corm_locked_affected : NULL;
+    db->backend_ops.find_query = db->backend_real->find_query ? corm_locked_find_query : NULL;
+    db->backend_ops.insert_record =
+        db->backend_real->insert_record ? corm_locked_insert_record : NULL;
+    db->backend_ops.insert_batch = db->backend_real->insert_batch ? corm_locked_insert_batch : NULL;
+    db->backend_ops.update_query = db->backend_real->update_query ? corm_locked_update_query : NULL;
+    db->backend_ops.delete_query = db->backend_real->delete_query ? corm_locked_delete_query : NULL;
+    db->backend_ops.aggregate_query =
+        db->backend_real->aggregate_query ? corm_locked_aggregate_query : NULL;
+    db->backend_ops.ensure_model = db->backend_real->ensure_model ? corm_locked_ensure_model : NULL;
     db->backend = &db->backend_ops;
 
     if (!db->backend->open) {
@@ -347,6 +431,11 @@ corm_begin(corm_t* db)
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_NESTED;
     }
+    if (!db->backend->begin) {
+        corm_set_err_msg(db, "Backend does not support transactions");
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_UNSUPPORTED;
+    }
     corm_err_t err = db->backend->begin(db);
     if (err == CORM_OK) {
         db->tx_depth = 1;
@@ -362,6 +451,11 @@ corm_commit(corm_t* db)
         return CORM_ERR_NULL;
     }
     pthread_mutex_lock(&db->backend_lock);
+    if (!db->backend->commit) {
+        corm_set_err_msg(db, "Backend does not support transactions");
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_UNSUPPORTED;
+    }
     corm_err_t err = db->backend->commit(db);
     if (err == CORM_OK) {
         db->tx_depth = 0;
@@ -379,6 +473,11 @@ corm_rollback(corm_t* db)
         return CORM_ERR_NULL;
     }
     pthread_mutex_lock(&db->backend_lock);
+    if (!db->backend->rollback) {
+        corm_set_err_msg(db, "Backend does not support transactions");
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_UNSUPPORTED;
+    }
     corm_err_t err = db->backend->rollback(db);
     if (err == CORM_OK) {
         db->tx_depth = 0;
@@ -549,6 +648,12 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
 
     if (db->tx_depth == 0) {
         /* Top-level: issue BEGIN */
+        if (!db->backend->begin) {
+            corm_set_err_msg(db, "Backend does not support transactions");
+            pthread_mutex_unlock(&db->backend_lock);
+            corm_free(tx);
+            return CORM_ERR_UNSUPPORTED;
+        }
         corm_err_t err = db->backend->begin(db);
         if (err != CORM_OK) {
             pthread_mutex_unlock(&db->backend_lock);
@@ -590,6 +695,11 @@ corm_tx_commit(corm_tx_t* tx)
     corm_err_t err;
     if (db->tx_depth == 1) {
         /* Top-level: COMMIT */
+        if (!db->backend->commit) {
+            corm_set_err_msg(db, "Backend does not support transactions");
+            pthread_mutex_unlock(&db->backend_lock);
+            return CORM_ERR_UNSUPPORTED;
+        }
         err = db->backend->commit(db);
         db->tx_depth = 0;
         db->sp_count = 0;
@@ -625,6 +735,11 @@ corm_tx_rollback(corm_tx_t* tx)
     corm_err_t err;
     if (db->tx_depth == 1) {
         /* Top-level: ROLLBACK */
+        if (!db->backend->rollback) {
+            corm_set_err_msg(db, "Backend does not support transactions");
+            pthread_mutex_unlock(&db->backend_lock);
+            return CORM_ERR_UNSUPPORTED;
+        }
         err = db->backend->rollback(db);
         db->tx_depth = 0;
         db->sp_count = 0;
@@ -759,12 +874,20 @@ static corm_err_t
 op_exec_adaptor(corm_t* db, const char* sql, corm_value_t* params, int param_count, void* unused)
 {
     (void)unused;
+    if (!db->backend->exec) {
+        corm_set_err_msg(db, "Backend does not support raw SQL execution");
+        return CORM_ERR_UNSUPPORTED;
+    }
     return db->backend->exec(db, sql, params, param_count);
 }
 
 static corm_err_t
 op_query_adaptor(corm_t* db, const char* sql, corm_value_t* params, int param_count, void* out)
 {
+    if (!db->backend->query) {
+        corm_set_err_msg(db, "Backend does not support raw SQL queries");
+        return CORM_ERR_UNSUPPORTED;
+    }
     if (out == NULL) {
         /* Result not wanted (e.g. corm_raw DDL): run and drop it so backends
          * can keep writing *out unconditionally. */
@@ -839,6 +962,8 @@ err_code_name(corm_err_t err)
         return "Backend unavailable";
     case CORM_ERR_NOBACKEND:
         return "Backend not compiled in";
+    case CORM_ERR_UNSUPPORTED:
+        return "Operation unsupported by backend";
     case CORM_ERR_TYPE:
         return "Type mismatch";
     case CORM_ERR_NULL:

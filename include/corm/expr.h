@@ -25,6 +25,7 @@ typedef enum {
     CORM_EXPR_BINOP,
     CORM_EXPR_UNOP,
     CORM_EXPR_NOT,
+    CORM_EXPR_LIST,
 } corm_expr_type_t;
 
 typedef struct corm_expr corm_expr_t;
@@ -78,6 +79,13 @@ typedef struct {
     corm_expr_t*     operand;
 } corm_expr_unop_data;
 
+/** A list of literal values for CORM_EXPR_OP_IN. */
+typedef struct {
+    corm_expr_type_t type;
+    corm_value_t*    items;
+    int              count;
+} corm_expr_list_t;
+
 /* ── Unified expression handle ── */
 
 struct corm_expr {
@@ -87,6 +95,7 @@ struct corm_expr {
         corm_expr_literal_t  lit;
         corm_expr_binop_data bin;
         corm_expr_unop_data  unop;
+        corm_expr_list_t     list;
     } data;
 };
 
@@ -97,6 +106,9 @@ corm_expr_t* corm_expr_column(const char* name);
 
 /** Integer literal. */
 corm_expr_t* corm_expr_int(int64_t value);
+
+/** Floating-point literal. */
+corm_expr_t* corm_expr_double(double value);
 
 /** Text/string literal. Deep-copies the string. */
 corm_expr_t* corm_expr_text(const char* value);
@@ -119,6 +131,8 @@ corm_expr_t* corm_expr_ge(corm_expr_t* left, corm_expr_t* right);
 corm_expr_t* corm_expr_lt(corm_expr_t* left, corm_expr_t* right);
 corm_expr_t* corm_expr_le(corm_expr_t* left, corm_expr_t* right);
 corm_expr_t* corm_expr_like(corm_expr_t* left, corm_expr_t* right);
+/** IN predicate: \p col IN (vals[0], ..., vals[count-1]). Deep-copies vals. */
+corm_expr_t* corm_expr_in(corm_expr_t* col, const corm_value_t* vals, int count);
 
 /* ── Constructors — logical ── */
 

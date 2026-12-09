@@ -13,6 +13,53 @@ expr_alloc(void)
 }
 
 static void
+expr_value_free(corm_value_t* v)
+{
+    if (!v || v->is_null) {
+        return;
+    }
+    if ((v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
+         v->type == CORM_JSONB) &&
+        v->v.s) {
+        corm_free(v->v.s);
+        v->v.s = NULL;
+    } else if (v->type == CORM_BLOB && v->v.blob.data) {
+        corm_free(v->v.blob.data);
+        v->v.blob.data = NULL;
+    }
+}
+
+static bool
+expr_value_deep_copy(corm_value_t* dst, const corm_value_t* src)
+{
+    *dst = *src;
+    if (src->is_null) {
+        return true;
+    }
+    if ((src->type == CORM_TEXT || src->type == CORM_STRING || src->type == CORM_JSON ||
+         src->type == CORM_JSONB) &&
+        src->v.s) {
+        dst->v.s = corm_strdup(src->v.s);
+        return dst->v.s != NULL;
+    }
+    if (src->type == CORM_BLOB) {
+        if (src->v.blob.data && src->v.blob.len > 0) {
+            void* copy = corm_malloc(src->v.blob.len);
+            if (!copy) {
+                dst->v.blob.data = NULL;
+                return false;
+            }
+            memcpy(copy, src->v.blob.data, src->v.blob.len);
+            dst->v.blob.data = copy;
+        } else {
+            dst->v.blob.data = NULL;
+            dst->v.blob.len = 0;
+        }
+    }
+    return true;
+}
+
+static void
 expr_free_node(corm_expr_t* e)
 {
     if (!e) {
@@ -22,12 +69,7 @@ expr_free_node(corm_expr_t* e)
     case CORM_EXPR_COLUMN:
         break; /* name is a static string literal passed by caller */
     case CORM_EXPR_LITERAL:
-        if (e->data.lit.value.type == CORM_TEXT || e->data.lit.value.type == CORM_STRING ||
-            e->data.lit.value.type == CORM_JSON || e->data.lit.value.type == CORM_JSONB) {
-            corm_free(e->data.lit.value.v.s);
-        } else if (e->data.lit.value.type == CORM_BLOB && e->data.lit.value.v.blob.data) {
-            corm_free(e->data.lit.value.v.blob.data);
-        }
+        expr_value_free(&e->data.lit.value);
         break;
     case CORM_EXPR_BINOP:
         corm_expr_free(e->data.bin.left);
@@ -36,6 +78,14 @@ expr_free_node(corm_expr_t* e)
     case CORM_EXPR_UNOP:
     case CORM_EXPR_NOT:
         corm_expr_free(e->data.unop.operand);
+        break;
+    case CORM_EXPR_LIST:
+        if (e->data.list.items) {
+            for (int i = 0; i < e->data.list.count; i++) {
+                expr_value_free(&e->data.list.items[i]);
+            }
+            corm_free(e->data.list.items);
+        }
         break;
     }
     corm_free(e);
@@ -71,6 +121,21 @@ corm_expr_int(int64_t value)
     e->data.lit.value.type = CORM_INT64;
     e->data.lit.value.is_null = false;
     e->data.lit.value.v.i = value;
+    return e;
+}
+
+corm_expr_t*
+corm_expr_double(double value)
+{
+    corm_expr_t* e = expr_alloc();
+    if (!e) {
+        return NULL;
+    }
+    e->type = CORM_EXPR_LITERAL;
+    e->data.lit.type = CORM_EXPR_LITERAL;
+    e->data.lit.value.type = CORM_DOUBLE;
+    e->data.lit.value.is_null = false;
+    e->data.lit.value.v.f = value;
     return e;
 }
 
@@ -210,6 +275,40 @@ corm_expr_like(corm_expr_t* l, corm_expr_t* r)
     return binop(CORM_EXPR_OP_LIKE, l, r);
 }
 
+corm_expr_t*
+corm_expr_in(corm_expr_t* col, const corm_value_t* vals, int count)
+{
+    if (!col || count < 0 || (count > 0 && !vals)) {
+        corm_expr_free(col);
+        return NULL;
+    }
+    corm_expr_t* list = expr_alloc();
+    if (!list) {
+        corm_expr_free(col);
+        return NULL;
+    }
+    list->type = CORM_EXPR_LIST;
+    list->data.list.type = CORM_EXPR_LIST;
+    list->data.list.count = count;
+    if (count > 0) {
+        list->data.list.items = (corm_value_t*)corm_calloc((size_t)count, sizeof(corm_value_t));
+        if (!list->data.list.items) {
+            corm_free(list);
+            corm_expr_free(col);
+            return NULL;
+        }
+        for (int i = 0; i < count; i++) {
+            if (!expr_value_deep_copy(&list->data.list.items[i], &vals[i])) {
+                list->data.list.count = i;
+                expr_free_node(list);
+                corm_expr_free(col);
+                return NULL;
+            }
+        }
+    }
+    return binop(CORM_EXPR_OP_IN, col, list);
+}
+
 /* ── Logical ── */
 
 corm_expr_t*
@@ -269,6 +368,51 @@ corm_expr_is_not_null(corm_expr_t* operand)
 
 /* ── SQL generation ── */
 
+/* Render a single corm_value_t (either inlined or ?/$N placeholder). */
+static void
+expr_render_value(const corm_value_t* v, corm_strbuf_t* sql, corm_backend_type_t bt, int* param_idx)
+{
+    char ph_buf[16];
+    if (v->is_null) {
+        corm_strbuf_append(sql, "NULL");
+        return;
+    }
+    switch (v->type) {
+    case CORM_INT64:
+    case CORM_INT:
+        corm_strbuf_appendf(sql, "%" PRId64, v->v.i);
+        break;
+    case CORM_FLOAT:
+        corm_strbuf_appendf(sql, "%g", (double)v->v.f);
+        break;
+    case CORM_DOUBLE:
+        corm_strbuf_appendf(sql, "%g", v->v.f);
+        break;
+    case CORM_BOOL:
+        if (bt == CORM_BACKEND_POSTGRES) {
+            corm_strbuf_append(sql, v->v.b ? "TRUE" : "FALSE");
+        } else {
+            corm_strbuf_append(sql, v->v.b ? "1" : "0");
+        }
+        break;
+    case CORM_TEXT:
+    case CORM_STRING:
+    case CORM_JSON:
+    case CORM_JSONB:
+    case CORM_BLOB:
+        corm_dialect_placeholder_str(bt, *param_idx, ph_buf, sizeof(ph_buf));
+        corm_strbuf_append(sql, ph_buf);
+        (*param_idx)++;
+        break;
+    case CORM_DATETIME:
+        corm_strbuf_appendf(sql, "%" PRId64, v->v.i);
+        break;
+    default:
+        corm_strbuf_append(sql, "NULL");
+        break;
+    }
+}
+
 /* Recursive visitor: render expr → sql strbuf with ?/$N placeholders */
 static corm_err_t
 expr_render(const corm_expr_t* e, corm_strbuf_t* sql, corm_backend_type_t bt, int* param_idx)
@@ -276,8 +420,6 @@ expr_render(const corm_expr_t* e, corm_strbuf_t* sql, corm_backend_type_t bt, in
     if (!e || !sql || !param_idx) {
         return CORM_ERR_NULL;
     }
-
-    char ph_buf[16];
 
     switch (e->type) {
     case CORM_EXPR_COLUMN: {
@@ -287,55 +429,25 @@ expr_render(const corm_expr_t* e, corm_strbuf_t* sql, corm_backend_type_t bt, in
         corm_strbuf_append(sql, q);
         break;
     }
-    case CORM_EXPR_LITERAL: {
-        const corm_value_t* v = &e->data.lit.value;
-        if (v->is_null) {
-            corm_strbuf_append(sql, "NULL");
-        } else {
-            switch (v->type) {
-            case CORM_INT64:
-            case CORM_INT:
-                corm_strbuf_appendf(sql, "%" PRId64, v->v.i);
-                break;
-            case CORM_FLOAT:
-                corm_strbuf_appendf(sql, "%g", (double)v->v.f);
-                break;
-            case CORM_DOUBLE:
-                corm_strbuf_appendf(sql, "%g", v->v.f);
-                break;
-            case CORM_BOOL:
-                if (bt == CORM_BACKEND_POSTGRES) {
-                    corm_strbuf_append(sql, v->v.b ? "TRUE" : "FALSE");
-                } else {
-                    corm_strbuf_append(sql, v->v.b ? "1" : "0");
-                }
-                break;
-            case CORM_TEXT:
-            case CORM_STRING:
-            case CORM_JSON:
-            case CORM_JSONB: {
-                corm_dialect_placeholder_str(bt, *param_idx, ph_buf, sizeof(ph_buf));
-                corm_strbuf_append(sql, ph_buf);
-                (*param_idx)++;
-                break;
-            }
-            case CORM_BLOB: {
-                corm_dialect_placeholder_str(bt, *param_idx, ph_buf, sizeof(ph_buf));
-                corm_strbuf_append(sql, ph_buf);
-                (*param_idx)++;
-                break;
-            }
-            case CORM_DATETIME:
-                corm_strbuf_appendf(sql, "%" PRId64, v->v.i);
-                break;
-            default:
-                corm_strbuf_append(sql, "NULL");
-                break;
-            }
-        }
+    case CORM_EXPR_LITERAL:
+        expr_render_value(&e->data.lit.value, sql, bt, param_idx);
         break;
-    }
+    case CORM_EXPR_LIST:
+        corm_strbuf_append(sql, "(");
+        for (int i = 0; i < e->data.list.count; i++) {
+            if (i > 0) {
+                corm_strbuf_append(sql, ", ");
+            }
+            expr_render_value(&e->data.list.items[i], sql, bt, param_idx);
+        }
+        corm_strbuf_append(sql, ")");
+        break;
     case CORM_EXPR_BINOP: {
+        if (e->data.bin.op == CORM_EXPR_OP_IN && e->data.bin.right &&
+            e->data.bin.right->type == CORM_EXPR_LIST && e->data.bin.right->data.list.count == 0) {
+            corm_strbuf_append(sql, "(1 = 0)");
+            break;
+        }
         corm_strbuf_append(sql, "(");
         corm_err_t err = expr_render(e->data.bin.left, sql, bt, param_idx);
         if (err) {
@@ -443,6 +555,38 @@ corm_expr_render(const corm_expr_t*  expr,
 /* ── Parameter binding ── */
 
 static int
+expr_collect_value(const corm_value_t* v, corm_query_t* q)
+{
+    if (!v || v->is_null) {
+        return 0;
+    }
+    /* Only bind params for types rendered as placeholders.
+     * INT/INT64/FLOAT/DOUBLE/BOOL/DATETIME are inlined directly. */
+    bool needs_param = (v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
+                        v->type == CORM_JSONB || v->type == CORM_BLOB);
+    if (!needs_param) {
+        return 0;
+    }
+    corm_value_t param;
+    if (!expr_value_deep_copy(&param, v)) {
+        return -1;
+    }
+    if (q->param_count >= q->param_cap) {
+        int           new_cap = q->param_cap == 0 ? 8 : q->param_cap * 2;
+        corm_value_t* np =
+            (corm_value_t*)corm_realloc(q->params, (size_t)new_cap * sizeof(corm_value_t));
+        if (!np) {
+            expr_value_free(&param);
+            return -1;
+        }
+        q->params = np;
+        q->param_cap = new_cap;
+    }
+    q->params[q->param_count++] = param;
+    return 1;
+}
+
+static int
 expr_collect_params(const corm_expr_t* e, corm_query_t* q)
 {
     if (!e || !q) {
@@ -454,62 +598,18 @@ expr_collect_params(const corm_expr_t* e, corm_query_t* q)
     switch (e->type) {
     case CORM_EXPR_COLUMN:
         break;
-    case CORM_EXPR_LITERAL: {
-        const corm_value_t* v = &e->data.lit.value;
-        if (!v->is_null) {
-            /* Only bind params for types rendered as placeholders.
-             * INT/INT64/FLOAT/DOUBLE/BOOL/DATETIME are inlined directly. */
-            bool needs_param =
-                (v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
-                 v->type == CORM_JSONB || v->type == CORM_BLOB);
-            if (!needs_param) {
-                break;
+    case CORM_EXPR_LITERAL:
+        count = expr_collect_value(&e->data.lit.value, q);
+        break;
+    case CORM_EXPR_LIST:
+        for (int i = 0; i < e->data.list.count; i++) {
+            int c = expr_collect_value(&e->data.list.items[i], q);
+            if (c < 0) {
+                return -1;
             }
-            corm_value_t param;
-            param.type = v->type;
-            param.is_null = false;
-            param.v = v->v;
-            /* Deep-copy text/blob into query param storage */
-            if (v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
-                v->type == CORM_JSONB) {
-                if (v->v.s) {
-                    param.v.s = corm_strdup(v->v.s);
-                    if (!param.v.s) {
-                        return -1;
-                    }
-                }
-            } else if (v->type == CORM_BLOB && v->v.blob.data) {
-                void* copy = corm_malloc(v->v.blob.len);
-                if (!copy) {
-                    return -1;
-                }
-                memcpy(copy, v->v.blob.data, v->v.blob.len);
-                param.v.blob.data = copy;
-                param.v.blob.len = v->v.blob.len;
-            }
-            /* Append to query params */
-            if (q->param_count >= q->param_cap) {
-                int           new_cap = q->param_cap == 0 ? 8 : q->param_cap * 2;
-                corm_value_t* np =
-                    (corm_value_t*)corm_realloc(q->params, (size_t)new_cap * sizeof(corm_value_t));
-                if (!np) {
-                    if (param.type == CORM_BLOB) {
-                        corm_free(param.v.blob.data);
-                    } else {
-                        corm_free(param.v.s);
-                    }
-                    return -1;
-                }
-                q->params = np;
-                q->param_cap = new_cap;
-            }
-            q->params[q->param_count++] = param;
-            count = 1;
-        } else {
-            count = 0; /* NULL literal — no param */
+            count += c;
         }
         break;
-    }
     case CORM_EXPR_BINOP: {
         int lc = expr_collect_params(e->data.bin.left, q);
         if (lc < 0) {
@@ -564,24 +664,29 @@ corm_expr_clone(const corm_expr_t* src)
         break;
     case CORM_EXPR_LITERAL:
         dst->data.lit.type = src->data.lit.type;
-        dst->data.lit.value = src->data.lit.value;
-        if ((src->data.lit.value.type == CORM_TEXT || src->data.lit.value.type == CORM_STRING ||
-             src->data.lit.value.type == CORM_JSON || src->data.lit.value.type == CORM_JSONB) &&
-            src->data.lit.value.v.s) {
-            dst->data.lit.value.v.s = corm_strdup(src->data.lit.value.v.s);
-            if (!dst->data.lit.value.v.s) {
+        if (!expr_value_deep_copy(&dst->data.lit.value, &src->data.lit.value)) {
+            corm_free(dst);
+            return NULL;
+        }
+        break;
+    case CORM_EXPR_LIST:
+        dst->data.list.type = CORM_EXPR_LIST;
+        dst->data.list.count = src->data.list.count;
+        dst->data.list.items = NULL;
+        if (src->data.list.count > 0 && src->data.list.items) {
+            dst->data.list.items =
+                (corm_value_t*)corm_calloc((size_t)src->data.list.count, sizeof(corm_value_t));
+            if (!dst->data.list.items) {
                 corm_free(dst);
                 return NULL;
             }
-        } else if (src->data.lit.value.type == CORM_BLOB && src->data.lit.value.v.blob.data) {
-            dst->data.lit.value.v.blob.data = (uint8_t*)corm_malloc(src->data.lit.value.v.blob.len);
-            if (!dst->data.lit.value.v.blob.data) {
-                corm_free(dst);
-                return NULL;
+            for (int i = 0; i < src->data.list.count; i++) {
+                if (!expr_value_deep_copy(&dst->data.list.items[i], &src->data.list.items[i])) {
+                    dst->data.list.count = i;
+                    expr_free_node(dst);
+                    return NULL;
+                }
             }
-            memcpy(dst->data.lit.value.v.blob.data,
-                   src->data.lit.value.v.blob.data,
-                   src->data.lit.value.v.blob.len);
         }
         break;
     case CORM_EXPR_BINOP:

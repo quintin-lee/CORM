@@ -68,6 +68,201 @@ corm_query_new(corm_t* db, corm_model_t* model)
     return q;
 }
 
+static void
+query_clear_set_items(corm_query_t* q)
+{
+    for (int i = 0; i < q->set_count; i++) {
+        corm_free(q->set_items[i].field);
+        corm_param_free(&q->set_items[i].value);
+    }
+    q->set_count = 0;
+}
+
+static void
+query_clear_order_items(corm_query_t* q)
+{
+    for (int i = 0; i < q->order_count; i++) {
+        corm_free(q->order_items[i].field);
+    }
+    q->order_count = 0;
+}
+
+static void
+query_clear_select_fields(corm_query_t* q)
+{
+    for (int i = 0; i < q->select_field_count; i++) {
+        corm_free(q->select_fields[i]);
+    }
+    q->select_field_count = 0;
+}
+
+static void
+query_append_set_item(corm_query_t* q, const char* field, corm_value_t val)
+{
+    if (q->set_count >= q->set_cap) {
+        int              new_cap = q->set_cap == 0 ? 8 : q->set_cap * 2;
+        corm_set_item_t* next =
+            (corm_set_item_t*)corm_realloc(q->set_items, (size_t)new_cap * sizeof(corm_set_item_t));
+        if (!next) {
+            return;
+        }
+        q->set_items = next;
+        q->set_cap = new_cap;
+    }
+    char* field_copy = corm_strdup(field);
+    if (!field_copy) {
+        return;
+    }
+    corm_value_t val_copy = val;
+    corm_param_deep_copy(&val_copy);
+    q->set_items[q->set_count].field = field_copy;
+    q->set_items[q->set_count].value = val_copy;
+    q->set_count++;
+}
+
+static void
+query_parse_order_clause(corm_query_t* q, const char* order)
+{
+    if (!order || !*order) {
+        return;
+    }
+    const char* p = order;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
+        const char* seg_start = p;
+        while (*p && *p != ',') {
+            p++;
+        }
+        const char* seg_end = p;
+        while (seg_end > seg_start && (seg_end[-1] == ' ' || seg_end[-1] == '\t')) {
+            seg_end--;
+        }
+        const char* id_end = seg_start;
+        while (id_end < seg_end && *id_end != ' ' && *id_end != '\t') {
+            id_end++;
+        }
+        size_t id_len = (size_t)(id_end - seg_start);
+        if (id_len == 0 || id_len >= 128) {
+            continue;
+        }
+        char id_buf[128];
+        memcpy(id_buf, seg_start, id_len);
+        id_buf[id_len] = '\0';
+        if (!corm_is_valid_identifier(id_buf)) {
+            continue;
+        }
+        bool        is_desc = false;
+        const char* dir = id_end;
+        while (dir < seg_end && (*dir == ' ' || *dir == '\t')) {
+            dir++;
+        }
+        if (dir < seg_end) {
+            size_t dir_len = (size_t)(seg_end - dir);
+            if (dir_len == 4 && (dir[0] == 'D' || dir[0] == 'd') &&
+                (dir[1] == 'E' || dir[1] == 'e') && (dir[2] == 'S' || dir[2] == 's') &&
+                (dir[3] == 'C' || dir[3] == 'c')) {
+                is_desc = true;
+            }
+        }
+        if (q->order_count >= q->order_cap) {
+            int                new_cap = q->order_cap == 0 ? 4 : q->order_cap * 2;
+            corm_order_item_t* next = (corm_order_item_t*)corm_realloc(
+                q->order_items, (size_t)new_cap * sizeof(corm_order_item_t));
+            if (!next) {
+                return;
+            }
+            q->order_items = next;
+            q->order_cap = new_cap;
+        }
+        char* copy = corm_strdup(id_buf);
+        if (!copy) {
+            return;
+        }
+        q->order_items[q->order_count].field = copy;
+        q->order_items[q->order_count].desc = is_desc;
+        q->order_count++;
+    }
+}
+
+static void
+query_parse_select_fields(corm_query_t* q, const char* columns)
+{
+    query_clear_select_fields(q);
+    if (!columns || !*columns || strcmp(columns, "*") == 0) {
+        return;
+    }
+    const char* p = columns;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
+        const char* start = p;
+        while (*p && *p != ',') {
+            p++;
+        }
+        const char* end = p;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) {
+            end--;
+        }
+        size_t len = (size_t)(end - start);
+        if (len == 0 || len >= 128) {
+            query_clear_select_fields(q);
+            return;
+        }
+        char id_buf[128];
+        memcpy(id_buf, start, len);
+        id_buf[len] = '\0';
+        if (!corm_is_valid_identifier(id_buf)) {
+            query_clear_select_fields(q);
+            return;
+        }
+        if (q->select_field_count >= q->select_field_cap) {
+            int    new_cap = q->select_field_cap == 0 ? 8 : q->select_field_cap * 2;
+            char** next = (char**)corm_realloc(q->select_fields, (size_t)new_cap * sizeof(char*));
+            if (!next) {
+                return;
+            }
+            q->select_fields = next;
+            q->select_field_cap = new_cap;
+        }
+        char* copy = corm_strdup(id_buf);
+        if (!copy) {
+            return;
+        }
+        q->select_fields[q->select_field_count++] = copy;
+    }
+}
+
+void
+corm_query_free_structured_fields(corm_query_t* q)
+{
+    if (!q) {
+        return;
+    }
+    query_clear_set_items(q);
+    corm_free(q->set_items);
+    q->set_items = NULL;
+    q->set_cap = 0;
+
+    query_clear_order_items(q);
+    corm_free(q->order_items);
+    q->order_items = NULL;
+    q->order_cap = 0;
+
+    query_clear_select_fields(q);
+    corm_free(q->select_fields);
+    q->select_fields = NULL;
+    q->select_field_cap = 0;
+}
+
 void
 corm_query_free(corm_query_t* q)
 {
@@ -89,6 +284,7 @@ corm_query_free(corm_query_t* q)
         corm_param_free(&q->params[i]);
     }
     corm_free(q->params);
+    corm_query_free_structured_fields(q);
     corm_free(q);
 }
 
@@ -102,11 +298,16 @@ corm_query_reset(corm_query_t* q)
     q->limit = 0;
     q->offset = 0;
     q->distinct = false;
+    q->unscoped = false;
+    q->no_cache = false;
     q->preload_rel[0] = '\0';
     for (int i = 0; i < q->param_count; i++) {
         corm_param_free(&q->params[i]);
     }
     q->param_count = 0;
+    query_clear_set_items(q);
+    query_clear_order_items(q);
+    query_clear_select_fields(q);
     corm_strbuf_clear(&q->select_cols);
     corm_strbuf_clear(&q->where);
     corm_strbuf_clear(&q->order);
@@ -131,8 +332,12 @@ corm_query_op(corm_query_t* q, corm_query_op_t op)
 corm_query_t*
 corm_query_select(corm_query_t* q, const char* columns)
 {
+    if (!q) {
+        return NULL;
+    }
     corm_strbuf_clear(&q->select_cols);
     corm_strbuf_append(&q->select_cols, columns);
+    query_parse_select_fields(q, columns);
     return q;
 }
 
@@ -348,6 +553,16 @@ corm_query_unscoped(corm_query_t* q)
 }
 
 corm_query_t*
+corm_query_no_cache(corm_query_t* q)
+{
+    if (!q) {
+        return NULL;
+    }
+    q->no_cache = true;
+    return q;
+}
+
+corm_query_t*
 corm_query_join(corm_query_t* q, const char* join_clause)
 {
     if (q->joins.len > 0) {
@@ -360,10 +575,14 @@ corm_query_join(corm_query_t* q, const char* join_clause)
 corm_query_t*
 corm_query_order(corm_query_t* q, const char* order)
 {
+    if (!q || !order) {
+        return q;
+    }
     if (q->order.len > 0) {
         corm_strbuf_append(&q->order, ", ");
     }
     corm_strbuf_append(&q->order, order);
+    query_parse_order_clause(q, order);
     return q;
 }
 
@@ -430,6 +649,7 @@ corm_query_set(corm_query_t* q, const char* field, corm_value_t val)
     corm_strbuf_append(&q->set_clause, field);
     corm_strbuf_append(&q->set_clause, " = ?");
     corm_query_bind(q, val);
+    query_append_set_item(q, field, val);
     return q;
 }
 
@@ -440,6 +660,7 @@ corm_query_set_raw(corm_query_t* q, const char* clause)
         return q;
     }
     corm_strbuf_clear(&q->set_clause);
+    query_clear_set_items(q);
     if (clause) {
         corm_strbuf_append(&q->set_clause, clause);
     }
@@ -452,6 +673,7 @@ corm_query_set_expr(corm_query_t* q, const char* field, const char* expr)
     if (!q || !field || !corm_is_valid_identifier(field)) {
         return q;
     }
+    query_clear_set_items(q);
     if (q->set_clause.len > 0) {
         corm_strbuf_append(&q->set_clause, ", ");
     }

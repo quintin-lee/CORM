@@ -190,6 +190,7 @@ corm_is_valid_identifier(const char* name)
 
 corm_err_t corm_update_internal(corm_query_t* q, int* affected, void* record);
 corm_err_t corm_delete_internal(corm_query_t* q, int* affected, void* record);
+void       corm_query_free_structured_fields(corm_query_t* q);
 
 /** Bind parameter values from an expression tree into query params.
  *  Returns number of params bound, or -1 on OOM. */
