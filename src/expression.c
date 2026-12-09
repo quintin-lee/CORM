@@ -9,7 +9,7 @@
 static corm_expr_t*
 expr_alloc(void)
 {
-    return (corm_expr_t*)corm_malloc(sizeof(corm_expr_t));
+    return (corm_expr_t*)corm_calloc(1, sizeof(corm_expr_t));
 }
 
 static void
@@ -46,6 +46,9 @@ expr_free_node(corm_expr_t* e)
 corm_expr_t*
 corm_expr_column(const char* name)
 {
+    if (!name || !corm_is_valid_identifier(name)) {
+        return NULL;
+    }
     corm_expr_t* e = expr_alloc();
     if (!e) {
         return NULL;
@@ -230,6 +233,7 @@ corm_expr_not(corm_expr_t* op)
     }
     e->type = CORM_EXPR_NOT;
     e->data.unop.type = CORM_EXPR_NOT;
+    e->data.unop.op = CORM_EXPR_UNOP_IS_NULL;
     e->data.unop.operand = op;
     return e;
 }
@@ -300,7 +304,11 @@ expr_render(const corm_expr_t* e, corm_strbuf_t* sql, corm_backend_type_t bt, in
                 corm_strbuf_appendf(sql, "%g", v->v.f);
                 break;
             case CORM_BOOL:
-                corm_strbuf_append(sql, v->v.b ? "1" : "0");
+                if (bt == CORM_BACKEND_POSTGRES) {
+                    corm_strbuf_append(sql, v->v.b ? "TRUE" : "FALSE");
+                } else {
+                    corm_strbuf_append(sql, v->v.b ? "1" : "0");
+                }
                 break;
             case CORM_TEXT:
             case CORM_STRING:
@@ -372,12 +380,17 @@ expr_render(const corm_expr_t* e, corm_strbuf_t* sql, corm_backend_type_t bt, in
         corm_strbuf_append(sql, ")");
         break;
     }
-    case CORM_EXPR_UNOP:
     case CORM_EXPR_NOT: {
-        corm_err_t err;
-        if (e->type == CORM_EXPR_NOT) {
-            corm_strbuf_append(sql, "NOT ");
+        corm_strbuf_append(sql, "NOT (");
+        corm_err_t err = expr_render(e->data.unop.operand, sql, bt, param_idx);
+        if (err) {
+            return err;
         }
+        corm_strbuf_append(sql, ")");
+        break;
+    }
+    case CORM_EXPR_UNOP: {
+        corm_err_t err;
         switch (e->data.unop.op) {
         case CORM_EXPR_UNOP_IS_NULL:
             corm_strbuf_append(sql, "(");
@@ -497,13 +510,18 @@ expr_collect_params(const corm_expr_t* e, corm_query_t* q)
         }
         break;
     }
-    case CORM_EXPR_BINOP:
-        count += expr_collect_params(e->data.bin.left, q);
-        if (count < 0) {
+    case CORM_EXPR_BINOP: {
+        int lc = expr_collect_params(e->data.bin.left, q);
+        if (lc < 0) {
             return -1;
         }
-        count += expr_collect_params(e->data.bin.right, q);
+        int rc = expr_collect_params(e->data.bin.right, q);
+        if (rc < 0) {
+            return -1;
+        }
+        count = lc + rc;
         break;
+    }
     case CORM_EXPR_UNOP:
     case CORM_EXPR_NOT:
         count = expr_collect_params(e->data.unop.operand, q);

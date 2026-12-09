@@ -97,7 +97,7 @@ extern corm_err_t corm_tx_rollback_to(corm_tx_t* tx, const char* name);
 /** Release (forget) a named savepoint. */
 extern corm_err_t corm_tx_release_savepoint(corm_tx_t* tx, const char* name);
 
-/** Free a transaction context. Does NOT commit or rollback. */
+/** Free a transaction context. Automatically rolls back if still uncommitted. */
 extern void corm_tx_free(corm_tx_t* tx);
 
 #if defined(__GNUC__) || defined(__clang__)

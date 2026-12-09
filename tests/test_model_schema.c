@@ -582,6 +582,32 @@ test_field_count_null(void)
     PASS();
 }
 
+static void
+test_json_comma_nested_and_escapes(void)
+{
+    TEST("corm_model_from_json handles commas, nested objects, trailing backslash, escapes");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+
+    /* Value containing comma and brace before target field 'age' */
+    const char* json1 = "{\"bio\": \"hello, } world\", \"extra\": {\"k\": \"v, }\"}, \"age\": 42, "
+                        "\"name\": \"A\\b\\f\\/B\"}";
+    assert(corm_model_from_json(&schema_user_model, &u, json1) == CORM_OK);
+    assert(u.age == 42);
+    assert(strcmp(u.name, "A\b\f/B") == 0);
+    corm_free(u.bio);
+
+    /* Truncated trailing backslash must not over-read */
+    memset(&u, 0, sizeof(u));
+    const char* bad_json = "{\"name\":\"abc\\";
+    assert(corm_model_from_json(&schema_user_model, &u, bad_json) == CORM_OK);
+
+    /* OpenAPI small buffer with description must return BOUNDS without overflow */
+    char small[40];
+    assert(corm_model_to_openapi(&schema_user_model, small, sizeof(small)) == CORM_ERR_BOUNDS);
+    PASS();
+}
+
 /* ── Main ── */
 
 int
@@ -620,6 +646,7 @@ main(int argc, char** argv)
     test_model_to_openapi();
     test_model_to_openapi_small_buf();
     test_model_to_openapi_null();
+    test_json_comma_nested_and_escapes();
 
     printf("\nResults: %d passed, %d failed out of %d\n",
            tests_passed,

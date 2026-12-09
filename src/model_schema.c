@@ -191,9 +191,13 @@ json_parse_token(const char* s)
         s++;
         while (*s && *s != '"') {
             if (*s == '\\') {
+                if (s[1] == '\0') {
+                    return t; /* truncated escape */
+                }
+                s += 2;
+            } else {
                 s++;
             }
-            s++;
         }
         if (*s == '"') {
             t.type = JSON_STRING;
@@ -272,9 +276,13 @@ json_find_key(const char* json, const char* key)
         p++;
         while (*p && *p != '"') {
             if (*p == '\\') {
+                if (p[1] == '\0') {
+                    return (json_token_t){JSON_ERROR, NULL, 0};
+                }
+                p += 2;
+            } else {
                 p++;
             }
-            p++;
         }
         if (*p != '"') {
             return (json_token_t){JSON_ERROR, NULL, 0};
@@ -290,33 +298,56 @@ json_find_key(const char* json, const char* key)
             p++;
             return json_parse_token(p);
         }
-        /* key not matched — advance past closing quote of key, then skip value */
+        /* key not matched — advance past closing quote, colon, and value */
         p++; /* skip closing '"' of key */
+        p = json_skip_ws(p);
+        if (*p != ':') {
+            return (json_token_t){JSON_ERROR, NULL, 0};
+        }
+        p++;
+        p = json_skip_ws(p);
         /* skip value */
         if (*p == '"') {
             p++;
             while (*p && *p != '"') {
                 if (*p == '\\') {
+                    if (p[1] == '\0') {
+                        return (json_token_t){JSON_ERROR, NULL, 0};
+                    }
+                    p += 2;
+                } else {
                     p++;
                 }
-                p++;
             }
-            if (*p) {
+            if (*p == '"') {
                 p++;
             }
         } else if (*p == '{' || *p == '[') {
-            /* skip nested — find matching close */
+            /* skip nested — track strings so braces inside strings don't skew depth */
             char open = *p;
             char close = (open == '{') ? '}' : ']';
             int  depth = 1;
+            bool in_str = false;
             p++;
             while (*p && depth > 0) {
-                if (*p == open) {
-                    depth++;
-                } else if (*p == close) {
-                    depth--;
-                } else if (*p == '\\') {
-                    p++;
+                if (in_str) {
+                    if (*p == '\\') {
+                        if (p[1] == '\0') {
+                            return (json_token_t){JSON_ERROR, NULL, 0};
+                        }
+                        p += 2;
+                        continue;
+                    } else if (*p == '"') {
+                        in_str = false;
+                    }
+                } else {
+                    if (*p == '"') {
+                        in_str = true;
+                    } else if (*p == open) {
+                        depth++;
+                    } else if (*p == close) {
+                        depth--;
+                    }
                 }
                 p++;
             }
@@ -430,8 +461,10 @@ corm_field_decode(const corm_field_t* field, void* record, const char* src)
         *(double*)ptr = atof(src);
         break;
     case CORM_STRING:
-        strncpy((char*)ptr, src, field->size - 1);
-        ((char*)ptr)[field->size - 1] = '\0';
+        if (field->size > 0) {
+            strncpy((char*)ptr, src, field->size - 1);
+            ((char*)ptr)[field->size - 1] = '\0';
+        }
         break;
     case CORM_TEXT: {
         char* old = *(char**)ptr;
@@ -669,6 +702,18 @@ corm_model_from_json(const corm_model_t* model, void* record, const char* json)
                         buf[di++] = '\\';
                         si++;
                         break;
+                    case 'b':
+                        buf[di++] = '\b';
+                        si++;
+                        break;
+                    case 'f':
+                        buf[di++] = '\f';
+                        si++;
+                        break;
+                    case '/':
+                        buf[di++] = '/';
+                        si++;
+                        break;
                     case 'n':
                         buf[di++] = '\n';
                         si++;
@@ -749,7 +794,7 @@ corm_model_from_json(const corm_model_t* model, void* record, const char* json)
 int
 corm_model_to_proto(const corm_model_t* model, char* buf, size_t bufsz)
 {
-    if (!model) {
+    if (!model || !model->table_name) {
         return -1;
     }
 
@@ -789,7 +834,7 @@ corm_model_to_proto(const corm_model_t* model, char* buf, size_t bufsz)
     }
 
     int written = snprintf(buf, bufsz, "message %s {\n", msg_name);
-    if ((size_t)written >= bufsz) {
+    if (written < 0 || (size_t)written >= bufsz) {
         return -1;
     }
     char*  p = buf + written;
@@ -878,8 +923,14 @@ corm_model_to_openapi(const corm_model_t* model, char* buf, size_t bufsz)
             }
             p += n;
             remaining -= (size_t)n;
-            json_escape(p, f->description, strlen(f->description));
-            p += strlen(p);
+            size_t desc_len = strlen(f->description);
+            size_t esc_len = json_escape_len(f->description, desc_len);
+            if (esc_len + 2 >= remaining) {
+                return CORM_ERR_BOUNDS;
+            }
+            json_escape(p, f->description, desc_len);
+            p += esc_len;
+            remaining -= esc_len;
             n = snprintf(p, remaining, "\"");
             if (n < 0 || (size_t)n >= remaining) {
                 return CORM_ERR_BOUNDS;

@@ -520,6 +520,7 @@ struct corm_tx {
     int     depth;    /**< Nesting depth at creation time */
     int     sp_idx;   /**< Index of the auto-savepoint for this level */
     int     sp_count; /**< Named savepoints created within this context */
+    bool    finished; /**< True once committed or rolled back */
 };
 
 corm_err_t
@@ -544,6 +545,7 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
     tx->depth = db->tx_depth;
     tx->sp_idx = -1;
     tx->sp_count = 0;
+    tx->finished = false;
 
     if (db->tx_depth == 0) {
         /* Top-level: issue BEGIN */
@@ -579,6 +581,9 @@ corm_tx_commit(corm_tx_t* tx)
     if (!tx || !tx->db) {
         return CORM_ERR_NULL;
     }
+    if (tx->finished) {
+        return CORM_ERR_TX;
+    }
     corm_t* db = tx->db;
 
     pthread_mutex_lock(&db->backend_lock);
@@ -600,8 +605,8 @@ corm_tx_commit(corm_tx_t* tx)
             db->sp_seq = 0;
         }
     }
+    tx->finished = true;
     pthread_mutex_unlock(&db->backend_lock);
-    corm_free(tx);
     return err;
 }
 
@@ -610,6 +615,9 @@ corm_tx_rollback(corm_tx_t* tx)
 {
     if (!tx || !tx->db) {
         return CORM_ERR_NULL;
+    }
+    if (tx->finished) {
+        return CORM_ERR_TX;
     }
     corm_t* db = tx->db;
 
@@ -635,8 +643,8 @@ corm_tx_rollback(corm_tx_t* tx)
             db->sp_seq = 0;
         }
     }
+    tx->finished = true;
     pthread_mutex_unlock(&db->backend_lock);
-    corm_free(tx);
     return err;
 }
 
@@ -681,10 +689,9 @@ corm_tx_free(corm_tx_t* tx)
     if (!tx) {
         return;
     }
-    /* If still active (depth > 0), rollback to clean up */
-    if (tx->db && tx->db->tx_depth > 0) {
+    /* If uncommitted (still active), roll back to clean up */
+    if (!tx->finished && tx->db && tx->db->tx_depth > 0) {
         corm_tx_rollback(tx);
-        return;
     }
     corm_free(tx);
 }

@@ -226,6 +226,8 @@ test_tx_nested_transaction(void)
     assert(tx != NULL);
     corm_exec(db, "INSERT INTO t (val) VALUES (1)");
     assert(corm_tx_commit(tx) == CORM_OK);
+    assert(corm_tx_commit(tx) == CORM_ERR_TX); /* double commit refused */
+    corm_tx_free(tx);
 
     /* Verify data persisted */
     corm_result_t* r = NULL;
@@ -249,6 +251,7 @@ test_tx_nested_rollback(void)
     assert(corm_tx_begin(db, &tx) == CORM_OK);
     corm_exec(db, "INSERT INTO t (val) VALUES (1)");
     assert(corm_tx_rollback(tx) == CORM_OK);
+    corm_tx_free(tx);
 
     /* Verify data was rolled back */
     corm_result_t* r = NULL;
@@ -277,6 +280,7 @@ test_tx_nested_savepoint(void)
     assert(corm_tx_begin(db, &inner) == CORM_OK);
     corm_exec(db, "INSERT INTO t (val) VALUES (2)");
     assert(corm_tx_rollback(inner) == CORM_OK); /* rolls back only the insert(2) */
+    corm_tx_free(inner);
 
     /* Inner is freed, outer still active — should see only row 1 */
     corm_result_t* r = NULL;
@@ -285,6 +289,7 @@ test_tx_nested_savepoint(void)
     corm_result_release(r);
 
     assert(corm_tx_commit(outer) == CORM_OK);
+    corm_tx_free(outer);
     corm_close(db);
     PASS();
 }
@@ -325,6 +330,9 @@ test_tx_nested_multi_level(void)
 
     corm_err_t err1 = corm_tx_commit(l1); /* commit level 1 */
     assert(err1 == CORM_OK);
+    corm_tx_free(l3);
+    corm_tx_free(l2);
+    corm_tx_free(l1);
 
     /* Should see rows 1 and 2, but not 3 */
     corm_result_t* r = NULL;
@@ -353,6 +361,38 @@ test_tx_nested_savepoint_named(void)
     assert(corm_tx_rollback_to(tx, "sp_a") == CORM_OK);
     assert(corm_tx_release_savepoint(tx, "sp_a") == CORM_OK);
     assert(corm_tx_commit(tx) == CORM_OK);
+    corm_tx_free(tx);
+
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT count(*) FROM t", &r) == CORM_OK);
+    assert(r != NULL && corm_result_int(r, 0, 0) == 1);
+    corm_result_release(r);
+    corm_close(db);
+    PASS();
+}
+
+static void
+test_tx_auto_raii(void)
+{
+    TEST("CORM_AUTO_TX safe on commit and auto-rollbacks on drop");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)");
+
+    /* Committed CORM_AUTO_TX must not double-free on scope exit */
+    {
+        CORM_AUTO_TX tx = NULL;
+        assert(corm_tx_begin(db, &tx) == CORM_OK);
+        assert(corm_exec(db, "INSERT INTO t (val) VALUES (10)") == CORM_OK);
+        assert(corm_tx_commit(tx) == CORM_OK);
+    }
+
+    /* Uncommitted CORM_AUTO_TX must auto-rollback on scope exit */
+    {
+        CORM_AUTO_TX tx = NULL;
+        assert(corm_tx_begin(db, &tx) == CORM_OK);
+        assert(corm_exec(db, "INSERT INTO t (val) VALUES (20)") == CORM_OK);
+    }
 
     corm_result_t* r = NULL;
     assert(corm_raw(db, "SELECT count(*) FROM t", &r) == CORM_OK);
@@ -395,6 +435,7 @@ main(void)
     test_tx_nested_savepoint();
     test_tx_nested_multi_level();
     test_tx_nested_savepoint_named();
+    test_tx_auto_raii();
     test_tx_null_safety();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);

@@ -612,6 +612,69 @@ test_expr_pg_placeholders(void)
     PASS();
 }
 
+static void
+test_expr_not_and_update_delete(void)
+{
+    TEST("corm_expr_not and expr_where in update/delete");
+    assert(corm_expr_column(NULL) == NULL);
+    assert(corm_expr_column("bad;col") == NULL);
+
+    /* Render NOT (...) */
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    corm_expr_t* not_expr =
+        corm_expr_not(corm_expr_eq(corm_expr_column("name"), corm_expr_text("Bob")));
+    int pi = 0;
+    assert(corm_expr_render(not_expr, &sql, CORM_BACKEND_SQLITE, &pi) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "NOT (") != NULL);
+    corm_strbuf_free(&sql);
+    corm_expr_free(not_expr);
+
+    /* Live SQLite UPDATE and DELETE with expr_where must affect ONLY matched row */
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_exec(db,
+              "CREATE TABLE test_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, "
+              "age INTEGER)");
+    corm_exec(db, "INSERT INTO test_users (name, age) VALUES ('Alice', 30)");
+    corm_exec(db, "INSERT INTO test_users (name, age) VALUES ('Bob', 20)");
+    corm_exec(db, "INSERT INTO test_users (name, age) VALUES ('Carol', 40)");
+
+    /* UPDATE with expr_where (also exercises SET + expr_where param order) */
+    corm_query_t* uq = corm_query_new(db, &test_user_model);
+    corm_query_set(uq, "age", (corm_value_t){.type = CORM_INT, .v.i = 99});
+    corm_query_where_expr(
+        uq, corm_expr_not(corm_expr_ne(corm_expr_column("name"), corm_expr_text("Bob"))));
+    int affected = 0;
+    assert(corm_update(uq, &affected) == CORM_OK);
+    assert(affected == 1);
+    corm_query_free(uq);
+
+    /* Verify Alice and Carol were NOT updated */
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT age FROM test_users ORDER BY id", &r) == CORM_OK);
+    assert(r->row_count == 3);
+    assert(corm_result_int(r, 0, 0) == 30);
+    assert(corm_result_int(r, 1, 0) == 99);
+    assert(corm_result_int(r, 2, 0) == 40);
+    corm_result_release(r);
+
+    /* DELETE with expr_where must NOT delete whole table */
+    corm_query_t* dq = corm_query_new(db, &test_user_model);
+    corm_query_where_expr(dq, corm_expr_eq(corm_expr_column("name"), corm_expr_text("Bob")));
+    affected = 0;
+    assert(corm_delete(dq, &affected) == CORM_OK);
+    assert(affected == 1);
+    corm_query_free(dq);
+
+    assert(corm_raw(db, "SELECT count(*) FROM test_users", &r) == CORM_OK);
+    assert(corm_result_int(r, 0, 0) == 2);
+    corm_result_release(r);
+
+    corm_close(db);
+    PASS();
+}
+
 /* ── Main ── */
 
 int
@@ -631,6 +694,7 @@ main(void)
     test_expr_basic();
     test_expr_query_integration();
     test_expr_pg_placeholders();
+    test_expr_not_and_update_delete();
 
     printf("\n=== Results: %d passed, %d failed ===\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

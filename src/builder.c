@@ -150,15 +150,20 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             if (sd) {
                 corm_strbuf_append(sql, "(");
             }
-            int pi = 0;
-            corm_expr_render(q->expr_where, sql, bt, &pi);
+            int        pi = 0;
+            corm_err_t rerr = corm_expr_render(q->expr_where, sql, bt, &pi);
+            if (rerr != CORM_OK) {
+                return rerr;
+            }
             if (sd) {
                 corm_strbuf_append(sql, ") AND ");
                 qident(sql, bt, sd->name);
                 corm_strbuf_append(sql, " IS NULL");
             }
             drop_tail_params(q, count_expr_params(q->expr_where));
-            corm_expr_bind_params(q->expr_where, q);
+            if (corm_expr_bind_params(q->expr_where, q) < 0) {
+                return CORM_ERR_NOMEM;
+            }
         } else if (q->where.len > 0) {
             corm_strbuf_append(sql, " WHERE ");
             if (sd) {
@@ -290,7 +295,7 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                 count++;
             }
         }
-        if (q->where.len > 0) {
+        if (q->expr_where || q->where.len > 0) {
             int where_offset;
             if (q->set_clause.len > 0) {
                 const char* s = corm_strbuf_cstr(&q->set_clause);
@@ -311,7 +316,22 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                 where_offset = n;
             }
             corm_strbuf_append(sql, " WHERE ");
-            append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), where_offset);
+            if (q->expr_where) {
+                int        pi = where_offset;
+                corm_err_t rerr = corm_expr_render(q->expr_where, sql, bt, &pi);
+                if (rerr != CORM_OK) {
+                    return rerr;
+                }
+                int expr_params = count_expr_params(q->expr_where);
+                if (expr_params > 0 && q->param_count >= where_offset + expr_params) {
+                    drop_tail_params(q, expr_params);
+                }
+                if (corm_expr_bind_params(q->expr_where, q) < 0) {
+                    return CORM_ERR_NOMEM;
+                }
+            } else {
+                append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), where_offset);
+            }
         }
         if (q->returning.len > 0) {
             corm_strbuf_appendf(sql, " RETURNING %s", corm_strbuf_cstr(&q->returning));
@@ -321,7 +341,18 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
     case CORM_OP_DELETE: {
         corm_strbuf_append(sql, "DELETE FROM ");
         qident(sql, bt, q->model->table_name);
-        if (q->where.len > 0) {
+        if (q->expr_where) {
+            corm_strbuf_append(sql, " WHERE ");
+            int        pi = 0;
+            corm_err_t rerr = corm_expr_render(q->expr_where, sql, bt, &pi);
+            if (rerr != CORM_OK) {
+                return rerr;
+            }
+            drop_tail_params(q, count_expr_params(q->expr_where));
+            if (corm_expr_bind_params(q->expr_where, q) < 0) {
+                return CORM_ERR_NOMEM;
+            }
+        } else if (q->where.len > 0) {
             corm_strbuf_append(sql, " WHERE ");
             append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), 0);
         }
