@@ -116,46 +116,52 @@ corm_future_worker(void* arg)
     corm_future_t*  f = (corm_future_t*)arg;
     corm_query_t*   q = f->query_copy;
     corm_backend_t* bt = q->db ? q->db->backend : NULL;
+    corm_err_t      err = CORM_OK;
+    corm_result_t*  res = NULL;
+    int64_t         affected = 0;
+
     if (!bt) {
-        f->err = CORM_ERR_NULL;
+        err = CORM_ERR_NULL;
         goto done;
     }
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
     corm_backend_type_t bt_type = q->db ? q->db->backend->type : CORM_BACKEND_SQLITE;
-    f->err = corm_build_sql(q, &sql, bt_type);
-    if (f->err != CORM_OK) {
+    err = corm_build_sql(q, &sql, bt_type);
+    if (err != CORM_OK) {
         corm_strbuf_free(&sql);
         goto done;
     }
 
-    if (f->params_copy && f->param_count > 0) {
-    }
+    /* Sync params back to f in case corm_build_sql -> corm_expr_bind_params
+     * reallocated q->params or appended expression literal bindings. */
+    f->params_copy = q->params;
+    f->param_count = q->param_count;
+
     switch (q->op) {
     case CORM_OP_SELECT:
-        f->err =
-            bt->query(q->db, corm_strbuf_cstr(&sql), f->params_copy, f->param_count, &f->result);
+        err = bt->query(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, &res);
         break;
     case CORM_OP_INSERT:
-        f->err = bt->exec(q->db, corm_strbuf_cstr(&sql), f->params_copy, f->param_count);
-        f->affected_rows = f->err == CORM_OK ? 1 : 0;
+        err = bt->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
+        affected = err == CORM_OK ? 1 : 0;
         break;
     case CORM_OP_UPDATE:
     case CORM_OP_DELETE: {
         pthread_mutex_lock(&q->db->backend_lock);
         int got_affected = 0;
         if (bt->exec2 != NULL) {
-            f->err = bt->exec2(
-                q->db, corm_strbuf_cstr(&sql), f->params_copy, f->param_count, NULL, &got_affected);
+            err = bt->exec2(
+                q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, NULL, &got_affected);
         } else {
-            f->err = bt->exec(q->db, corm_strbuf_cstr(&sql), f->params_copy, f->param_count);
-            if (f->err == CORM_OK && q->db) {
+            err = bt->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
+            if (err == CORM_OK && q->db) {
                 got_affected = q->db->backend->rows_affected(q->db);
             }
         }
-        if (f->err == CORM_OK) {
-            f->affected_rows = (int64_t)got_affected;
+        if (err == CORM_OK) {
+            affected = (int64_t)got_affected;
         }
         pthread_mutex_unlock(&q->db->backend_lock);
         break;
@@ -167,8 +173,11 @@ done:
     if (q->db) {
         async_release_slot(q->db);
     }
-    f->status = CORM_FUTURE_DONE;
     pthread_mutex_lock(&f->lock);
+    f->err = err;
+    f->result = res;
+    f->affected_rows = affected;
+    f->status = CORM_FUTURE_DONE;
     f->completed = 1;
     pthread_cond_broadcast(&f->cond);
     pthread_mutex_unlock(&f->lock);
@@ -243,13 +252,8 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
         async_release_slot(db);
         return CORM_ERR_NOMEM;
     }
-    /* Deep-copy params; worker owns f->params_copy.
-     * Steal params from original query to prevent double-free.
-     * The original query keeps its expr tree (cloned above) and strbufs, so
-     * the caller may mutate or free it as soon as submit returns. */
-    ((corm_query_t*)query)->params = NULL;
-    ((corm_query_t*)query)->param_count = 0;
-    ((corm_query_t*)query)->param_cap = 0;
+    /* Deep-copy params below; original query retains its own params so the
+     * caller may mutate or free it immediately after submit. */
     f->query_copy->param_cap = 0;
     memcpy(f->query_copy->preload_rel, query->preload_rel, sizeof(f->query_copy->preload_rel));
 
@@ -407,9 +411,7 @@ corm_future_free(corm_future_t* future)
     if (!future) {
         return;
     }
-    if (!future->completed) {
-        corm_future_wait(future);
-    }
+    corm_future_wait(future);
     pthread_join(future->tid, NULL);
     if (future->result) {
         corm_result_release(future->result);

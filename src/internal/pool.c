@@ -55,18 +55,31 @@ corm_pool_health_check(void* arg)
         }
     }
 
-    while (!atomic_load_explicit(&pool->shutdown, memory_order_relaxed)) {
-        struct timespec ts = {0, (long)interval_ms * 1000000L};
-        corm_sleep_ns(ts);
+    while (!atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += interval_ms / 1000;
+        deadline.tv_nsec += (interval_ms % 1000) * 1000000L;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec += 1;
+            deadline.tv_nsec -= 1000000000L;
+        }
 
-        if (atomic_load_explicit(&pool->shutdown, memory_order_relaxed)) {
+        pthread_mutex_lock(&pool->lock);
+        while (!atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
+            int rc = pthread_cond_timedwait(&pool->health_cond, &pool->lock, &deadline);
+            if (rc == ETIMEDOUT) {
+                break;
+            }
+        }
+        if (atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
+            pthread_mutex_unlock(&pool->lock);
             break;
         }
 
         /* Evict stale connections from the idle queue. Collect under lock,
          * close after unlock (mirrors release path): corm_close may block
          * on backend I/O and must not stall acquirers. */
-        pthread_mutex_lock(&pool->lock);
         corm_pool_node_t** pp = &pool->idle_head;
         corm_pool_node_t*  evict_list = NULL;
         int64_t            now_ms = 0;
@@ -177,11 +190,13 @@ corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
     atomic_store_explicit(&pool->shutdown, 0, memory_order_relaxed);
     pthread_mutex_init(&pool->lock, NULL);
     pthread_cond_init(&pool->cond, NULL);
+    pthread_cond_init(&pool->health_cond, NULL);
 
     /* Start background health checker */
     if (pthread_create(&pool->health_tid, NULL, corm_pool_health_check, pool) != 0) {
         pthread_mutex_destroy(&pool->lock);
         pthread_cond_destroy(&pool->cond);
+        pthread_cond_destroy(&pool->health_cond);
         free(pool);
         return CORM_ERR_GENERIC;
     }
@@ -197,21 +212,17 @@ corm_pool_destroy(corm_pool_t* pool)
         return CORM_OK;
     }
 
-    /* Set shutdown first so no new acquire can slip in between the active
-     * check and teardown (acquire fails fast on shutdown). On BUSY the flag
-     * is cleared again so the caller can release and retry; pthread_join
-     * still runs exactly once, on the successful path. */
-    atomic_store_explicit(&pool->shutdown, 1, memory_order_release);
-    pthread_cond_broadcast(&pool->cond);
-
+    /* Check active and in-flight connections under lock before setting shutdown,
+     * so we never toggle shutdown transiently on BUSY. */
     pthread_mutex_lock(&pool->lock);
-    bool busy = (pool->active_head != NULL);
-    pthread_mutex_unlock(&pool->lock);
-    if (busy) {
-        atomic_store_explicit(&pool->shutdown, 0, memory_order_release);
-        pthread_cond_broadcast(&pool->cond);
+    if (pool->active_head != NULL || pool->current_open > pool->idle_count) {
+        pthread_mutex_unlock(&pool->lock);
         return CORM_ERR_BUSY;
     }
+    atomic_store_explicit(&pool->shutdown, 1, memory_order_release);
+    pthread_cond_broadcast(&pool->cond);
+    pthread_cond_broadcast(&pool->health_cond);
+    pthread_mutex_unlock(&pool->lock);
 
     /* Signal health checker to exit */
     pthread_join(pool->health_tid, NULL);
@@ -232,6 +243,7 @@ corm_pool_destroy(corm_pool_t* pool)
     }
     pthread_mutex_destroy(&pool->lock);
     pthread_cond_destroy(&pool->cond);
+    pthread_cond_destroy(&pool->health_cond);
     free(pool);
     return CORM_OK;
 }

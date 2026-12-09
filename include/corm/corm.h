@@ -13,11 +13,6 @@ extern "C" {
 #include "corm/query.h"
 #include "corm/result.h"
 #include "corm/types.h"
-#include "corm/arena.h"
-#include "corm/arena_query.h"
-#include "corm/arena_result.h"
-#include "corm/pool_alloc.h"
-#include "corm/slab.h"
 #include "corm/expr.h"
 
 /** Opaque database connection handle. All operations go through this. */

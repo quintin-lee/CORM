@@ -29,6 +29,7 @@ struct corm_pool {
                                     * release rejects dbs not found here (double-release) */
     pthread_mutex_t   lock;
     pthread_cond_t    cond;
+    pthread_cond_t    health_cond;
 
     /* ── Health checker ── */
     atomic_int   health_check_seq; /**< Incremented each wake cycle; waiters use it as epoch */

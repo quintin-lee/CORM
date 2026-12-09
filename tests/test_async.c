@@ -168,6 +168,67 @@ test_async_poll(void)
 }
 
 static void
+test_async_bound_params(void)
+{
+    printf("test_async_bound_params\n");
+    corm_t* db = NULL;
+    setup_test_db(&db);
+
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_query_where(q, "name = ?");
+    corm_query_bind(q, (corm_value_t){.type = CORM_STRING, .v.s = "Bob"});
+
+    corm_future_t* f = NULL;
+    assert(corm_query_async(q, &f) == CORM_OK);
+    /* Caller owns original query and can free it immediately after submit */
+    corm_query_free(q);
+
+    corm_future_wait(f);
+    assert(corm_future_get_error(f) == CORM_OK);
+
+    const corm_result_t* r = corm_future_get_result(f);
+    assert(r != NULL);
+    assert(r->row_count == 1);
+    assert(strcmp(corm_result_string((corm_result_t*)r, 0, 1), "Bob") == 0);
+
+    corm_result_release((corm_result_t*)r);
+    corm_future_free(f);
+    corm_close(db);
+    printf("  PASS\n");
+}
+
+static void
+test_async_expr_text_param(void)
+{
+    printf("test_async_expr_text_param\n");
+    corm_t* db = NULL;
+    setup_test_db(&db);
+
+    corm_expr_t*  expr = corm_expr_eq(corm_expr_column("name"), corm_expr_text("Alice"));
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_query_where_expr(q, expr);
+
+    corm_future_t* f = NULL;
+    assert(corm_query_async(q, &f) == CORM_OK);
+    corm_query_free(q);
+
+    corm_future_wait(f);
+    assert(corm_future_get_error(f) == CORM_OK);
+
+    const corm_result_t* r = corm_future_get_result(f);
+    assert(r != NULL);
+    assert(r->row_count == 1);
+    assert(strcmp(corm_result_string((corm_result_t*)r, 0, 1), "Alice") == 0);
+
+    corm_result_release((corm_result_t*)r);
+    corm_future_free(f);
+    corm_close(db);
+    printf("  PASS\n");
+}
+
+static void
 test_async_null_safety(void)
 {
     printf("test_async_null_safety\n");
@@ -192,8 +253,10 @@ main(void)
     test_async_select_with_where();
     test_async_concurrent();
     test_async_poll();
+    test_async_bound_params();
+    test_async_expr_text_param();
     test_async_null_safety();
 
-    printf("\n=== Results: 5 passed, 0 failed ===\n");
+    printf("\n=== Results: 7 passed, 0 failed ===\n");
     return 0;
 }
