@@ -96,6 +96,18 @@ corm_find(corm_query_t* q, corm_result_t** out)
         return CORM_ERR_NULL;
     }
     q->op = CORM_OP_SELECT;
+    bool use_cache = (q->db->cache != NULL && q->model != NULL && !q->no_cache &&
+                      q->db->tx_depth == 0 && q->preload_rel[0] == '\0');
+    if (use_cache) {
+        corm_err_t cerr = corm_cache_query_get(q->db, q, out);
+        if (cerr == CORM_OK) {
+            return CORM_OK;
+        }
+        if (cerr != CORM_ERR_NOTFOUND) {
+            return cerr;
+        }
+    }
+
     corm_err_t err;
     if (q->db->backend->find_query != NULL) {
         err = q->db->backend->find_query(q->db, q, out);
@@ -113,6 +125,10 @@ corm_find(corm_query_t* q, corm_result_t** out)
     }
     if (err != CORM_OK) {
         return err;
+    }
+
+    if (use_cache && *out) {
+        corm_cache_query_put(q->db, q, *out);
     }
 
     /* ── Preload relations (batch IN-clause — avoids N+1) ── */
@@ -406,6 +422,7 @@ corm_create(corm_query_t* q, void* record, int64_t* insert_id)
         if (q->model->after_create) {
             q->model->after_create(q->db, record);
         }
+        corm_cache_on_table_write(q->db, q->model->table_name);
     }
 
     return err;
@@ -455,6 +472,9 @@ corm_update_internal(corm_query_t* q, int* affected, void* record)
         }
         if (q && q->model && q->model->after_update) {
             q->model->after_update(q->db, record);
+        }
+        if (q && q->model) {
+            corm_cache_on_table_write(q->db, q->model->table_name);
         }
     }
 
@@ -539,6 +559,7 @@ corm_delete_internal(corm_query_t* q, int* affected, void* record)
                     if (q->model->after_delete) {
                         q->model->after_delete(q->db, record);
                     }
+                    corm_cache_on_table_write(q->db, q->model->table_name);
                 }
                 return err;
             }
@@ -586,6 +607,9 @@ corm_delete_internal(corm_query_t* q, int* affected, void* record)
         }
         if (q && q->model && q->model->after_delete) {
             q->model->after_delete(q->db, record);
+        }
+        if (q && q->model) {
+            corm_cache_on_table_write(q->db, q->model->table_name);
         }
     }
 

@@ -1,0 +1,338 @@
+#define _POSIX_C_SOURCE 200809L
+#include "corm_pub.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static void
+sleep_ms(int64_t ms)
+{
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+}
+
+typedef struct {
+    int64_t id;
+    char    name[64];
+    double  score;
+    bool    active;
+    uint8_t blob[16];
+    size_t  blob_len;
+} cache_user_t;
+
+static corm_field_t cu_fields[] = {
+    CORM_FIELD(cache_user_t, id, CORM_INT64, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+    CORM_FIELD(cache_user_t, name, CORM_STRING, CORM_FLAG_NOT_NULL, NULL),
+    CORM_FIELD(cache_user_t, score, CORM_DOUBLE, 0, NULL),
+    CORM_FIELD(cache_user_t, active, CORM_BOOL, 0, NULL),
+    {
+                                                .name = "blob",
+                                                .type = CORM_BLOB,
+                                                .offset = offsetof(cache_user_t, blob),
+                                                .size = sizeof(((cache_user_t*)0)->blob),
+                                                .flags = 0,
+                                                .default_value = NULL,
+                                                .fk_ref = NULL,
+                                                },
+};
+
+static corm_model_t cu_model = {
+    .table_name = "cache_users",
+    .struct_size = sizeof(cache_user_t),
+    .fields = cu_fields,
+    .field_count = 5,
+    .primary_key = &cu_fields[0],
+};
+
+static void
+test_memory_kv_and_ttl(void)
+{
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+    assert(corm_cache_ping(cache) == CORM_OK);
+
+    const char* payload = "hello-corm-cache";
+    assert(corm_cache_set(cache, "k1", payload, strlen(payload), 0) == CORM_OK);
+
+    void*  out = NULL;
+    size_t out_len = 0;
+    assert(corm_cache_get(cache, "k1", &out, &out_len) == CORM_OK);
+    assert(out_len == strlen(payload) && memcmp(out, payload, out_len) == 0);
+    corm_free(out);
+
+    assert(corm_cache_del(cache, "k1") == CORM_OK);
+    assert(corm_cache_get(cache, "k1", &out, &out_len) == CORM_ERR_NOTFOUND);
+
+    assert(corm_cache_set(cache, "k_ttl", "v", 1, 30) == CORM_OK);
+    assert(corm_cache_get(cache, "k_ttl", &out, &out_len) == CORM_OK);
+    corm_free(out);
+    sleep_ms(60);
+    assert(corm_cache_get(cache, "k_ttl", &out, &out_len) == CORM_ERR_NOTFOUND);
+
+#ifndef CORM_HAVE_REDIS
+    corm_cache_t* rc = NULL;
+    assert(corm_cache_redis_open("redis://127.0.0.1:6379", &rc) == CORM_ERR_NOBACKEND);
+    assert(rc == NULL);
+#endif
+
+    corm_cache_close(cache);
+    printf("  TEST: memory KV, TTL, and Redis stub ... PASS\n");
+}
+
+static corm_err_t
+failing_get(void* impl, const char* key, void** out_data, size_t* out_len)
+{
+    (void)impl;
+    (void)key;
+    (void)out_data;
+    (void)out_len;
+    return CORM_ERR_CONN;
+}
+
+static corm_err_t
+failing_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_ms)
+{
+    (void)impl;
+    (void)key;
+    (void)data;
+    (void)len;
+    (void)ttl_ms;
+    return CORM_ERR_CONN;
+}
+
+static corm_err_t
+failing_del(void* impl, const char* key)
+{
+    (void)impl;
+    (void)key;
+    return CORM_ERR_CONN;
+}
+
+static corm_err_t
+failing_incr(void* impl, const char* key, int64_t* out_val)
+{
+    (void)impl;
+    (void)key;
+    (void)out_val;
+    return CORM_ERR_CONN;
+}
+
+static corm_err_t
+failing_ping(void* impl)
+{
+    (void)impl;
+    return CORM_ERR_CONN;
+}
+
+static const corm_cache_ops_t g_failing_ops = {
+    .get = failing_get,
+    .set = failing_set,
+    .del = failing_del,
+    .incr = failing_incr,
+    .ping = failing_ping,
+};
+
+static void
+test_query_caching_and_invalidation(void)
+{
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_model_t* models[1] = {&cu_model};
+    assert(corm_auto_migrate(db, models, 1) == CORM_OK);
+
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+    corm_cache_config_t cfg = {
+        .default_ttl_ms = 5000, .lock_ttl_ms = 5000, .key_prefix = "utest", .fail_open = true};
+    assert(corm_attach_cache(db, cache, cfg) == CORM_OK);
+
+    cache_user_t u1 = {.name = "Alice", .score = 9.25, .active = true};
+    assert(corm_create_one(db, &cu_model, &u1, NULL) == CORM_OK);
+
+    /* 1st query populates cache */
+    corm_query_t*  q = corm_query_new(db, &cu_model);
+    corm_result_t* res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(res->row_count == 1 && strcmp(corm_result_string(res, 0, 1), "Alice") == 0);
+    assert(corm_result_double(res, 0, 2) == 9.25);
+    corm_result_release(res);
+
+    /* Bypass ORM with raw SQL so table version is NOT bumped */
+    assert(corm_exec(db, "UPDATE cache_users SET name = 'DirectSQL'") == CORM_OK);
+
+    /* 2nd query MUST return cached "Alice" (proves DB was bypassed) */
+    res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(res->row_count == 1 && strcmp(corm_result_string(res, 0, 1), "Alice") == 0);
+    corm_result_release(res);
+    corm_query_free(q);
+
+    /* no_cache bypasses cache and sees DirectSQL */
+    q = corm_query_new(db, &cu_model);
+    corm_query_no_cache(q);
+    res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(res->row_count == 1 && strcmp(corm_result_string(res, 0, 1), "DirectSQL") == 0);
+    corm_result_release(res);
+    corm_query_free(q);
+
+    /* ORM update bumps table version -> cache sees updated row */
+    q = corm_query_new(db, &cu_model);
+    corm_query_set(q, "name", (corm_value_t){.type = CORM_TEXT, .v.s = "OrmUpdated"});
+    assert(corm_update(q, NULL) == CORM_OK);
+    corm_query_free(q);
+
+    q = corm_query_new(db, &cu_model);
+    res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(res->row_count == 1 && strcmp(corm_result_string(res, 0, 1), "OrmUpdated") == 0);
+    corm_result_release(res);
+
+    /* Rollback inside tx must NOT invalidate or pollute cache */
+    assert(corm_begin(db) == CORM_OK);
+    corm_query_t* uq = corm_query_new(db, &cu_model);
+    corm_query_set(uq, "name", (corm_value_t){.type = CORM_TEXT, .v.s = "RolledBack"});
+    assert(corm_update(uq, NULL) == CORM_OK);
+    corm_query_free(uq);
+    /* In-tx read must bypass cache and see uncommitted "RolledBack" */
+    res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(res->row_count == 1 && strcmp(corm_result_string(res, 0, 1), "RolledBack") == 0);
+    corm_result_release(res);
+    assert(corm_rollback(db) == CORM_OK);
+
+    /* After rollback, cache still serves "OrmUpdated" without pollution */
+    res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(res->row_count == 1 && strcmp(corm_result_string(res, 0, 1), "OrmUpdated") == 0);
+    corm_result_release(res);
+
+    /* Commit tx bumps version and reveals new row */
+    corm_tx_t* tx = NULL;
+    assert(corm_tx_begin(db, &tx) == CORM_OK);
+    uq = corm_query_new(db, &cu_model);
+    corm_query_set(uq, "name", (corm_value_t){.type = CORM_TEXT, .v.s = "Committed"});
+    assert(corm_update(uq, NULL) == CORM_OK);
+    corm_query_free(uq);
+    assert(corm_tx_commit(tx) == CORM_OK);
+    corm_tx_free(tx);
+
+    res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(res->row_count == 1 && strcmp(corm_result_string(res, 0, 1), "Committed") == 0);
+    corm_result_release(res);
+
+    /* Batch create invalidates cache */
+    cache_user_t batch[2] = {
+        {.name = "B1", .score = 1.0},
+        {.name = "B2", .score = 2.0}
+    };
+    assert(corm_create_batch(db, &cu_model, batch, 2, 10, NULL) == CORM_OK);
+    res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(res->row_count == 3);
+    corm_result_release(res);
+    corm_query_free(q);
+
+    /* fail_open=true falls back on cache failure; fail_open=false surfaces error */
+    corm_cache_t bad_cache = {.name = "failing", .ops = &g_failing_ops, .impl = &cfg};
+    assert(corm_attach_cache(db, &bad_cache, cfg) == CORM_OK);
+    q = corm_query_new(db, &cu_model);
+    res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(res->row_count == 3);
+    corm_result_release(res);
+
+    cfg.fail_open = false;
+    assert(corm_attach_cache(db, &bad_cache, cfg) == CORM_OK);
+    res = NULL;
+    assert(corm_find(q, &res) == CORM_ERR_CONN);
+    corm_query_free(q);
+
+    corm_detach_cache(db);
+    corm_cache_close(cache);
+    corm_close(db);
+    printf("  TEST: query read-through cache, O(1) invalidation, tx, fail_open ... PASS\n");
+}
+
+typedef struct {
+    corm_cache_t* cache;
+    int*          shared_counter;
+} lock_worker_arg_t;
+
+static void*
+lock_worker(void* arg)
+{
+    lock_worker_arg_t* w = (lock_worker_arg_t*)arg;
+    for (int i = 0; i < 20; i++) {
+        corm_lock_token_t tok = {0};
+        while (corm_lock_acquire(w->cache, "lock:shared", 1000, &tok) == CORM_ERR_LOCK) {
+            sleep_ms(1);
+        }
+        int cur = *w->shared_counter;
+        *w->shared_counter = cur + 1;
+        assert(corm_lock_release(w->cache, &tok) == CORM_OK);
+    }
+    return NULL;
+}
+
+static void
+test_distributed_locks(void)
+{
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+
+    corm_lock_token_t t1 = {0}, t2 = {0};
+    assert(corm_lock_acquire(cache, "lock:job:1", 80, &t1) == CORM_OK);
+    assert(strlen(t1.token) == 32);
+
+    /* Mutual exclusion */
+    assert(corm_lock_acquire(cache, "lock:job:1", 80, &t2) == CORM_ERR_LOCK);
+
+    /* Wrong token cannot release or renew */
+    corm_lock_token_t bad = t1;
+    bad.token[0] = (bad.token[0] == 'a') ? 'b' : 'a';
+    assert(corm_lock_release(cache, &bad) == CORM_ERR_LOCK);
+    assert(corm_lock_renew(cache, &bad, 200) == CORM_ERR_LOCK);
+
+    /* Valid renew extends lease, then valid release frees lock */
+    assert(corm_lock_renew(cache, &t1, 200) == CORM_OK);
+    assert(corm_lock_release(cache, &t1) == CORM_OK);
+    assert(corm_lock_acquire(cache, "lock:job:1", 40, &t2) == CORM_OK);
+
+    /* Lease expiry allows re-acquire */
+    sleep_ms(70);
+    assert(corm_lock_acquire(cache, "lock:job:1", 100, &t1) == CORM_OK);
+    assert(corm_lock_release(cache, &t1) == CORM_OK);
+
+    /* Concurrent lock mutual exclusion under TSan */
+    int               counter = 0;
+    pthread_t         threads[4];
+    lock_worker_arg_t warg = {.cache = cache, .shared_counter = &counter};
+    for (int i = 0; i < 4; i++) {
+        assert(pthread_create(&threads[i], NULL, lock_worker, &warg) == 0);
+    }
+    for (int i = 0; i < 4; i++) {
+        pthread_join(threads[i], NULL);
+    }
+    assert(counter == 80);
+
+    corm_cache_close(cache);
+    printf("  TEST: explicit distributed locks & concurrency ... PASS\n");
+}
+
+int
+main(void)
+{
+    printf("=== CORM Cache & Distributed Lock Tests ===\n\n");
+    test_memory_kv_and_ttl();
+    test_query_caching_and_invalidation();
+    test_distributed_locks();
+    printf("\nAll cache & lock tests passed!\n");
+    return 0;
+}

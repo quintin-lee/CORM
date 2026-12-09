@@ -396,6 +396,9 @@ corm_close(corm_t* db)
         db->backend->close(db);
     }
     db->stmt_cache = NULL;
+    corm_cache_on_tx_rollback(db);
+    corm_free(db->cache_dirty_tables);
+    db->cache_dirty_tables = NULL;
     corm_model_registry_free(&db->registry);
     pthread_mutex_destroy(&db->backend_lock);
     corm_free(db);
@@ -461,6 +464,7 @@ corm_commit(corm_t* db)
         db->tx_depth = 0;
         db->sp_count = 0;
         db->sp_seq = 0;
+        corm_cache_on_tx_commit(db);
     }
     pthread_mutex_unlock(&db->backend_lock);
     return err;
@@ -483,6 +487,7 @@ corm_rollback(corm_t* db)
         db->tx_depth = 0;
         db->sp_count = 0;
         db->sp_seq = 0;
+        corm_cache_on_tx_rollback(db);
     }
     pthread_mutex_unlock(&db->backend_lock);
     return err;
@@ -704,6 +709,9 @@ corm_tx_commit(corm_tx_t* tx)
         db->tx_depth = 0;
         db->sp_count = 0;
         db->sp_seq = 0;
+        if (err == CORM_OK) {
+            corm_cache_on_tx_commit(db);
+        }
     } else {
         /* Nested: release our savepoint */
         char sp_name[64];
@@ -713,6 +721,9 @@ corm_tx_commit(corm_tx_t* tx)
         if (db->tx_depth == 0) {
             db->sp_count = 0;
             db->sp_seq = 0;
+            if (err == CORM_OK) {
+                corm_cache_on_tx_commit(db);
+            }
         }
     }
     tx->finished = true;
@@ -744,6 +755,7 @@ corm_tx_rollback(corm_tx_t* tx)
         db->tx_depth = 0;
         db->sp_count = 0;
         db->sp_seq = 0;
+        corm_cache_on_tx_rollback(db);
     } else {
         /* Nested: rollback to our savepoint, then release it */
         char sp_name[64];
@@ -756,6 +768,7 @@ corm_tx_rollback(corm_tx_t* tx)
         if (db->tx_depth == 0) {
             db->sp_count = 0;
             db->sp_seq = 0;
+            corm_cache_on_tx_rollback(db);
         }
     }
     tx->finished = true;

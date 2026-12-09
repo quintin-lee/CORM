@@ -36,6 +36,7 @@ option(CORM_WITH_SQLITE3  "Build with SQLite3 support"           ON)
 option(CORM_WITH_MYSQL    "Build with MySQL support"             ON)
 option(CORM_WITH_POSTGRES "Build with PostgreSQL support"        ON)
 option(CORM_WITH_MONGODB  "Build with MongoDB support"           ON)
+option(CORM_WITH_REDIS    "Build with Redis cache/lock support"  ON)
 option(CORM_BUILD_TESTS   "Build tests"                          ON)
 option(CORM_BUILD_EXAMPLES "Build examples"                      ON)
 option(CORM_ENABLE_ASAN    "Enable AddressSanitizer"             OFF)
@@ -162,6 +163,29 @@ if(CORM_WITH_MONGODB)
     endif()
 endif()
 
+if(CORM_WITH_REDIS)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(HIREDIS hiredis)
+    endif()
+    if(NOT HIREDIS_FOUND)
+        find_path(HIREDIS_INCLUDE_DIR hiredis/hiredis.h)
+        find_library(HIREDIS_LIBRARY hiredis)
+        if(HIREDIS_INCLUDE_DIR AND HIREDIS_LIBRARY)
+            set(HIREDIS_FOUND TRUE)
+            set(HIREDIS_INCLUDE_DIRS ${HIREDIS_INCLUDE_DIR})
+            set(HIREDIS_LIBRARIES ${HIREDIS_LIBRARY})
+        endif()
+    endif()
+    if(HIREDIS_FOUND)
+        set(REDIS_FOUND TRUE)
+        list(APPEND CORM_EXTRA_LIBS ${HIREDIS_LIBRARIES})
+        message(STATUS "Redis: FOUND (${HIREDIS_LIBRARIES})")
+    else()
+        message(STATUS "Redis: NOT FOUND (using stub)")
+    endif()
+endif()
+
 # ── Formatting ──
 find_program(CLANG_FORMAT clang-format)
 if(CLANG_FORMAT)
@@ -196,6 +220,8 @@ set(CORM_SOURCES
     src/backend/mysql.c
     src/backend/postgres.c
     src/backend/mongodb.c
+    src/cache/cache.c
+    src/cache/redis_cache.c
     src/internal/stmt_cache.c
     src/internal/pool.c
     src/expression.c
@@ -243,6 +269,10 @@ endif()
 if(CORM_WITH_MONGODB AND MONGODB_FOUND)
     target_compile_definitions(corm PRIVATE CORM_HAVE_MONGODB)
     target_include_directories(corm PRIVATE ${MONGOC_INCLUDE_DIRS})
+endif()
+if(CORM_WITH_REDIS AND REDIS_FOUND)
+    target_compile_definitions(corm PRIVATE CORM_HAVE_REDIS)
+    target_include_directories(corm PRIVATE ${HIREDIS_INCLUDE_DIRS})
 endif()
 
 # ── Warnings (library only; third-party backend headers stay unaffected) ──
@@ -365,6 +395,10 @@ if(CORM_BUILD_TESTS)
         add_executable(test_structured_backend tests/test_structured_backend.c)
         target_link_libraries(test_structured_backend corm ${CORM_EXTRA_LIBS} pthread)
         add_test(NAME test_structured_backend COMMAND test_structured_backend)
+
+        add_executable(test_cache tests/test_cache.c)
+        target_link_libraries(test_cache corm ${CORM_EXTRA_LIBS} pthread)
+        add_test(NAME test_cache COMMAND test_cache)
 
         add_executable(test_async tests/test_async.c)
         target_link_libraries(test_async corm ${CORM_EXTRA_LIBS} pthread)

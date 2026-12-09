@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #include "corm/backend.h"
+#include "corm/cache.h"
 #include "corm/config.h"
 #include "corm/migrator.h"
 #include "corm/model.h"

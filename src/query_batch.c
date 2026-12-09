@@ -44,6 +44,9 @@ corm_create_batch(
     if (db->backend->insert_batch != NULL) {
         int        got_inserted = 0;
         corm_err_t berr = db->backend->insert_batch(db, model, records, count, &got_inserted);
+        if (berr == CORM_OK) {
+            corm_cache_on_table_write(db, model->table_name);
+        }
         if (inserted_count) {
             *inserted_count = got_inserted;
         }
@@ -187,6 +190,7 @@ corm_create_batch(
     if (inserted_count) {
         *inserted_count = total_inserted;
     }
+    corm_cache_on_table_write(db, model->table_name);
     return CORM_OK;
 }
 
@@ -333,6 +337,7 @@ corm_delete_batch_fast(corm_t*       db,
     if (affected_count) {
         *affected_count = total_affected;
     }
+    corm_cache_on_table_write(db, model->table_name);
     return CORM_OK;
 }
 
