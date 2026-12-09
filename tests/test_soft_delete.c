@@ -58,6 +58,38 @@ test_soft_delete(void)
     corm_result_release(res);
     corm_query_free(q3);
 
+    // Expression-tree query -> must also filter out soft-deleted row
+    corm_query_t* q_expr = corm_query_new(db, &soft_user_model);
+    corm_query_where_expr(
+        q_expr, corm_expr_eq(corm_expr_column("name"), corm_expr_text("SoftAlice")));
+    assert(corm_find(q_expr, &res) == CORM_OK);
+    assert(res->row_count == 0);
+    corm_result_release(res);
+    // Reusing the same query handle must not duplicate IS NULL or fail
+    assert(corm_find(q_expr, &res) == CORM_OK);
+    assert(res->row_count == 0);
+    corm_result_release(res);
+    corm_query_unscoped(q_expr);
+    assert(corm_find(q_expr, &res) == CORM_OK);
+    assert(res->row_count == 1);
+    corm_result_release(res);
+    corm_query_free(q_expr);
+
+    // Unscoped delete -> must physically remove the row
+    corm_query_t* q_del = corm_query_new(db, &soft_user_model);
+    corm_query_unscoped(q_del);
+    corm_query_where(q_del, "id = 1");
+    assert(corm_delete(q_del, &affected) == CORM_OK);
+    assert(affected == 1);
+    corm_query_free(q_del);
+
+    corm_query_t* q_check = corm_query_new(db, &soft_user_model);
+    corm_query_unscoped(q_check);
+    assert(corm_find(q_check, &res) == CORM_OK);
+    assert(res->row_count == 0);
+    corm_result_release(res);
+    corm_query_free(q_check);
+
     corm_close(db);
     printf("test_soft_delete PASSED\n");
 }

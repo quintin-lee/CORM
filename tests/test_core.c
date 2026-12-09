@@ -149,6 +149,28 @@ my_free(void* ptr)
     }
 }
 
+static void*
+my_realloc(void* ptr, size_t size)
+{
+    if (!ptr) {
+        g_alloc_count++;
+    }
+    return realloc(ptr, size);
+}
+static char*
+my_strdup(const char* s)
+{
+    if (!s) {
+        return NULL;
+    }
+    size_t len = strlen(s) + 1;
+    char*  p = (char*)my_malloc(len);
+    if (p) {
+        memcpy(p, s, len);
+    }
+    return p;
+}
+
 static void
 test_custom_allocator(void)
 {
@@ -160,6 +182,31 @@ test_custom_allocator(void)
     corm_strbuf_append(&sb, "hello custom allocator");
     assert(g_alloc_count > old_count);
     corm_strbuf_free(&sb);
+    corm_set_allocator(NULL, NULL, NULL, NULL);
+    PASS();
+}
+
+static void
+test_custom_allocator_backend(void)
+{
+    TEST("corm_set_allocator matches backend result alloc/free");
+    g_alloc_count = 0;
+    corm_set_allocator(my_malloc, my_realloc, my_free, my_strdup);
+
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE alloc_t (id INTEGER PRIMARY KEY, s TEXT, b BLOB)") ==
+           CORM_OK);
+    assert(corm_exec(db, "INSERT INTO alloc_t (s, b) VALUES ('hi', X'010203')") == CORM_OK);
+
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT id, s, b FROM alloc_t", &r) == CORM_OK);
+    assert(r != NULL && r->row_count == 1);
+    assert(strcmp(corm_result_string(r, 0, 1), "hi") == 0);
+    corm_result_release(r);
+    corm_close(db);
+
+    assert(g_alloc_count == 0);
     corm_set_allocator(NULL, NULL, NULL, NULL);
     PASS();
 }
@@ -340,6 +387,7 @@ main(void)
     test_savepoint();
     test_transaction_helper();
     test_custom_allocator();
+    test_custom_allocator_backend();
     test_tx_nested_transaction();
     test_tx_nested_rollback();
     test_tx_nested_savepoint();

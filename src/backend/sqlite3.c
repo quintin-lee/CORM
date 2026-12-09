@@ -172,6 +172,31 @@ sqlite_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
     return CORM_OK;
 }
 
+static void
+sqlite_free_rows(corm_value_t** rows, int row_count, int col_count)
+{
+    if (!rows) {
+        return;
+    }
+    for (int r = 0; r < row_count; r++) {
+        if (!rows[r]) {
+            continue;
+        }
+        for (int c = 0; c < col_count; c++) {
+            corm_value_t* v = &rows[r][c];
+            if ((v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
+                 v->type == CORM_JSONB) &&
+                v->v.s) {
+                corm_free(v->v.s);
+            } else if (v->type == CORM_BLOB && v->v.blob.data) {
+                corm_free(v->v.blob.data);
+            }
+        }
+        corm_free(rows[r]);
+    }
+    corm_free(rows);
+}
+
 static corm_err_t
 sqlite_query(
     corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out)
@@ -188,12 +213,13 @@ sqlite_query(
 
     int col_count = sqlite3_column_count(stmt);
 
-    /* Allocate row-pointer array and column types */
+    /* Allocate row-pointer array and column types using corm_* allocators so
+     * corm_result_release() frees with the matching allocator. */
     int                row_cap = 16;
-    corm_value_t**     rows = calloc((size_t)row_cap, sizeof(corm_value_t*));
+    corm_value_t**     rows = corm_calloc((size_t)row_cap, sizeof(corm_value_t*));
     corm_field_type_t* col_types = calloc((size_t)col_count, sizeof(corm_field_type_t));
     if (!rows || !col_types) {
-        free(rows);
+        corm_free(rows);
         free(col_types);
         sqlite_cleanup_stmt(db, sql);
         return CORM_ERR_NOMEM;
@@ -203,12 +229,9 @@ sqlite_query(
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         if (row_count >= row_cap) {
             row_cap *= 2;
-            corm_value_t** tmp = realloc(rows, (size_t)row_cap * sizeof(corm_value_t*));
+            corm_value_t** tmp = corm_realloc(rows, (size_t)row_cap * sizeof(corm_value_t*));
             if (!tmp) {
-                for (int r = 0; r < row_count; r++) {
-                    free(rows[r]);
-                }
-                free(rows);
+                sqlite_free_rows(rows, row_count, col_count);
                 free(col_types);
                 sqlite_cleanup_stmt(db, sql);
                 return CORM_ERR_NOMEM;
@@ -216,12 +239,9 @@ sqlite_query(
             rows = tmp;
         }
         /* Allocate this row's buffer (always needed, even on first insert) */
-        rows[row_count] = calloc((size_t)col_count, sizeof(corm_value_t));
+        rows[row_count] = corm_calloc((size_t)col_count, sizeof(corm_value_t));
         if (!rows[row_count]) {
-            for (int r = 0; r < row_count; r++) {
-                free(rows[r]);
-            }
-            free(rows);
+            sqlite_free_rows(rows, row_count, col_count);
             free(col_types);
             sqlite_cleanup_stmt(db, sql);
             return CORM_ERR_NOMEM;
@@ -277,7 +297,7 @@ sqlite_query(
                 break;
             case CORM_TEXT: {
                 const char* txt = (const char*)sqlite3_column_text(stmt, i);
-                v->v.s = txt ? strdup(txt) : NULL;
+                v->v.s = txt ? corm_strdup(txt) : NULL;
                 break;
             }
             case CORM_DATETIME: {
@@ -287,13 +307,13 @@ sqlite_query(
             }
             case CORM_JSON: {
                 const char* txt = (const char*)sqlite3_column_text(stmt, i);
-                v->v.s = txt ? strdup(txt) : NULL;
+                v->v.s = txt ? corm_strdup(txt) : NULL;
                 break;
             }
             case CORM_BLOB: {
                 int n = sqlite3_column_bytes(stmt, i);
                 if (n > 0) {
-                    v->v.blob.data = malloc((size_t)n);
+                    v->v.blob.data = corm_malloc((size_t)n);
                     if (v->v.blob.data) {
                         const void* bdata = sqlite3_column_blob(stmt, i);
                         if (bdata) {
@@ -315,10 +335,7 @@ sqlite_query(
     }
 
     if (rc != SQLITE_DONE) {
-        for (int r = 0; r < row_count; r++) {
-            free(rows[r]);
-        }
-        free(rows);
+        sqlite_free_rows(rows, row_count, col_count);
         free(col_types);
         sqlite_cleanup_stmt(db, sql);
         corm_set_err_msg(db, "%s", sqlite3_errmsg(handle));
@@ -328,10 +345,7 @@ sqlite_query(
     /* Build result from collected rows (no intermediate flat copy) */
     corm_result_t* res = corm_result_new(col_count, 0);
     if (!res) {
-        for (int r = 0; r < row_count; r++) {
-            free(rows[r]);
-        }
-        free(rows);
+        sqlite_free_rows(rows, row_count, col_count);
         free(col_types);
         sqlite_cleanup_stmt(db, sql);
         return CORM_ERR_NOMEM;
@@ -339,7 +353,7 @@ sqlite_query(
     res->row_count = row_count;
     res->rows = rows;
     for (int i = 0; i < col_count; i++) {
-        res->column_names[i] = strdup(sqlite3_column_name(stmt, i));
+        res->column_names[i] = corm_strdup(sqlite3_column_name(stmt, i));
         res->column_types[i] = col_types[i];
     }
 

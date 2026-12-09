@@ -232,14 +232,11 @@ where_in_with_conj(corm_query_t* q,
     corm_strbuf_append(&q->where, field);
     corm_strbuf_append(&q->where, not_in ? " NOT IN (" : " IN (");
 
-    corm_backend_type_t bt = q->db ? q->db->backend->type : CORM_BACKEND_SQLITE;
     for (int i = 0; i < count; i++) {
         if (i > 0) {
             corm_strbuf_append(&q->where, ", ");
         }
-        char ph_buf[16];
-        corm_dialect_placeholder_str(bt, q->param_count, ph_buf, sizeof(ph_buf));
-        corm_strbuf_append(&q->where, ph_buf);
+        corm_strbuf_append(&q->where, "?");
         corm_query_bind(q, vals[i]);
     }
     corm_strbuf_append(&q->where, ")");

@@ -105,7 +105,7 @@ corm_pool_health_check(void* arg)
                 pool->idle_count--;
                 pool->current_open--;
                 atomic_store_explicit(&pool->total_count,
-                                      pool->current_open + pool->idle_count,
+                                      pool->current_open,
                                       memory_order_release);
                 n->next = evict_list;
                 evict_list = n;
@@ -346,7 +346,7 @@ retry_acquire:
             pthread_mutex_lock(&pool->lock);
             pool->current_open--;
             atomic_store_explicit(
-                &pool->total_count, pool->current_open + pool->idle_count, memory_order_release);
+                &pool->total_count, pool->current_open, memory_order_release);
             pthread_cond_signal(&pool->cond);
             pthread_mutex_unlock(&pool->lock);
             goto retry_acquire;
@@ -361,7 +361,7 @@ retry_acquire:
                 pthread_mutex_lock(&pool->lock);
                 pool->current_open--;
                 atomic_store_explicit(&pool->total_count,
-                                      pool->current_open + pool->idle_count,
+                                      pool->current_open,
                                       memory_order_release);
                 pthread_cond_signal(&pool->cond);
                 pthread_mutex_unlock(&pool->lock);
@@ -378,7 +378,7 @@ retry_acquire:
         pthread_mutex_lock(&pool->lock);
         pool->current_open--;
         atomic_store_explicit(
-            &pool->total_count, pool->current_open + pool->idle_count, memory_order_release);
+            &pool->total_count, pool->current_open, memory_order_release);
         pthread_cond_signal(&pool->cond);
         pthread_mutex_unlock(&pool->lock);
         goto retry_acquire;
@@ -387,7 +387,7 @@ retry_acquire:
     /* No idle connection: reserve slot and unlock before opening */
     pool->current_open++;
     atomic_store_explicit(
-        &pool->total_count, pool->current_open + pool->idle_count, memory_order_release);
+        &pool->total_count, pool->current_open, memory_order_release);
     pthread_mutex_unlock(&pool->lock);
 
     corm_t*    db = NULL;
@@ -410,7 +410,7 @@ retry_acquire:
             pthread_mutex_lock(&pool->lock);
             pool->current_open--;
             atomic_store_explicit(
-                &pool->total_count, pool->current_open + pool->idle_count, memory_order_release);
+                &pool->total_count, pool->current_open, memory_order_release);
             pthread_cond_signal(&pool->cond);
             pthread_mutex_unlock(&pool->lock);
             return terr;
@@ -425,7 +425,7 @@ retry_acquire:
     pthread_mutex_lock(&pool->lock);
     pool->current_open--;
     atomic_store_explicit(
-        &pool->total_count, pool->current_open + pool->idle_count, memory_order_release);
+        &pool->total_count, pool->current_open, memory_order_release);
     pthread_cond_signal(&pool->cond);
     pthread_mutex_unlock(&pool->lock);
     return err;
@@ -457,6 +457,9 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
 
     /* If pool is shutting down, close immediately instead of returning to idle */
     if (atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
+        pool->current_open--;
+        atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
+        pthread_cond_signal(&pool->cond);
         pthread_mutex_unlock(&pool->lock);
         corm_close(db);
         return CORM_OK;
@@ -496,7 +499,7 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
     if (pool->config.max_idle_conns > 0 && pool->idle_count >= pool->config.max_idle_conns) {
         pool->current_open--;
         atomic_store_explicit(
-            &pool->total_count, pool->current_open + pool->idle_count, memory_order_release);
+            &pool->total_count, pool->current_open, memory_order_release);
         pthread_cond_signal(&pool->cond);
         pthread_mutex_unlock(&pool->lock);
         corm_close(db);
@@ -514,7 +517,7 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
     if (!node) {
         pool->current_open--;
         atomic_store_explicit(
-            &pool->total_count, pool->current_open + pool->idle_count, memory_order_release);
+            &pool->total_count, pool->current_open, memory_order_release);
         pthread_cond_signal(&pool->cond);
         pthread_mutex_unlock(&pool->lock);
         corm_close(db);
@@ -534,7 +537,20 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
         now_ms = (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
     }
 
-    /* Free stale evicted connections */
+    node->db = db;
+    node->created_at_ms = db->created_at_ms;
+    node->last_used_at_ms = now_ms;
+    node->next = pool->idle_head;
+    pool->idle_head = node;
+    pool->idle_count++;
+    if (stale_list) {
+        atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
+    }
+
+    pthread_cond_signal(&pool->cond);
+    pthread_mutex_unlock(&pool->lock);
+
+    /* Free stale evicted connections outside pool->lock */
     corm_pool_node_t* s = stale_list;
     while (s) {
         corm_pool_node_t* nxt = s->next;
@@ -542,15 +558,5 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
         free(s);
         s = nxt;
     }
-
-    node->db = db;
-    node->created_at_ms = db->created_at_ms;
-    node->last_used_at_ms = now_ms;
-    node->next = pool->idle_head;
-    pool->idle_head = node;
-    pool->idle_count++;
-
-    pthread_cond_signal(&pool->cond);
-    pthread_mutex_unlock(&pool->lock);
     return CORM_OK;
 }

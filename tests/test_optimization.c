@@ -134,6 +134,48 @@ test_timegm_validation(void)
     PASS();
 }
 
+static void
+test_batch_inside_outer_tx(void)
+{
+    TEST("batch ops do not prematurely commit outer transaction");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_auto_migrate(db, (corm_model_t*[]){&item_model}, 1) == CORM_OK);
+
+    ItemRec seed = {1, "Seed"};
+    assert(corm_create_one(db, &item_model, &seed, NULL) == CORM_OK);
+
+    assert(corm_begin(db) == CORM_OK);
+    ItemRec batch[2] = {
+        {2, "B2"},
+        {3, "B3"}
+    };
+    int inserted = 0;
+    assert(corm_create_batch(db, &item_model, batch, 2, 10, &inserted) == CORM_OK);
+    assert(inserted == 2);
+
+    ItemRec upd[1] = {{1, "SeedUpdated"}};
+    int     affected = 0;
+    assert(corm_update_batch(db, &item_model, upd, 1, &affected) == CORM_OK);
+
+    ItemRec del[1] = {{2, "B2"}};
+    assert(corm_delete_batch(db, &item_model, del, 1, &affected) == CORM_OK);
+
+    /* Rollback outer tx — must roll back all batch work inside it */
+    assert(corm_rollback(db) == CORM_OK);
+
+    int count = 0;
+    assert(corm_count(db, &item_model, NULL, &count) == CORM_OK);
+    assert(count == 1);
+
+    ItemRec check = {0};
+    assert(corm_find_one(db, &item_model, "id = 1", &check) == CORM_OK);
+    assert(strcmp(check.name, "Seed") == 0);
+
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -142,6 +184,7 @@ main(void)
     test_hash_rehash();
     test_batch_fast_delete();
     test_timegm_validation();
+    test_batch_inside_outer_tx();
     printf("Optimization Suite Results: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
 }

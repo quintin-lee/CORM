@@ -321,6 +321,47 @@ test_where_in_live_sqlite(void)
     PASS();
 }
 
+static void
+test_where_in_postgres_placeholders(void)
+{
+    TEST("where_in + where produces sequential PG $N placeholders");
+    corm_t* db = open_test_db();
+
+    typedef struct {
+        int  id;
+        char name[32];
+    } pg_row_t;
+    corm_field_t fields[2] = {
+        CORM_FIELD(pg_row_t, id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+        CORM_FIELD(pg_row_t, name, CORM_STRING, 0, NULL),
+    };
+    corm_model_t m = {.table_name = "pg_items",
+                      .struct_size = sizeof(pg_row_t),
+                      .fields = fields,
+                      .field_count = 2,
+                      .primary_key = &fields[0]};
+
+    corm_query_t* q = corm_query_new(db, &m);
+    corm_value_t  vals[2] = {
+        {.type = CORM_INT, .v.i = 10},
+        {.type = CORM_INT, .v.i = 20},
+    };
+    corm_query_where_in(q, "id", vals, 2);
+    corm_query_where(q, "name = ?");
+    corm_query_bind(q, ((corm_value_t){.type = CORM_STRING, .v.s = "x"}));
+
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_POSTGRES) == CORM_OK);
+    const char* s = corm_strbuf_cstr(&sql);
+    assert(strstr(s, "id IN ($1, $2) AND name = $3") != NULL);
+
+    corm_strbuf_free(&sql);
+    corm_query_free(q);
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -339,6 +380,7 @@ main(void)
     test_not_in_empty();
     test_null_helpers_invalid_identifier();
     test_where_in_live_sqlite();
+    test_where_in_postgres_placeholders();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

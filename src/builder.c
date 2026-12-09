@@ -108,6 +108,20 @@ drop_tail_params(corm_query_t* q, int n)
     }
 }
 
+static const corm_field_t*
+find_soft_delete_field(const corm_query_t* q)
+{
+    if (!q || !q->model || q->unscoped) {
+        return NULL;
+    }
+    for (int i = 0; i < q->model->field_count; i++) {
+        if (q->model->fields[i].flags & CORM_FLAG_SOFT_DELETE) {
+            return &q->model->fields[i];
+        }
+    }
+    return NULL;
+}
+
 corm_err_t
 corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 {
@@ -130,15 +144,36 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
         if (q->joins.len > 0) {
             corm_strbuf_appendf(sql, " %s", corm_strbuf_cstr(&q->joins));
         }
+        const corm_field_t* sd = find_soft_delete_field(q);
         if (q->expr_where) {
             corm_strbuf_append(sql, " WHERE ");
+            if (sd) {
+                corm_strbuf_append(sql, "(");
+            }
             int pi = 0;
             corm_expr_render(q->expr_where, sql, bt, &pi);
+            if (sd) {
+                corm_strbuf_append(sql, ") AND ");
+                qident(sql, bt, sd->name);
+                corm_strbuf_append(sql, " IS NULL");
+            }
             drop_tail_params(q, count_expr_params(q->expr_where));
             corm_expr_bind_params(q->expr_where, q);
         } else if (q->where.len > 0) {
             corm_strbuf_append(sql, " WHERE ");
+            if (sd) {
+                corm_strbuf_append(sql, "(");
+            }
             append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), 0);
+            if (sd) {
+                corm_strbuf_append(sql, ") AND ");
+                qident(sql, bt, sd->name);
+                corm_strbuf_append(sql, " IS NULL");
+            }
+        } else if (sd) {
+            corm_strbuf_append(sql, " WHERE ");
+            qident(sql, bt, sd->name);
+            corm_strbuf_append(sql, " IS NULL");
         }
         if (q->group.len > 0) {
             corm_strbuf_appendf(sql, " GROUP BY %s", corm_strbuf_cstr(&q->group));

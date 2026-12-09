@@ -4,6 +4,21 @@
 
 /* ── Batch Operations ── */
 
+static corm_err_t
+batch_tx_begin(corm_t* db, bool* started_tx)
+{
+    *started_tx = false;
+    corm_err_t err = corm_begin(db);
+    if (err == CORM_OK) {
+        *started_tx = true;
+        return CORM_OK;
+    }
+    if (err == CORM_ERR_NESTED) {
+        return CORM_OK; /* caller already owns an outer transaction */
+    }
+    return err;
+}
+
 corm_err_t
 corm_create_batch(
     corm_t* db, corm_model_t* model, void* records, int count, int batch_size, int* inserted_count)
@@ -52,6 +67,12 @@ corm_create_batch(
     uint8_t* bytes = (uint8_t*)records;
     int      total_inserted = 0;
 
+    bool       started_tx = false;
+    corm_err_t tx_err = batch_tx_begin(db, &started_tx);
+    if (tx_err != CORM_OK) {
+        return tx_err;
+    }
+
     for (int i = 0; i < count; i += batch_size) {
         int                 current_batch = (i + batch_size > count) ? (count - i) : batch_size;
         corm_backend_type_t bt = db->backend->type;
@@ -84,8 +105,11 @@ corm_create_batch(
         corm_query_t* q = corm_query_new(db, model);
         if (!q) {
             corm_strbuf_free(&sql);
+            if (started_tx) {
+                corm_rollback(db);
+            }
             if (inserted_count) {
-                *inserted_count = total_inserted;
+                *inserted_count = started_tx ? 0 : total_inserted;
             }
             return CORM_ERR_NOMEM;
         }
@@ -130,12 +154,25 @@ corm_create_batch(
         corm_query_free(q);
 
         if (err != CORM_OK) {
+            if (started_tx) {
+                corm_rollback(db);
+            }
             if (inserted_count) {
-                *inserted_count = total_inserted;
+                *inserted_count = started_tx ? 0 : total_inserted;
             }
             return err;
         }
         total_inserted += current_batch;
+    }
+
+    if (started_tx) {
+        corm_err_t cerr = corm_commit(db);
+        if (cerr != CORM_OK) {
+            if (inserted_count) {
+                *inserted_count = 0;
+            }
+            return cerr;
+        }
     }
 
     if (inserted_count) {
@@ -172,7 +209,11 @@ corm_delete_batch_fast(corm_t*       db,
     uint8_t* bytes = (uint8_t*)records;
     int      total_affected = 0;
 
-    corm_begin(db);
+    bool       started_tx = false;
+    corm_err_t tx_err = batch_tx_begin(db, &started_tx);
+    if (tx_err != CORM_OK) {
+        return tx_err;
+    }
 
     for (int i = 0; i < count; i += max_params) {
         int           current_batch = (i + max_params > count) ? (count - i) : max_params;
@@ -214,7 +255,9 @@ corm_delete_batch_fast(corm_t*       db,
             (corm_value_t*)corm_calloc((size_t)total_binds, sizeof(corm_value_t));
         if (!params) {
             corm_strbuf_free(&sql);
-            corm_rollback(db);
+            if (started_tx) {
+                corm_rollback(db);
+            }
             if (affected_count) {
                 *affected_count = total_affected;
             }
@@ -257,7 +300,9 @@ corm_delete_batch_fast(corm_t*       db,
 
         if (err != CORM_OK) {
             pthread_mutex_unlock(&db->backend_lock);
-            corm_rollback(db);
+            if (started_tx) {
+                corm_rollback(db);
+            }
             if (affected_count) {
                 *affected_count = total_affected;
             }
@@ -267,7 +312,15 @@ corm_delete_batch_fast(corm_t*       db,
         pthread_mutex_unlock(&db->backend_lock);
     }
 
-    corm_commit(db);
+    if (started_tx) {
+        corm_err_t cerr = corm_commit(db);
+        if (cerr != CORM_OK) {
+            if (affected_count) {
+                *affected_count = total_affected;
+            }
+            return cerr;
+        }
+    }
     if (affected_count) {
         *affected_count = total_affected;
     }
@@ -299,12 +352,19 @@ corm_batch_op_common(corm_t*       db,
     int        total_affected = 0;
     corm_err_t global_err = CORM_OK;
 
-    corm_begin(db);
+    bool       started_tx = false;
+    corm_err_t tx_err = batch_tx_begin(db, &started_tx);
+    if (tx_err != CORM_OK) {
+        return tx_err;
+    }
+
     for (int i = 0; i < count; i++) {
         void*         rec = bytes + i * model->struct_size;
         corm_query_t* q = corm_query_new(db, model);
         if (!q) {
-            corm_rollback(db);
+            if (started_tx) {
+                corm_rollback(db);
+            }
             if (affected_count) {
                 *affected_count = total_affected;
             }
@@ -353,9 +413,11 @@ corm_batch_op_common(corm_t*       db,
     }
 
     if (global_err != CORM_OK) {
-        corm_rollback(db);
-    } else {
-        corm_commit(db);
+        if (started_tx) {
+            corm_rollback(db);
+        }
+    } else if (started_tx) {
+        global_err = corm_commit(db);
     }
 
     if (affected_count) {

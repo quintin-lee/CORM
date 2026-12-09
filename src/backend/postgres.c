@@ -436,7 +436,7 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
 
     /* Column info */
     for (int i = 0; i < col_count; i++) {
-        res->column_names[i] = strdup(PQfname(pgres, i));
+        res->column_names[i] = corm_strdup(PQfname(pgres, i));
         Oid pgtype = PQftype(pgres, i);
         switch (pgtype) {
         case 20:
@@ -492,13 +492,13 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
                 v->v.i = corm_datetime_from_iso(PQgetvalue(pgres, r, i), NULL);
                 break;
             case CORM_JSON:
-                v->v.s = strdup(PQgetvalue(pgres, r, i));
+                v->v.s = corm_strdup(PQgetvalue(pgres, r, i));
                 break;
             case CORM_BLOB: {
                 size_t         len;
                 unsigned char* blob =
                     PQunescapeBytea((unsigned char*)PQgetvalue(pgres, r, i), &len);
-                v->v.blob.data = malloc(len);
+                v->v.blob.data = corm_malloc(len);
                 if (v->v.blob.data) {
                     memcpy(v->v.blob.data, blob, len);
                     v->v.blob.len = len;
@@ -507,7 +507,7 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
                 break;
             }
             default:
-                v->v.s = strdup(PQgetvalue(pgres, r, i));
+                v->v.s = corm_strdup(PQgetvalue(pgres, r, i));
                 break;
             }
         }

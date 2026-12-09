@@ -336,11 +336,8 @@ mysql_simple_query(MYSQL* handle, corm_result_t** out)
 
     MYSQL_FIELD* fields = mysql_fetch_fields(mysql_res);
     for (int i = 0; i < col_count; i++) {
-        res->column_names[i] = strdup(fields[i].name);
+        res->column_names[i] = corm_strdup(fields[i].name);
         if (!res->column_names[i]) {
-            for (int j = 0; j < i; j++) {
-                free(res->column_names[j]);
-            }
             mysql_free_result(mysql_res);
             corm_result_release(res);
             return CORM_ERR_NOMEM;
@@ -368,20 +365,20 @@ mysql_simple_query(MYSQL* handle, corm_result_t** out)
                 break;
             case CORM_TEXT:
             case CORM_JSON:
-                v->v.s = strdup(row[i]);
+                v->v.s = corm_strdup(row[i]);
                 break;
             case CORM_DATETIME:
                 v->v.i = corm_datetime_from_iso(row[i], NULL);
                 break;
             case CORM_BLOB:
-                v->v.blob.data = malloc(lengths[i]);
+                v->v.blob.data = corm_malloc(lengths[i]);
                 if (v->v.blob.data) {
                     memcpy(v->v.blob.data, row[i], lengths[i]);
                     v->v.blob.len = lengths[i];
                 }
                 break;
             default:
-                v->v.s = strdup(row[i]);
+                v->v.s = corm_strdup(row[i]);
                 v->type = CORM_TEXT;
                 break;
             }
@@ -465,7 +462,7 @@ mysql_stmt_query(corm_t*         db,
 
     /* Column info */
     for (int i = 0; i < col_count; i++) {
-        res->column_names[i] = strdup(fields[i].name);
+        res->column_names[i] = corm_strdup(fields[i].name);
         res->column_types[i] = mysql_field_to_corm_type(fields[i].type);
     }
 
@@ -582,20 +579,20 @@ mysql_stmt_query(corm_t*         db,
                     break;
                 case CORM_TEXT:
                 case CORM_JSON:
-                    v->v.s = strdup(buffers[i]);
+                    v->v.s = corm_strdup(buffers[i]);
                     break;
                 case CORM_DATETIME:
                     v->v.i = corm_datetime_from_iso(buffers[i], NULL);
                     break;
                 case CORM_BLOB:
-                    v->v.blob.data = malloc(lengths[i]);
+                    v->v.blob.data = corm_malloc(lengths[i]);
                     if (v->v.blob.data) {
                         memcpy(v->v.blob.data, buffers[i], lengths[i]);
                         v->v.blob.len = (size_t)lengths[i];
                     }
                     break;
                 default:
-                    v->v.s = strdup(buffers[i]);
+                    v->v.s = corm_strdup(buffers[i]);
                     v->type = CORM_TEXT;
                     break;
                 }

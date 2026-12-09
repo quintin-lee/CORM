@@ -1,6 +1,7 @@
 #include "internal/corm_internal.h"
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static void
 corm_param_deep_copy(corm_value_t* val)
@@ -91,15 +92,6 @@ query_exec(corm_query_t* q, corm_strbuf_t* sql)
 corm_err_t
 corm_find(corm_query_t* q, corm_result_t** out)
 {
-    if (q && q->model && !q->unscoped) {
-        for (int i = 0; i < q->model->field_count; i++) {
-            if (q->model->fields[i].flags & CORM_FLAG_SOFT_DELETE) {
-                corm_query_where_null(q, q->model->fields[i].name);
-                break;
-            }
-        }
-    }
-
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
     q->op = CORM_OP_SELECT;
@@ -443,12 +435,68 @@ corm_update(corm_query_t* q, int* affected)
 corm_err_t
 corm_delete_internal(corm_query_t* q, int* affected, void* record)
 {
-    if (q && q->model) {
+    if (q && q->model && !q->unscoped) {
         for (int i = 0; i < q->model->field_count; i++) {
             if (q->model->fields[i].flags & CORM_FLAG_SOFT_DELETE) {
-                corm_value_t ts = {.type = CORM_STRING, .is_null = false, .v.s = "deleted"};
-                corm_query_set(q, q->model->fields[i].name, ts);
-                return corm_update_internal(q, affected, record);
+                if (q->model->before_delete) {
+                    corm_err_t hook_err = q->model->before_delete(q->db, record);
+                    if (hook_err != CORM_OK) {
+                        return hook_err;
+                    }
+                }
+
+                corm_value_t sd_val;
+                if (q->model->fields[i].type == CORM_DATETIME) {
+                    sd_val = (corm_value_t){
+                        .type = CORM_DATETIME, .is_null = false, .v.i = (int64_t)time(NULL)};
+                } else {
+                    sd_val =
+                        (corm_value_t){.type = CORM_STRING, .is_null = false, .v.s = "deleted"};
+                }
+
+                int prev_params = q->param_count;
+                corm_query_set(q, q->model->fields[i].name, sd_val);
+                /* SET placeholders precede WHERE placeholders in UPDATE SQL */
+                if (prev_params > 0 && q->param_count == prev_params + 1) {
+                    corm_value_t set_param = q->params[q->param_count - 1];
+                    memmove(
+                        &q->params[1], &q->params[0], (size_t)prev_params * sizeof(corm_value_t));
+                    q->params[0] = set_param;
+                }
+
+                corm_strbuf_t sql;
+                corm_strbuf_init(&sql);
+                q->op = CORM_OP_UPDATE;
+                corm_err_t err = query_exec(q, &sql);
+                if (err) {
+                    corm_strbuf_free(&sql);
+                    return err;
+                }
+
+                pthread_mutex_lock(&q->db->backend_lock);
+                int got_affected = 0;
+                if (q->db->backend->exec2 != NULL) {
+                    err = q->db->backend->exec2(
+                        q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, NULL, &got_affected);
+                } else {
+                    err = q->db->backend->exec(
+                        q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
+                    if (err == CORM_OK) {
+                        got_affected = q->db->backend->rows_affected(q->db);
+                    }
+                }
+                corm_strbuf_free(&sql);
+                pthread_mutex_unlock(&q->db->backend_lock);
+
+                if (err == CORM_OK) {
+                    if (affected) {
+                        *affected = got_affected;
+                    }
+                    if (q->model->after_delete) {
+                        q->model->after_delete(q->db, record);
+                    }
+                }
+                return err;
             }
         }
     }

@@ -147,7 +147,7 @@ test_pool_stats(void)
 
     corm_pool_get_stats(pool, &st);
     assert(st.active == 2);
-    assert(st.total >= 2);
+    assert(st.total == 2);
     assert(st.idle == 0);
 
     /* Release one */
@@ -156,6 +156,7 @@ test_pool_stats(void)
     corm_pool_get_stats(pool, &st);
     assert(st.active == 1);
     assert(st.idle == 1);
+    assert(st.total == 2);
 
     /* Release both */
     assert(corm_pool_release(pool, db2) == CORM_OK);
@@ -163,6 +164,7 @@ test_pool_stats(void)
     corm_pool_get_stats(pool, &st);
     assert(st.active == 0);
     assert(st.idle == 2);
+    assert(st.total == 2);
 
     corm_pool_destroy(pool);
     printf("test_pool_stats PASSED\n");

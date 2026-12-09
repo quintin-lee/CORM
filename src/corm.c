@@ -1,5 +1,6 @@
 #include "corm_pub.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,14 +9,12 @@
 
 #include "internal/corm_internal.h"
 
-/* Guards g_*_fn hooks: corm_set_allocator may run concurrently with
- * allocation calls from pool/async worker threads. Callbacks must not
- * re-enter corm_* allocation (non-recursive lock). */
-static pthread_mutex_t g_alloc_lock = PTHREAD_MUTEX_INITIALIZER;
-static corm_malloc_fn  g_malloc_fn = malloc;
-static corm_realloc_fn g_realloc_fn = realloc;
-static corm_free_fn    g_free_fn = free;
-static corm_strdup_fn  g_strdup_fn = strdup;
+/* Lock-free atomic allocator hooks: corm_set_allocator may run concurrently
+ * with allocation calls from pool/async worker threads without lock contention. */
+static _Atomic(corm_malloc_fn)  g_malloc_fn = malloc;
+static _Atomic(corm_realloc_fn) g_realloc_fn = realloc;
+static _Atomic(corm_free_fn)    g_free_fn = free;
+static _Atomic(corm_strdup_fn)  g_strdup_fn = strdup;
 
 void
 corm_set_allocator(corm_malloc_fn  malloc_fn,
@@ -23,29 +22,23 @@ corm_set_allocator(corm_malloc_fn  malloc_fn,
                    corm_free_fn    free_fn,
                    corm_strdup_fn  strdup_fn)
 {
-    pthread_mutex_lock(&g_alloc_lock);
-    g_malloc_fn = malloc_fn ? malloc_fn : malloc;
-    g_realloc_fn = realloc_fn ? realloc_fn : realloc;
-    g_free_fn = free_fn ? free_fn : free;
-    g_strdup_fn = strdup_fn ? strdup_fn : strdup;
-    pthread_mutex_unlock(&g_alloc_lock);
+    atomic_store_explicit(&g_malloc_fn, malloc_fn ? malloc_fn : malloc, memory_order_release);
+    atomic_store_explicit(&g_realloc_fn, realloc_fn ? realloc_fn : realloc, memory_order_release);
+    atomic_store_explicit(&g_free_fn, free_fn ? free_fn : free, memory_order_release);
+    atomic_store_explicit(&g_strdup_fn, strdup_fn ? strdup_fn : strdup, memory_order_release);
 }
 
 void*
 corm_malloc(size_t size)
 {
-    pthread_mutex_lock(&g_alloc_lock);
-    corm_malloc_fn fn = g_malloc_fn;
-    pthread_mutex_unlock(&g_alloc_lock);
+    corm_malloc_fn fn = atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
     return fn(size);
 }
 
 void*
 corm_realloc(void* ptr, size_t size)
 {
-    pthread_mutex_lock(&g_alloc_lock);
-    corm_realloc_fn fn = g_realloc_fn;
-    pthread_mutex_unlock(&g_alloc_lock);
+    corm_realloc_fn fn = atomic_load_explicit(&g_realloc_fn, memory_order_acquire);
     return fn(ptr, size);
 }
 
@@ -53,9 +46,7 @@ void
 corm_free(void* ptr)
 {
     if (ptr) {
-        pthread_mutex_lock(&g_alloc_lock);
-        corm_free_fn fn = g_free_fn;
-        pthread_mutex_unlock(&g_alloc_lock);
+        corm_free_fn fn = atomic_load_explicit(&g_free_fn, memory_order_acquire);
         fn(ptr);
     }
 }
@@ -66,9 +57,7 @@ corm_strdup(const char* s)
     if (!s) {
         return NULL;
     }
-    pthread_mutex_lock(&g_alloc_lock);
-    corm_strdup_fn fn = g_strdup_fn;
-    pthread_mutex_unlock(&g_alloc_lock);
+    corm_strdup_fn fn = atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
     return fn(s);
 }
 
@@ -78,11 +67,9 @@ corm_calloc(size_t num, size_t size)
     if (size != 0 && num > SIZE_MAX / size) {
         return NULL;
     }
-    size_t total = num * size;
-    pthread_mutex_lock(&g_alloc_lock);
-    corm_malloc_fn fn = g_malloc_fn;
-    pthread_mutex_unlock(&g_alloc_lock);
-    void* ptr = fn(total);
+    size_t         total = num * size;
+    corm_malloc_fn fn = atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
+    void*          ptr = fn(total);
     if (ptr) {
         memset(ptr, 0, total);
     }
@@ -197,12 +184,10 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     db->os_errno = 0;
 
     /* Initialize per-connection allocators to global defaults */
-    pthread_mutex_lock(&g_alloc_lock);
-    db->malloc_fn = g_malloc_fn;
-    db->realloc_fn = g_realloc_fn;
-    db->free_fn = g_free_fn;
-    db->strdup_fn = g_strdup_fn;
-    pthread_mutex_unlock(&g_alloc_lock);
+    db->malloc_fn = atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
+    db->realloc_fn = atomic_load_explicit(&g_realloc_fn, memory_order_acquire);
+    db->free_fn = atomic_load_explicit(&g_free_fn, memory_order_acquire);
+    db->strdup_fn = atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
     db->owning_pool = NULL;
     db->tx_depth = 0;
     db->sp_count = 0;
@@ -924,12 +909,11 @@ corm_set_connection_allocator(corm_t*         db,
     if (!db) {
         return;
     }
-    pthread_mutex_lock(&g_alloc_lock);
-    db->malloc_fn = malloc_fn ? malloc_fn : g_malloc_fn;
-    db->realloc_fn = realloc_fn ? realloc_fn : g_realloc_fn;
-    db->free_fn = free_fn ? free_fn : g_free_fn;
-    db->strdup_fn = strdup_fn ? strdup_fn : g_strdup_fn;
-    pthread_mutex_unlock(&g_alloc_lock);
+    db->malloc_fn = malloc_fn ? malloc_fn : atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
+    db->realloc_fn =
+        realloc_fn ? realloc_fn : atomic_load_explicit(&g_realloc_fn, memory_order_acquire);
+    db->free_fn = free_fn ? free_fn : atomic_load_explicit(&g_free_fn, memory_order_acquire);
+    db->strdup_fn = strdup_fn ? strdup_fn : atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
 }
 
 /* ── Backend initialization ── */
