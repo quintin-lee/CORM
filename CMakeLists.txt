@@ -35,6 +35,7 @@ file(GLOB_RECURSE CORM_FORMAT_SOURCES
 option(CORM_WITH_SQLITE3  "Build with SQLite3 support"           ON)
 option(CORM_WITH_MYSQL    "Build with MySQL support"             ON)
 option(CORM_WITH_POSTGRES "Build with PostgreSQL support"        ON)
+option(CORM_WITH_MONGODB  "Build with MongoDB support"           ON)
 option(CORM_BUILD_TESTS   "Build tests"                          ON)
 option(CORM_BUILD_EXAMPLES "Build examples"                      ON)
 option(CORM_ENABLE_ASAN    "Enable AddressSanitizer"             OFF)
@@ -132,6 +133,35 @@ if(CORM_WITH_POSTGRES)
     endif()
 endif()
 
+if(CORM_WITH_MONGODB)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(MONGOC libmongoc-1.0 libbson-1.0)
+    endif()
+    if(NOT MONGOC_FOUND)
+        find_path(MONGOC_INCLUDE_DIR mongoc/mongoc.h
+            PATHS /usr/include/libmongoc-1.0 /usr/local/include/libmongoc-1.0 /opt/homebrew/include/libmongoc-1.0
+        )
+        find_path(BSON_INCLUDE_DIR bson/bson.h
+            PATHS /usr/include/libbson-1.0 /usr/local/include/libbson-1.0 /opt/homebrew/include/libbson-1.0
+        )
+        find_library(MONGOC_LIBRARY mongoc-1.0)
+        find_library(BSON_LIBRARY bson-1.0)
+        if(MONGOC_INCLUDE_DIR AND BSON_INCLUDE_DIR AND MONGOC_LIBRARY AND BSON_LIBRARY)
+            set(MONGOC_FOUND TRUE)
+            set(MONGOC_INCLUDE_DIRS ${MONGOC_INCLUDE_DIR} ${BSON_INCLUDE_DIR})
+            set(MONGOC_LIBRARIES ${MONGOC_LIBRARY} ${BSON_LIBRARY})
+        endif()
+    endif()
+    if(MONGOC_FOUND)
+        set(MONGODB_FOUND TRUE)
+        list(APPEND CORM_EXTRA_LIBS ${MONGOC_LIBRARIES})
+        message(STATUS "MongoDB: FOUND (${MONGOC_LIBRARIES})")
+    else()
+        message(STATUS "MongoDB: NOT FOUND (using stub)")
+    endif()
+endif()
+
 # ── Formatting ──
 find_program(CLANG_FORMAT clang-format)
 if(CLANG_FORMAT)
@@ -165,6 +195,7 @@ set(CORM_SOURCES
     src/backend/sqlite3.c
     src/backend/mysql.c
     src/backend/postgres.c
+    src/backend/mongodb.c
     src/internal/stmt_cache.c
     src/internal/pool.c
     src/expression.c
@@ -208,6 +239,10 @@ endif()
 if(CORM_WITH_POSTGRES AND PostgreSQL_FOUND)
     target_compile_definitions(corm PRIVATE CORM_HAVE_POSTGRES)
     target_include_directories(corm PRIVATE ${PostgreSQL_INCLUDE_DIRS})
+endif()
+if(CORM_WITH_MONGODB AND MONGODB_FOUND)
+    target_compile_definitions(corm PRIVATE CORM_HAVE_MONGODB)
+    target_include_directories(corm PRIVATE ${MONGOC_INCLUDE_DIRS})
 endif()
 
 # ── Warnings (library only; third-party backend headers stay unaffected) ──

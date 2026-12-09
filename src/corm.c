@@ -1081,6 +1081,7 @@ corm_set_connection_allocator(corm_t*         db,
 extern corm_err_t corm_register_sqlite3_backend(void);
 extern corm_err_t corm_register_mysql_backend(void);
 extern corm_err_t corm_register_postgres_backend(void);
+extern corm_err_t corm_register_mongodb_backend(void);
 
 corm_err_t
 corm_init(void)
@@ -1095,6 +1096,10 @@ corm_init(void)
         return err;
     }
     err = corm_register_postgres_backend();
+    if (err) {
+        return err;
+    }
+    err = corm_register_mongodb_backend();
     if (err) {
         return err;
     }

@@ -344,6 +344,15 @@ mock_worker(void* arg)
 static void
 test_mock_structured_backend_dispatch(void)
 {
+    /* Verify stub backend returns CORM_ERR_NOBACKEND when libmongoc is absent */
+    corm_backend_t* orig_mongo = corm_get_backend(CORM_BACKEND_MONGODB);
+    assert(orig_mongo != NULL);
+    if (!orig_mongo->open) {
+        corm_t* stub_db = NULL;
+        assert(corm_open("mongodb://127.0.0.1:27017/testdb", &stub_db) == CORM_ERR_NOBACKEND);
+        assert(stub_db == NULL);
+    }
+
     memset(&g_mock, 0, sizeof(g_mock));
     assert(corm_register_backend(CORM_BACKEND_MONGODB, &mock_structured_backend) == CORM_OK);
 

@@ -1,0 +1,1322 @@
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef CORM_HAVE_MONGODB
+#include <bson/bson.h>
+#include <mongoc/mongoc.h>
+#include <pthread.h>
+#endif
+
+#include "corm_pub.h"
+
+#include "../internal/corm_internal.h"
+
+/* ── MongoDB backend ── */
+
+#ifdef CORM_HAVE_MONGODB
+
+static pthread_once_t g_mongo_once = PTHREAD_ONCE_INIT;
+
+static void
+mongo_global_init(void)
+{
+    mongoc_init();
+}
+
+typedef struct {
+    mongoc_client_t*         client;
+    char                     db_name[128];
+    mongoc_client_session_t* session;
+    bool                     in_tx;
+    int64_t                  last_insert_id_val;
+    int                      rows_affected_val;
+} mongo_conn_t;
+
+static corm_err_t
+mongo_append_session_opt(mongo_conn_t* mc, bson_t* opts, corm_t* db)
+{
+    if (!mc->session || !mc->in_tx) {
+        return CORM_OK;
+    }
+    bson_error_t berr;
+    if (!mongoc_client_session_append(mc->session, opts, &berr)) {
+        corm_set_err_msg(db, "MongoDB session append failed: %s", berr.message);
+        return CORM_ERR_BACKEND;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_open(corm_t* db, const char* dsn)
+{
+    pthread_once(&g_mongo_once, mongo_global_init);
+
+    bson_error_t  berr;
+    mongoc_uri_t* uri = mongoc_uri_new_with_error(dsn, &berr);
+    if (!uri) {
+        corm_set_err_msg(db, "Invalid MongoDB URI: %s", berr.message);
+        return CORM_ERR_CONN;
+    }
+
+    const char* uri_db = mongoc_uri_get_database(uri);
+    const char* db_name = (uri_db && uri_db[0]) ? uri_db : "corm";
+
+    mongoc_client_t* client = mongoc_client_new_from_uri(uri);
+    if (!client) {
+        mongoc_uri_destroy(uri);
+        corm_set_err_msg(db, "Failed to create MongoDB client");
+        return CORM_ERR_NOMEM;
+    }
+
+    mongo_conn_t* mc = (mongo_conn_t*)corm_calloc(1, sizeof(mongo_conn_t));
+    if (!mc) {
+        mongoc_client_destroy(client);
+        mongoc_uri_destroy(uri);
+        return CORM_ERR_NOMEM;
+    }
+
+    mc->client = client;
+    snprintf(mc->db_name, sizeof(mc->db_name), "%s", db_name);
+    mongoc_uri_destroy(uri);
+
+    /* Verify connectivity immediately */
+    bson_t* cmd = BCON_NEW("ping", BCON_INT32(1));
+    bson_t  reply;
+    bool    ok = mongoc_client_command_simple(client, mc->db_name, cmd, NULL, &reply, &berr);
+    bson_destroy(cmd);
+    bson_destroy(&reply);
+    if (!ok) {
+        corm_set_err_msg(db, "MongoDB ping failed: %s", berr.message);
+        mongoc_client_destroy(client);
+        corm_free(mc);
+        return CORM_ERR_CONN;
+    }
+
+    db->conn = mc;
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_close(corm_t* db)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    if (mc) {
+        if (mc->session) {
+            if (mc->in_tx) {
+                mongoc_client_session_abort_transaction(mc->session, NULL);
+            }
+            mongoc_client_session_destroy(mc->session);
+            mc->session = NULL;
+        }
+        if (mc->client) {
+            mongoc_client_destroy(mc->client);
+            mc->client = NULL;
+        }
+        corm_free(mc);
+        db->conn = NULL;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_ping(corm_t* db)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    if (!mc || !mc->client) {
+        return CORM_ERR_CLOSED;
+    }
+    bson_t*      cmd = BCON_NEW("ping", BCON_INT32(1));
+    bson_t       reply;
+    bson_error_t berr;
+    bool ok = mongoc_client_command_simple(mc->client, mc->db_name, cmd, NULL, &reply, &berr);
+    bson_destroy(cmd);
+    bson_destroy(&reply);
+    if (!ok) {
+        corm_set_err_msg(db, "MongoDB ping failed: %s", berr.message);
+        return CORM_ERR_CONN;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_raw_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
+{
+    (void)sql;
+    (void)params;
+    (void)param_count;
+    corm_set_err_msg(db, "MongoDB backend does not support raw SQL execution");
+    return CORM_ERR_UNSUPPORTED;
+}
+
+static corm_err_t
+mongo_raw_query(
+    corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out)
+{
+    (void)sql;
+    (void)params;
+    (void)param_count;
+    if (out) {
+        *out = NULL;
+    }
+    corm_set_err_msg(db, "MongoDB backend does not support raw SQL queries");
+    return CORM_ERR_UNSUPPORTED;
+}
+
+static corm_err_t
+mongo_begin(corm_t* db)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    if (!mc || !mc->client) {
+        return CORM_ERR_CLOSED;
+    }
+    bson_error_t berr;
+    if (!mc->session) {
+        mc->session = mongoc_client_start_session(mc->client, NULL, &berr);
+        if (!mc->session) {
+            corm_set_err_msg(db, "MongoDB transactions unsupported: %s", berr.message);
+            return CORM_ERR_UNSUPPORTED;
+        }
+    }
+    if (!mongoc_client_session_start_transaction(mc->session, NULL, &berr)) {
+        corm_set_err_msg(db, "MongoDB start transaction failed: %s", berr.message);
+        return CORM_ERR_UNSUPPORTED;
+    }
+    mc->in_tx = true;
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_commit(corm_t* db)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    if (!mc || !mc->session || !mc->in_tx) {
+        return CORM_ERR_TX;
+    }
+    bson_t       reply;
+    bson_error_t berr;
+    bool         ok = mongoc_client_session_commit_transaction(mc->session, &reply, &berr);
+    bson_destroy(&reply);
+    mc->in_tx = false;
+    if (!ok) {
+        corm_set_err_msg(db, "MongoDB commit failed: %s", berr.message);
+        return CORM_ERR_TX;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_rollback(corm_t* db)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    if (!mc || !mc->session || !mc->in_tx) {
+        return CORM_ERR_TX;
+    }
+    bson_error_t berr;
+    bool         ok = mongoc_client_session_abort_transaction(mc->session, &berr);
+    mc->in_tx = false;
+    if (!ok) {
+        corm_set_err_msg(db, "MongoDB abort failed: %s", berr.message);
+        return CORM_ERR_TX;
+    }
+    return CORM_OK;
+}
+
+static int64_t
+mongo_last_id(corm_t* db)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    return mc ? mc->last_insert_id_val : 0;
+}
+
+static int
+mongo_affected(corm_t* db)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    return mc ? mc->rows_affected_val : 0;
+}
+
+/* ── BSON helpers ── */
+
+static bool
+bson_append_corm_value(bson_t* doc, const char* key, const corm_value_t* v)
+{
+    if (!v || v->is_null) {
+        return bson_append_null(doc, key, -1);
+    }
+    switch (v->type) {
+    case CORM_INT:
+    case CORM_INT64:
+    case CORM_DATETIME:
+        return bson_append_int64(doc, key, -1, v->v.i);
+    case CORM_FLOAT:
+    case CORM_DOUBLE:
+        return bson_append_double(doc, key, -1, v->v.f);
+    case CORM_BOOL:
+        return bson_append_bool(doc, key, -1, v->v.b);
+    case CORM_STRING:
+    case CORM_TEXT:
+    case CORM_JSON:
+    case CORM_JSONB:
+        if (!v->v.s) {
+            return bson_append_null(doc, key, -1);
+        }
+        return bson_append_utf8(doc, key, -1, v->v.s, -1);
+    case CORM_BLOB:
+        return bson_append_binary(
+            doc, key, -1, BSON_SUBTYPE_BINARY, v->v.blob.data, (uint32_t)v->v.blob.len);
+    default:
+        return bson_append_null(doc, key, -1);
+    }
+}
+
+static corm_err_t
+mongo_like_to_regex(const char* pattern, corm_strbuf_t* out)
+{
+    corm_strbuf_append(out, "^");
+    for (const char* p = pattern; *p; p++) {
+        if (*p == '%') {
+            corm_strbuf_append(out, ".*");
+        } else if (*p == '_') {
+            corm_strbuf_append(out, ".");
+        } else {
+            if (strchr("\\.^$|?*+()[]{}", *p) != NULL) {
+                corm_strbuf_appendn(out, "\\", 1);
+            }
+            corm_strbuf_appendn(out, p, 1);
+        }
+    }
+    corm_strbuf_append(out, "$");
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out)
+{
+    if (!e) {
+        return CORM_OK;
+    }
+
+    switch (e->type) {
+    case CORM_EXPR_BINOP: {
+        corm_expr_binop_t op = e->data.bin.op;
+        if (op == CORM_EXPR_OP_AND || op == CORM_EXPR_OP_OR) {
+            const char* key = (op == CORM_EXPR_OP_AND) ? "$and" : "$or";
+            bson_t      arr;
+            if (!bson_append_array_begin(out, key, -1, &arr)) {
+                return CORM_ERR_NOMEM;
+            }
+            bson_t lhs, rhs;
+            bson_init(&lhs);
+            corm_err_t err = mongo_expr_to_bson(db, e->data.bin.left, &lhs);
+            if (err != CORM_OK) {
+                bson_destroy(&lhs);
+                bson_append_array_end(out, &arr);
+                return err;
+            }
+            bson_append_document(&arr, "0", -1, &lhs);
+            bson_destroy(&lhs);
+
+            bson_init(&rhs);
+            err = mongo_expr_to_bson(db, e->data.bin.right, &rhs);
+            if (err != CORM_OK) {
+                bson_destroy(&rhs);
+                bson_append_array_end(out, &arr);
+                return err;
+            }
+            bson_append_document(&arr, "1", -1, &rhs);
+            bson_destroy(&rhs);
+
+            bson_append_array_end(out, &arr);
+            return CORM_OK;
+        }
+
+        if (!e->data.bin.left || e->data.bin.left->type != CORM_EXPR_COLUMN) {
+            corm_set_err_msg(db, "MongoDB expressions require column name on left side");
+            return CORM_ERR_UNSUPPORTED;
+        }
+        const char* col = e->data.bin.left->data.col.name;
+
+        if (op == CORM_EXPR_OP_IN) {
+            if (!e->data.bin.right || e->data.bin.right->type != CORM_EXPR_LIST) {
+                return CORM_ERR_UNSUPPORTED;
+            }
+            const corm_expr_list_t* list = &e->data.bin.right->data.list;
+            bson_t                  sub, arr;
+            if (!bson_append_document_begin(out, col, -1, &sub)) {
+                return CORM_ERR_NOMEM;
+            }
+            if (!bson_append_array_begin(&sub, "$in", -1, &arr)) {
+                bson_append_document_end(out, &sub);
+                return CORM_ERR_NOMEM;
+            }
+            for (int i = 0; i < list->count; i++) {
+                char idx[16];
+                snprintf(idx, sizeof(idx), "%d", i);
+                bson_append_corm_value(&arr, idx, &list->items[i]);
+            }
+            bson_append_array_end(&sub, &arr);
+            bson_append_document_end(out, &sub);
+            return CORM_OK;
+        }
+
+        if (!e->data.bin.right || e->data.bin.right->type != CORM_EXPR_LITERAL) {
+            corm_set_err_msg(db, "MongoDB expressions require literal value on right side");
+            return CORM_ERR_UNSUPPORTED;
+        }
+        const corm_value_t* val = &e->data.bin.right->data.lit.value;
+
+        if (op == CORM_EXPR_OP_EQ) {
+            if (!bson_append_corm_value(out, col, val)) {
+                return CORM_ERR_NOMEM;
+            }
+            return CORM_OK;
+        }
+        if (op == CORM_EXPR_OP_LIKE) {
+            if (val->is_null || (val->type != CORM_TEXT && val->type != CORM_STRING) || !val->v.s) {
+                return CORM_ERR_TYPE;
+            }
+            corm_strbuf_t re;
+            corm_strbuf_init(&re);
+            mongo_like_to_regex(val->v.s, &re);
+            bool ok = bson_append_regex(out, col, -1, corm_strbuf_cstr(&re), "s");
+            corm_strbuf_free(&re);
+            return ok ? CORM_OK : CORM_ERR_NOMEM;
+        }
+
+        const char* mop = NULL;
+        switch (op) {
+        case CORM_EXPR_OP_NEQ:
+            mop = "$ne";
+            break;
+        case CORM_EXPR_OP_GT:
+            mop = "$gt";
+            break;
+        case CORM_EXPR_OP_GE:
+            mop = "$gte";
+            break;
+        case CORM_EXPR_OP_LT:
+            mop = "$lt";
+            break;
+        case CORM_EXPR_OP_LE:
+            mop = "$lte";
+            break;
+        default:
+            return CORM_ERR_UNSUPPORTED;
+        }
+        bson_t sub;
+        if (!bson_append_document_begin(out, col, -1, &sub)) {
+            return CORM_ERR_NOMEM;
+        }
+        if (!bson_append_corm_value(&sub, mop, val)) {
+            bson_append_document_end(out, &sub);
+            return CORM_ERR_NOMEM;
+        }
+        bson_append_document_end(out, &sub);
+        return CORM_OK;
+    }
+    case CORM_EXPR_UNOP: {
+        if (!e->data.unop.operand || e->data.unop.operand->type != CORM_EXPR_COLUMN) {
+            return CORM_ERR_UNSUPPORTED;
+        }
+        const char* col = e->data.unop.operand->data.col.name;
+        if (e->data.unop.op == CORM_EXPR_UNOP_IS_NULL) {
+            return bson_append_null(out, col, -1) ? CORM_OK : CORM_ERR_NOMEM;
+        }
+        bson_t sub;
+        if (!bson_append_document_begin(out, col, -1, &sub)) {
+            return CORM_ERR_NOMEM;
+        }
+        bson_append_null(&sub, "$ne", -1);
+        bson_append_document_end(out, &sub);
+        return CORM_OK;
+    }
+    case CORM_EXPR_NOT: {
+        bson_t arr, inner;
+        if (!bson_append_array_begin(out, "$nor", -1, &arr)) {
+            return CORM_ERR_NOMEM;
+        }
+        bson_init(&inner);
+        corm_err_t err = mongo_expr_to_bson(db, e->data.unop.operand, &inner);
+        if (err != CORM_OK) {
+            bson_destroy(&inner);
+            bson_append_array_end(out, &arr);
+            return err;
+        }
+        bson_append_document(&arr, "0", -1, &inner);
+        bson_destroy(&inner);
+        bson_append_array_end(out, &arr);
+        return CORM_OK;
+    }
+    default:
+        corm_set_err_msg(db, "Unsupported MongoDB expression node");
+        return CORM_ERR_UNSUPPORTED;
+    }
+}
+
+static corm_err_t
+mongo_build_filter(corm_t* db, const corm_query_t* q, bson_t* filter)
+{
+    bson_init(filter);
+    if (!q) {
+        return CORM_OK;
+    }
+    if (q->joins.len > 0 || q->having.len > 0 || q->group.len > 0) {
+        corm_set_err_msg(db, "MongoDB backend does not support SQL JOIN/GROUP/HAVING");
+        bson_destroy(filter);
+        return CORM_ERR_UNSUPPORTED;
+    }
+    if (q->where.len > 0 && !q->expr_where) {
+        corm_set_err_msg(db,
+                         "MongoDB backend requires expression-tree WHERE (corm_query_where_expr)");
+        bson_destroy(filter);
+        return CORM_ERR_UNSUPPORTED;
+    }
+
+    const char* sd_field = NULL;
+    if (q->model && !q->unscoped) {
+        for (int i = 0; i < q->model->field_count; i++) {
+            if (q->model->fields[i].flags & CORM_FLAG_SOFT_DELETE) {
+                sd_field = q->model->fields[i].name;
+                break;
+            }
+        }
+    }
+
+    if (q->expr_where && sd_field) {
+        bson_t arr, expr_doc, sd_doc;
+        bson_append_array_begin(filter, "$and", -1, &arr);
+        bson_init(&expr_doc);
+        corm_err_t err = mongo_expr_to_bson(db, q->expr_where, &expr_doc);
+        if (err != CORM_OK) {
+            bson_destroy(&expr_doc);
+            bson_append_array_end(filter, &arr);
+            bson_destroy(filter);
+            return err;
+        }
+        bson_append_document(&arr, "0", -1, &expr_doc);
+        bson_destroy(&expr_doc);
+
+        bson_init(&sd_doc);
+        bson_append_null(&sd_doc, sd_field, -1);
+        bson_append_document(&arr, "1", -1, &sd_doc);
+        bson_destroy(&sd_doc);
+        bson_append_array_end(filter, &arr);
+        return CORM_OK;
+    }
+
+    if (q->expr_where) {
+        corm_err_t err = mongo_expr_to_bson(db, q->expr_where, filter);
+        if (err != CORM_OK) {
+            bson_destroy(filter);
+            return err;
+        }
+    } else if (sd_field) {
+        bson_append_null(filter, sd_field, -1);
+    }
+
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_next_seq(corm_t* db, const char* table_name, int64_t* out_seq)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    bson_t*       cmd = BCON_NEW("findAndModify",
+                           BCON_UTF8("_corm_counters"),
+                           "query",
+                           "{",
+                           "_id",
+                           BCON_UTF8(table_name),
+                           "}",
+                           "update",
+                           "{",
+                           "$inc",
+                           "{",
+                           "seq",
+                           BCON_INT64(1),
+                           "}",
+                           "}",
+                           "new",
+                           BCON_BOOL(true),
+                           "upsert",
+                           BCON_BOOL(true));
+    bson_t        reply;
+    bson_error_t  berr;
+    bool ok = mongoc_client_command_simple(mc->client, mc->db_name, cmd, NULL, &reply, &berr);
+    bson_destroy(cmd);
+    if (!ok) {
+        bson_destroy(&reply);
+        corm_set_err_msg(db, "MongoDB counter error: %s", berr.message);
+        return CORM_ERR_BACKEND;
+    }
+
+    bson_iter_t iter, seq_iter;
+    int64_t     seq = 0;
+    if (bson_iter_init(&iter, &reply) && bson_iter_find_descendant(&iter, "value.seq", &seq_iter)) {
+        seq = bson_iter_as_int64(&seq_iter);
+    }
+    bson_destroy(&reply);
+    if (seq <= 0) {
+        corm_set_err_msg(db, "MongoDB counter returned invalid sequence");
+        return CORM_ERR_BACKEND;
+    }
+    *out_seq = seq;
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_record_to_bson(
+    corm_t* db, const corm_model_t* model, const void* record, bson_t* doc, int64_t* out_id)
+{
+    bson_init(doc);
+    int64_t pk_id = 0;
+
+    for (int i = 0; i < model->field_count; i++) {
+        corm_field_t* f = (corm_field_t*)&model->fields[i];
+        corm_value_t  v = corm_field_get_value((void*)record, f);
+
+        if (f->flags & CORM_FLAG_AUTOINC) {
+            if (v.v.i <= 0) {
+                int64_t    seq = 0;
+                corm_err_t serr = mongo_next_seq(db, model->table_name, &seq);
+                if (serr != CORM_OK) {
+                    bson_destroy(doc);
+                    return serr;
+                }
+                v = (corm_value_t){.type = CORM_INT64, .is_null = false, .v.i = seq};
+            }
+            pk_id = v.v.i;
+            bson_append_int64(doc, f->name, -1, v.v.i);
+            if (f->flags & CORM_FLAG_PRIMARY) {
+                bson_append_int64(doc, "_id", -1, v.v.i);
+            }
+            continue;
+        }
+
+        /* Leave zeroed nullable soft-delete string/datetime as null in document */
+        if (f->flags & CORM_FLAG_SOFT_DELETE) {
+            if ((v.type == CORM_DATETIME && v.v.i == 0) ||
+                ((v.type == CORM_STRING || v.type == CORM_TEXT) && (!v.v.s || v.v.s[0] == '\0'))) {
+                bson_append_null(doc, f->name, -1);
+                continue;
+            }
+        }
+
+        if (!bson_append_corm_value(doc, f->name, &v)) {
+            bson_destroy(doc);
+            return CORM_ERR_NOMEM;
+        }
+        if ((f->flags & CORM_FLAG_PRIMARY) && model->primary_key == f &&
+            (v.type == CORM_INT || v.type == CORM_INT64)) {
+            pk_id = v.v.i;
+            bson_append_int64(doc, "_id", -1, v.v.i);
+        }
+    }
+
+    if (out_id) {
+        *out_id = pk_id;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_insert_record(corm_t*                  db,
+                    const struct corm_model* model,
+                    const void*              record,
+                    int64_t*                 out_insert_id)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    if (!mc || !mc->client || !model || !record) {
+        return CORM_ERR_NULL;
+    }
+
+    bson_t     doc;
+    int64_t    gen_id = 0;
+    corm_err_t berr = mongo_record_to_bson(db, model, record, &doc, &gen_id);
+    if (berr != CORM_OK) {
+        return berr;
+    }
+
+    bson_t opts;
+    bson_init(&opts);
+    berr = mongo_append_session_opt(mc, &opts, db);
+    if (berr != CORM_OK) {
+        bson_destroy(&opts);
+        bson_destroy(&doc);
+        return berr;
+    }
+
+    mongoc_collection_t* coll =
+        mongoc_client_get_collection(mc->client, mc->db_name, model->table_name);
+    bson_t       reply;
+    bson_error_t merr;
+    bool         ok = mongoc_collection_insert_one(coll, &doc, &opts, &reply, &merr);
+    bson_destroy(&reply);
+    bson_destroy(&opts);
+    bson_destroy(&doc);
+    mongoc_collection_destroy(coll);
+
+    if (!ok) {
+        corm_set_err_msg(db, "MongoDB insert_one failed: %s", merr.message);
+        if (merr.code == 11000) {
+            return CORM_ERR_DUP;
+        }
+        return CORM_ERR_BACKEND;
+    }
+
+    mc->last_insert_id_val = gen_id;
+    mc->rows_affected_val = 1;
+    if (out_insert_id) {
+        *out_insert_id = gen_id;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_insert_batch(
+    corm_t* db, const struct corm_model* model, const void* records, int count, int* out_inserted)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    if (!mc || !mc->client || !model || !records || count <= 0) {
+        return CORM_ERR_NULL;
+    }
+
+    bson_t*        docs = (bson_t*)corm_calloc((size_t)count, sizeof(bson_t));
+    const bson_t** doc_ptrs = (const bson_t**)corm_calloc((size_t)count, sizeof(bson_t*));
+    if (!docs || !doc_ptrs) {
+        corm_free(docs);
+        corm_free((void*)doc_ptrs);
+        return CORM_ERR_NOMEM;
+    }
+
+    const uint8_t* bytes = (const uint8_t*)records;
+    int            built = 0;
+    for (int i = 0; i < count; i++) {
+        corm_err_t berr =
+            mongo_record_to_bson(db, model, bytes + (size_t)i * model->struct_size, &docs[i], NULL);
+        if (berr != CORM_OK) {
+            for (int j = 0; j < built; j++) {
+                bson_destroy(&docs[j]);
+            }
+            corm_free(docs);
+            corm_free((void*)doc_ptrs);
+            return berr;
+        }
+        doc_ptrs[i] = &docs[i];
+        built++;
+    }
+
+    bson_t opts;
+    bson_init(&opts);
+    corm_err_t serr = mongo_append_session_opt(mc, &opts, db);
+    if (serr != CORM_OK) {
+        bson_destroy(&opts);
+        for (int j = 0; j < built; j++) {
+            bson_destroy(&docs[j]);
+        }
+        corm_free(docs);
+        corm_free((void*)doc_ptrs);
+        return serr;
+    }
+
+    mongoc_collection_t* coll =
+        mongoc_client_get_collection(mc->client, mc->db_name, model->table_name);
+    bson_t       reply;
+    bson_error_t merr;
+    bool ok = mongoc_collection_insert_many(coll, doc_ptrs, (size_t)count, &opts, &reply, &merr);
+    int  inserted = 0;
+    if (ok) {
+        bson_iter_t it;
+        inserted = bson_iter_init_find(&it, &reply, "insertedCount") ? (int)bson_iter_as_int64(&it)
+                                                                     : count;
+    }
+    bson_destroy(&reply);
+    bson_destroy(&opts);
+    mongoc_collection_destroy(coll);
+    for (int j = 0; j < built; j++) {
+        bson_destroy(&docs[j]);
+    }
+    corm_free(docs);
+    corm_free((void*)doc_ptrs);
+
+    if (!ok) {
+        corm_set_err_msg(db, "MongoDB insert_many failed: %s", merr.message);
+        return merr.code == 11000 ? CORM_ERR_DUP : CORM_ERR_BACKEND;
+    }
+
+    mc->rows_affected_val = inserted;
+    if (out_inserted) {
+        *out_inserted = inserted;
+    }
+    return CORM_OK;
+}
+
+static void
+bson_iter_to_corm_value(const bson_iter_t* it, corm_field_type_t target_type, corm_value_t* out)
+{
+    memset(out, 0, sizeof(*out));
+    out->type = target_type;
+    bson_type_t btype = bson_iter_type(it);
+    if (btype == BSON_TYPE_NULL || btype == BSON_TYPE_UNDEFINED) {
+        out->is_null = true;
+        return;
+    }
+
+    switch (target_type) {
+    case CORM_INT:
+    case CORM_INT64:
+    case CORM_DATETIME:
+        if (btype == BSON_TYPE_INT32 || btype == BSON_TYPE_INT64 || btype == BSON_TYPE_DOUBLE ||
+            btype == BSON_TYPE_BOOL) {
+            out->v.i = bson_iter_as_int64(it);
+        } else {
+            out->is_null = true;
+        }
+        break;
+    case CORM_FLOAT:
+    case CORM_DOUBLE:
+        if (btype == BSON_TYPE_DOUBLE || btype == BSON_TYPE_INT32 || btype == BSON_TYPE_INT64) {
+            out->v.f = bson_iter_as_double(it);
+        } else {
+            out->is_null = true;
+        }
+        break;
+    case CORM_BOOL:
+        out->v.b = bson_iter_as_bool(it);
+        break;
+    case CORM_BLOB:
+        if (btype == BSON_TYPE_BINARY) {
+            bson_subtype_t sub;
+            uint32_t       len = 0;
+            const uint8_t* data = NULL;
+            bson_iter_binary(it, &sub, &len, &data);
+            if (len > 0 && data) {
+                out->v.blob.data = (uint8_t*)corm_malloc(len);
+                if (out->v.blob.data) {
+                    memcpy(out->v.blob.data, data, len);
+                    out->v.blob.len = len;
+                } else {
+                    out->is_null = true;
+                }
+            }
+        } else {
+            out->is_null = true;
+        }
+        break;
+    default:
+        if (btype == BSON_TYPE_UTF8) {
+            uint32_t    len = 0;
+            const char* s = bson_iter_utf8(it, &len);
+            out->v.s = corm_strdup(s ? s : "");
+            if (!out->v.s) {
+                out->is_null = true;
+            }
+        } else {
+            out->is_null = true;
+        }
+        break;
+    }
+}
+
+static corm_err_t
+mongo_find_query(corm_t* db, const struct corm_query* q, struct corm_result** out)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    if (!mc || !mc->client || !q || !q->model || !out) {
+        return CORM_ERR_NULL;
+    }
+
+    bson_t     filter;
+    corm_err_t err = mongo_build_filter(db, q, &filter);
+    if (err != CORM_OK) {
+        return err;
+    }
+
+    bson_t opts;
+    bson_init(&opts);
+    err = mongo_append_session_opt(mc, &opts, db);
+    if (err != CORM_OK) {
+        bson_destroy(&opts);
+        bson_destroy(&filter);
+        return err;
+    }
+
+    if (q->limit > 0) {
+        bson_append_int64(&opts, "limit", -1, q->limit);
+    }
+    if (q->offset > 0) {
+        bson_append_int64(&opts, "skip", -1, q->offset);
+    }
+    if (q->order_count > 0) {
+        bson_t sort_doc;
+        bson_append_document_begin(&opts, "sort", -1, &sort_doc);
+        for (int i = 0; i < q->order_count; i++) {
+            bson_append_int32(
+                &sort_doc, q->order_items[i].field, -1, q->order_items[i].desc ? -1 : 1);
+        }
+        bson_append_document_end(&opts, &sort_doc);
+    }
+    if (q->select_field_count > 0) {
+        bson_t proj_doc;
+        bson_append_document_begin(&opts, "projection", -1, &proj_doc);
+        for (int i = 0; i < q->select_field_count; i++) {
+            bson_append_int32(&proj_doc, q->select_fields[i], -1, 1);
+        }
+        bson_append_document_end(&opts, &proj_doc);
+    }
+
+    mongoc_collection_t* coll =
+        mongoc_client_get_collection(mc->client, mc->db_name, q->model->table_name);
+    mongoc_cursor_t* cursor = mongoc_collection_find_with_opts(coll, &filter, &opts, NULL);
+    bson_destroy(&opts);
+    bson_destroy(&filter);
+
+    /* Collect BSON documents dynamically */
+    int           doc_count = 0, doc_cap = 0;
+    bson_t**      docs = NULL;
+    const bson_t* cur_doc = NULL;
+    while (mongoc_cursor_next(cursor, &cur_doc)) {
+        if (doc_count >= doc_cap) {
+            int      new_cap = doc_cap == 0 ? 16 : doc_cap * 2;
+            bson_t** next = (bson_t**)corm_realloc(docs, (size_t)new_cap * sizeof(bson_t*));
+            if (!next) {
+                for (int i = 0; i < doc_count; i++) {
+                    bson_destroy(docs[i]);
+                }
+                corm_free(docs);
+                mongoc_cursor_destroy(cursor);
+                mongoc_collection_destroy(coll);
+                return CORM_ERR_NOMEM;
+            }
+            docs = next;
+            doc_cap = new_cap;
+        }
+        docs[doc_count] = bson_copy(cur_doc);
+        if (!docs[doc_count]) {
+            for (int i = 0; i < doc_count; i++) {
+                bson_destroy(docs[i]);
+            }
+            corm_free(docs);
+            mongoc_cursor_destroy(cursor);
+            mongoc_collection_destroy(coll);
+            return CORM_ERR_NOMEM;
+        }
+        doc_count++;
+    }
+
+    bson_error_t merr;
+    if (mongoc_cursor_error(cursor, &merr)) {
+        corm_set_err_msg(db, "MongoDB find failed: %s", merr.message);
+        for (int i = 0; i < doc_count; i++) {
+            bson_destroy(docs[i]);
+        }
+        corm_free(docs);
+        mongoc_cursor_destroy(cursor);
+        mongoc_collection_destroy(coll);
+        return CORM_ERR_BACKEND;
+    }
+    mongoc_cursor_destroy(cursor);
+    mongoc_collection_destroy(coll);
+
+    /* Determine result columns from select_fields or model definition */
+    int col_count = q->select_field_count > 0 ? q->select_field_count : q->model->field_count;
+    corm_result_t* res = corm_result_new(col_count, doc_count);
+    if (!res) {
+        for (int i = 0; i < doc_count; i++) {
+            bson_destroy(docs[i]);
+        }
+        corm_free(docs);
+        return CORM_ERR_NOMEM;
+    }
+
+    for (int c = 0; c < col_count; c++) {
+        const char* cname =
+            q->select_field_count > 0 ? q->select_fields[c] : q->model->fields[c].name;
+        corm_field_t* mf = corm_find_field(q->model, cname);
+        res->column_names[c] = corm_strdup(cname);
+        res->column_types[c] = mf ? mf->type : CORM_TEXT;
+    }
+
+    for (int r = 0; r < doc_count; r++) {
+        for (int c = 0; c < col_count; c++) {
+            bson_iter_t it;
+            if (bson_iter_init_find(&it, docs[r], res->column_names[c])) {
+                bson_iter_to_corm_value(&it, res->column_types[c], &res->rows[r][c]);
+            } else {
+                res->rows[r][c].type = res->column_types[c];
+                res->rows[r][c].is_null = true;
+            }
+        }
+        bson_destroy(docs[r]);
+    }
+    corm_free(docs);
+
+    *out = res;
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_update_query(corm_t* db, const struct corm_query* q, int* out_affected)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    if (!mc || !mc->client || !q || !q->model) {
+        return CORM_ERR_NULL;
+    }
+    if (q->set_count <= 0) {
+        corm_set_err_msg(
+            db, "MongoDB update requires structured corm_query_set() (raw SQL SET unsupported)");
+        return CORM_ERR_UNSUPPORTED;
+    }
+
+    bson_t     filter;
+    corm_err_t err = mongo_build_filter(db, q, &filter);
+    if (err != CORM_OK) {
+        return err;
+    }
+
+    bson_t update, set_doc;
+    bson_init(&update);
+    bson_append_document_begin(&update, "$set", -1, &set_doc);
+    for (int i = 0; i < q->set_count; i++) {
+        bson_append_corm_value(&set_doc, q->set_items[i].field, &q->set_items[i].value);
+    }
+    bson_append_document_end(&update, &set_doc);
+
+    bson_t opts;
+    bson_init(&opts);
+    err = mongo_append_session_opt(mc, &opts, db);
+    if (err != CORM_OK) {
+        bson_destroy(&opts);
+        bson_destroy(&update);
+        bson_destroy(&filter);
+        return err;
+    }
+
+    mongoc_collection_t* coll =
+        mongoc_client_get_collection(mc->client, mc->db_name, q->model->table_name);
+    bson_t       reply;
+    bson_error_t merr;
+    bool         ok = mongoc_collection_update_many(coll, &filter, &update, &opts, &reply, &merr);
+    int          affected = 0;
+    if (ok) {
+        bson_iter_t it;
+        if (bson_iter_init_find(&it, &reply, "modifiedCount")) {
+            affected = (int)bson_iter_as_int64(&it);
+        } else if (bson_iter_init_find(&it, &reply, "matchedCount")) {
+            affected = (int)bson_iter_as_int64(&it);
+        }
+    }
+    bson_destroy(&reply);
+    bson_destroy(&opts);
+    bson_destroy(&update);
+    bson_destroy(&filter);
+    mongoc_collection_destroy(coll);
+
+    if (!ok) {
+        corm_set_err_msg(db, "MongoDB update_many failed: %s", merr.message);
+        return CORM_ERR_BACKEND;
+    }
+
+    mc->rows_affected_val = affected;
+    if (out_affected) {
+        *out_affected = affected;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_delete_query(corm_t* db, const struct corm_query* q, int* out_affected)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    if (!mc || !mc->client || !q || !q->model) {
+        return CORM_ERR_NULL;
+    }
+
+    bson_t     filter;
+    corm_err_t err = mongo_build_filter(db, q, &filter);
+    if (err != CORM_OK) {
+        return err;
+    }
+
+    bson_t opts;
+    bson_init(&opts);
+    err = mongo_append_session_opt(mc, &opts, db);
+    if (err != CORM_OK) {
+        bson_destroy(&opts);
+        bson_destroy(&filter);
+        return err;
+    }
+
+    mongoc_collection_t* coll =
+        mongoc_client_get_collection(mc->client, mc->db_name, q->model->table_name);
+    bson_t       reply;
+    bson_error_t merr;
+    bool         ok = mongoc_collection_delete_many(coll, &filter, &opts, &reply, &merr);
+    int          deleted = 0;
+    if (ok) {
+        bson_iter_t it;
+        if (bson_iter_init_find(&it, &reply, "deletedCount")) {
+            deleted = (int)bson_iter_as_int64(&it);
+        }
+    }
+    bson_destroy(&reply);
+    bson_destroy(&opts);
+    bson_destroy(&filter);
+    mongoc_collection_destroy(coll);
+
+    if (!ok) {
+        corm_set_err_msg(db, "MongoDB delete_many failed: %s", merr.message);
+        return CORM_ERR_BACKEND;
+    }
+
+    mc->rows_affected_val = deleted;
+    if (out_affected) {
+        *out_affected = deleted;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_aggregate_query(corm_t*                  db,
+                      const struct corm_query* q,
+                      corm_agg_op_t            op,
+                      const char*              field,
+                      corm_value_t*            out_val)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    if (!mc || !mc->client || !q || !q->model || !out_val) {
+        return CORM_ERR_NULL;
+    }
+    memset(out_val, 0, sizeof(*out_val));
+
+    bson_t     filter;
+    corm_err_t err = mongo_build_filter(db, q, &filter);
+    if (err != CORM_OK) {
+        return err;
+    }
+
+    bson_t opts;
+    bson_init(&opts);
+    err = mongo_append_session_opt(mc, &opts, db);
+    if (err != CORM_OK) {
+        bson_destroy(&opts);
+        bson_destroy(&filter);
+        return err;
+    }
+
+    mongoc_collection_t* coll =
+        mongoc_client_get_collection(mc->client, mc->db_name, q->model->table_name);
+
+    if (op == CORM_AGG_COUNT) {
+        bson_error_t merr;
+        int64_t cnt = mongoc_collection_count_documents(coll, &filter, &opts, NULL, NULL, &merr);
+        bson_destroy(&opts);
+        bson_destroy(&filter);
+        mongoc_collection_destroy(coll);
+        if (cnt < 0) {
+            corm_set_err_msg(db, "MongoDB count_documents failed: %s", merr.message);
+            return CORM_ERR_BACKEND;
+        }
+        *out_val = (corm_value_t){.type = CORM_INT64, .is_null = false, .v.i = cnt};
+        return CORM_OK;
+    }
+
+    if (!field) {
+        bson_destroy(&opts);
+        bson_destroy(&filter);
+        mongoc_collection_destroy(coll);
+        return CORM_ERR_NULL;
+    }
+
+    const char* agg_key = NULL;
+    switch (op) {
+    case CORM_AGG_SUM:
+        agg_key = "$sum";
+        break;
+    case CORM_AGG_AVG:
+        agg_key = "$avg";
+        break;
+    case CORM_AGG_MIN:
+        agg_key = "$min";
+        break;
+    case CORM_AGG_MAX:
+        agg_key = "$max";
+        break;
+    default:
+        bson_destroy(&opts);
+        bson_destroy(&filter);
+        mongoc_collection_destroy(coll);
+        return CORM_ERR_UNSUPPORTED;
+    }
+
+    char field_ref[160];
+    snprintf(field_ref, sizeof(field_ref), "$%s", field);
+
+    bson_t pipeline;
+    bson_init(&pipeline);
+    {
+        bson_t stages, stage0, stage1, grp_doc, agg_op_doc;
+        bson_append_array_begin(&pipeline, "pipeline", -1, &stages);
+
+        bson_append_document_begin(&stages, "0", -1, &stage0);
+        bson_append_document(&stage0, "$match", -1, &filter);
+        bson_append_document_end(&stages, &stage0);
+
+        bson_append_document_begin(&stages, "1", -1, &stage1);
+        bson_append_document_begin(&stage1, "$group", -1, &grp_doc);
+        bson_append_null(&grp_doc, "_id", -1);
+        bson_append_document_begin(&grp_doc, "val", -1, &agg_op_doc);
+        bson_append_utf8(&agg_op_doc, agg_key, -1, field_ref, -1);
+        bson_append_document_end(&grp_doc, &agg_op_doc);
+        bson_append_document_end(&stage1, &grp_doc);
+        bson_append_document_end(&stages, &stage1);
+
+        bson_append_array_end(&pipeline, &stages);
+    }
+
+    mongoc_cursor_t* cursor =
+        mongoc_collection_aggregate(coll, MONGOC_QUERY_NONE, &pipeline, &opts, NULL);
+    bson_destroy(&pipeline);
+    bson_destroy(&opts);
+    bson_destroy(&filter);
+
+    const bson_t* doc = NULL;
+    if (mongoc_cursor_next(cursor, &doc)) {
+        bson_iter_t it;
+        if (bson_iter_init_find(&it, doc, "val")) {
+            if (op == CORM_AGG_SUM || op == CORM_AGG_AVG) {
+                out_val->type = CORM_DOUBLE;
+                out_val->v.f =
+                    bson_iter_type(&it) == BSON_TYPE_NULL ? 0.0 : bson_iter_as_double(&it);
+            } else {
+                out_val->type = CORM_INT64;
+                out_val->v.i = bson_iter_type(&it) == BSON_TYPE_NULL ? 0 : bson_iter_as_int64(&it);
+            }
+        }
+    } else {
+        out_val->is_null = true;
+    }
+
+    bson_error_t merr;
+    if (mongoc_cursor_error(cursor, &merr)) {
+        corm_set_err_msg(db, "MongoDB aggregate failed: %s", merr.message);
+        mongoc_cursor_destroy(cursor);
+        mongoc_collection_destroy(coll);
+        return CORM_ERR_BACKEND;
+    }
+
+    mongoc_cursor_destroy(cursor);
+    mongoc_collection_destroy(coll);
+    return CORM_OK;
+}
+
+static corm_err_t
+mongo_ensure_model(corm_t* db, const struct corm_model* model)
+{
+    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    if (!mc || !mc->client || !model) {
+        return CORM_ERR_NULL;
+    }
+
+    for (int i = 0; i < model->field_count; i++) {
+        const corm_field_t* f = &model->fields[i];
+        if ((f->flags & CORM_FLAG_PRIMARY) && (f->flags & CORM_FLAG_AUTOINC)) {
+            continue; /* mapped to _id which is already unique-indexed */
+        }
+        if (!(f->flags & (CORM_FLAG_INDEX | CORM_FLAG_UNIQUE))) {
+            continue;
+        }
+        bool is_unique = (f->flags & CORM_FLAG_UNIQUE) != 0;
+        char idx_name[256];
+        snprintf(idx_name,
+                 sizeof(idx_name),
+                 "%s_%s_%s",
+                 is_unique ? "uidx" : "idx",
+                 model->table_name,
+                 f->name);
+
+        bson_t cmd, idxs_arr, idx_spec, keys_doc;
+        bson_init(&cmd);
+        bson_append_utf8(&cmd, "createIndexes", -1, model->table_name, -1);
+        bson_append_array_begin(&cmd, "indexes", -1, &idxs_arr);
+        bson_append_document_begin(&idxs_arr, "0", -1, &idx_spec);
+        bson_append_document_begin(&idx_spec, "key", -1, &keys_doc);
+        bson_append_int32(&keys_doc, f->name, -1, 1);
+        bson_append_document_end(&idx_spec, &keys_doc);
+        bson_append_utf8(&idx_spec, "name", -1, idx_name, -1);
+        if (is_unique) {
+            bson_append_bool(&idx_spec, "unique", -1, true);
+        }
+        bson_append_document_end(&idxs_arr, &idx_spec);
+        bson_append_array_end(&cmd, &idxs_arr);
+
+        bson_t       reply;
+        bson_error_t merr;
+        bool ok = mongoc_client_command_simple(mc->client, mc->db_name, &cmd, NULL, &reply, &merr);
+        bson_destroy(&cmd);
+        bson_destroy(&reply);
+        if (!ok) {
+            corm_set_err_msg(db, "MongoDB createIndexes failed: %s", merr.message);
+            return CORM_ERR_BACKEND;
+        }
+    }
+
+    return CORM_OK;
+}
+
+static corm_backend_t mongodb_backend = {
+    .name = "mongodb",
+    .type = CORM_BACKEND_MONGODB,
+    .open = mongo_open,
+    .close = mongo_close,
+    .ping = mongo_ping,
+    .exec = mongo_raw_exec,
+    .query = mongo_raw_query,
+    .begin = mongo_begin,
+    .commit = mongo_commit,
+    .rollback = mongo_rollback,
+    .last_insert_id = mongo_last_id,
+    .rows_affected = mongo_affected,
+    .find_query = mongo_find_query,
+    .insert_record = mongo_insert_record,
+    .insert_batch = mongo_insert_batch,
+    .update_query = mongo_update_query,
+    .delete_query = mongo_delete_query,
+    .aggregate_query = mongo_aggregate_query,
+    .ensure_model = mongo_ensure_model,
+};
+
+__attribute__((constructor)) static void
+mongo_register(void)
+{
+    corm_register_backend(CORM_BACKEND_MONGODB, &mongodb_backend);
+}
+
+corm_err_t
+corm_register_mongodb_backend(void)
+{
+    return corm_register_backend(CORM_BACKEND_MONGODB, &mongodb_backend);
+}
+
+#else  /* CORM_HAVE_MONGODB */
+
+static corm_backend_t mongodb_stub_backend = {
+    .name = "mongodb (unavailable)",
+    .type = CORM_BACKEND_MONGODB,
+};
+
+__attribute__((constructor)) static void
+mongo_stub_register(void)
+{
+    corm_register_backend(CORM_BACKEND_MONGODB, &mongodb_stub_backend);
+}
+
+corm_err_t
+corm_register_mongodb_backend(void)
+{
+    return corm_register_backend(CORM_BACKEND_MONGODB, &mongodb_stub_backend);
+}
+
+#endif /* CORM_HAVE_MONGODB */
