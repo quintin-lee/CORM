@@ -188,6 +188,70 @@ test_validate_model(void)
     PASS();
 }
 
+static void
+test_field_null_and_uninit_struct(void)
+{
+    TEST("corm_field_get/set_value NULL handling & uninitialized corm_first");
+    typedef struct {
+        int    id;
+        char   label[16];
+        char*  bio;
+        double score;
+        bool   flag;
+    } null_rec_t;
+
+    corm_field_t nf[5] = {
+        CORM_FIELD(null_rec_t, id, CORM_INT, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+        CORM_FIELD(null_rec_t, label, CORM_STRING, 0, NULL),
+        CORM_FIELD(null_rec_t, bio, CORM_TEXT, 0, NULL),
+        CORM_FIELD(null_rec_t, score, CORM_DOUBLE, 0, NULL),
+        CORM_FIELD(null_rec_t, flag, CORM_BOOL, 0, NULL),
+    };
+    corm_model_t nm = {.table_name = "null_recs",
+                       .struct_size = sizeof(null_rec_t),
+                       .fields = nf,
+                       .field_count = 5,
+                       .primary_key = &nf[0]};
+
+    /* NULL CORM_TEXT get_value marks is_null = true */
+    null_rec_t   rec = {.id = 1, .label = "hi", .bio = NULL, .score = 1.5, .flag = true};
+    corm_value_t gv = corm_field_get_value(&rec, &nf[2]);
+    assert(gv.is_null == true);
+    assert(gv.v.s == NULL);
+
+    /* is_null = true clears each type safely */
+    corm_value_t nv = {.type = CORM_INT, .is_null = true};
+    corm_field_set_value(&rec, &nf[0], &nv);
+    assert(rec.id == 0);
+    nv.type = CORM_STRING;
+    corm_field_set_value(&rec, &nf[1], &nv);
+    assert(rec.label[0] == '\0');
+    nv.type = CORM_DOUBLE;
+    corm_field_set_value(&rec, &nf[3], &nv);
+    assert(rec.score == 0.0);
+    nv.type = CORM_BOOL;
+    corm_field_set_value(&rec, &nf[4], &nv);
+    assert(rec.flag == false);
+
+    /* Uninitialized stack struct passed to corm_first must not free garbage pointer */
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_auto_migrate(db, (corm_model_t*[]){&nm}, 1) == CORM_OK);
+    assert(corm_exec(db,
+                     "INSERT INTO null_recs (label, bio, score, flag) VALUES ('a', 'txt', "
+                     "2.5, 1)") == CORM_OK);
+
+    null_rec_t uninit_rec;
+    memset(&uninit_rec, 0xAA, sizeof(uninit_rec)); /* poison bytes */
+    corm_query_t* q = corm_query_new(db, &nm);
+    assert(corm_first(q, &uninit_rec) == CORM_OK);
+    assert(strcmp(uninit_rec.bio, "txt") == 0);
+    corm_free(uninit_rec.bio);
+    corm_query_free(q);
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -200,6 +264,7 @@ main(void)
     test_field_get_set();
     test_model_associations();
     test_validate_model();
+    test_field_null_and_uninit_struct();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

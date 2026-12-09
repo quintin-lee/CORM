@@ -111,17 +111,49 @@ create_table(corm_t* db, corm_backend_type_t backend, corm_model_t* model)
     return err;
 }
 
+static corm_err_t
+drop_index_on_table(corm_t* db, const char* table, const char* name)
+{
+    if (!db || !name) {
+        return CORM_ERR_NULL;
+    }
+    if (!corm_is_valid_identifier(name) || (table && !corm_is_valid_identifier(table))) {
+        return CORM_ERR_TYPE;
+    }
+
+    corm_backend_type_t bt = db->backend->type;
+    const char*         lq = corm_dialect_quote(bt, "");
+
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    if (bt == CORM_BACKEND_MYSQL && table) {
+        corm_strbuf_appendf(&sql, "DROP INDEX %s%s%s ON %s%s%s", lq, name, lq, lq, table, lq);
+    } else {
+        corm_strbuf_appendf(&sql, "DROP INDEX IF EXISTS %s%s%s", lq, name, lq);
+    }
+
+    corm_err_t err = corm_exec(db, corm_strbuf_cstr(&sql));
+    corm_strbuf_free(&sql);
+    return err;
+}
+
 corm_err_t
 corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
 {
     if (!db || !models) {
         return CORM_ERR_NULL;
     }
+    if (model_count < 0) {
+        return CORM_ERR_BOUNDS;
+    }
     corm_backend_type_t backend = db->backend->type;
 
     for (int i = 0; i < model_count; i++) {
         corm_model_t* m = models[i];
-        corm_err_t    ct_err = create_table(db, backend, m);
+        if (!m) {
+            return CORM_ERR_NULL;
+        }
+        corm_err_t ct_err = create_table(db, backend, m);
         if (ct_err != CORM_OK) {
             return ct_err;
         }
@@ -145,7 +177,7 @@ corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
             if (desc_err == CORM_OK && existing) {
                 int found = 0;
                 for (int k = 0; k < existing_count; k++) {
-                    if (strcmp(existing[k].name, f->name) == 0) {
+                    if (existing[k].name && strcmp(existing[k].name, f->name) == 0) {
                         found = 1;
                         break;
                     }
@@ -183,8 +215,12 @@ corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
             }
 
             corm_strbuf_append(&alter_buf, ";");
-            corm_exec(db, corm_strbuf_cstr(&alter_buf));
+            corm_err_t alter_err = corm_exec(db, corm_strbuf_cstr(&alter_buf));
             corm_strbuf_free(&alter_buf);
+            if (alter_err != CORM_OK) {
+                corm_column_info_free(existing, existing_count);
+                return alter_err;
+            }
         }
 
         corm_column_info_free(existing, existing_count);
@@ -197,25 +233,6 @@ corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
                 db, m->table_name, &existing_idxs, &existing_idx_count);
 
             if (di_err == CORM_OK) {
-                /* Build expected index names for this model */
-                char expected_idxs[128][256];
-                int  n_expected = 0;
-
-                for (int j = 0; j < m->field_count && j < 128; j++) {
-                    corm_field_t* f = &m->fields[j];
-                    if (!(f->flags & CORM_FLAG_INDEX)) {
-                        continue;
-                    }
-                    const char* prefix = (f->flags & CORM_FLAG_UNIQUE) ? "uidx" : "idx";
-                    snprintf(expected_idxs[n_expected],
-                             sizeof(expected_idxs[0]),
-                             "%s_%s_%s",
-                             prefix,
-                             m->table_name,
-                             f->name);
-                    n_expected++;
-                }
-
                 /* Create missing indexes */
                 for (int j = 0; j < m->field_count; j++) {
                     corm_field_t* f = &m->fields[j];
@@ -236,7 +253,12 @@ corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
                         }
                     }
                     if (!found) {
-                        corm_create_index(db, m->table_name, f->name, NULL, f->flags);
+                        corm_err_t ci_err =
+                            corm_create_index(db, m->table_name, f->name, NULL, f->flags);
+                        if (ci_err != CORM_OK) {
+                            corm_index_info_free(existing_idxs, existing_idx_count);
+                            return ci_err;
+                        }
                     }
                 }
 
@@ -251,14 +273,27 @@ corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
                     }
 
                     int found = 0;
-                    for (int j = 0; j < n_expected; j++) {
-                        if (strcmp(existing_idxs[k].name, expected_idxs[j]) == 0) {
+                    for (int j = 0; j < m->field_count; j++) {
+                        corm_field_t* f = &m->fields[j];
+                        if (!(f->flags & CORM_FLAG_INDEX)) {
+                            continue;
+                        }
+                        const char* prefix = (f->flags & CORM_FLAG_UNIQUE) ? "uidx" : "idx";
+                        char        exp_name[256];
+                        snprintf(
+                            exp_name, sizeof(exp_name), "%s_%s_%s", prefix, m->table_name, f->name);
+                        if (strcmp(existing_idxs[k].name, exp_name) == 0) {
                             found = 1;
                             break;
                         }
                     }
                     if (!found) {
-                        corm_drop_index(db, existing_idxs[k].name);
+                        corm_err_t dr_err =
+                            drop_index_on_table(db, m->table_name, existing_idxs[k].name);
+                        if (dr_err != CORM_OK) {
+                            corm_index_info_free(existing_idxs, existing_idx_count);
+                            return dr_err;
+                        }
                     }
                 }
             }
@@ -272,24 +307,10 @@ corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
                     continue;
                 }
 
-                corm_strbuf_t idx_buf;
-                corm_strbuf_init(&idx_buf);
-                const char* tq = corm_dialect_quote(backend, m->table_name);
-                const char* fq = corm_dialect_quote(backend, f->name);
-                corm_strbuf_appendf(&idx_buf,
-                                    "CREATE INDEX IF NOT EXISTS %sidx_%s_%s%s ON %s%s%s(%s%s%s)",
-                                    tq,
-                                    m->table_name,
-                                    f->name,
-                                    tq,
-                                    tq,
-                                    m->table_name,
-                                    tq,
-                                    fq,
-                                    f->name,
-                                    fq);
-                corm_exec(db, corm_strbuf_cstr(&idx_buf));
-                corm_strbuf_free(&idx_buf);
+                corm_err_t ci_err = corm_create_index(db, m->table_name, f->name, NULL, f->flags);
+                if (ci_err != CORM_OK) {
+                    return ci_err;
+                }
             }
         }
     }
@@ -307,6 +328,9 @@ corm_create_index(
     if (!corm_is_valid_identifier(table) || !corm_is_valid_identifier(column)) {
         return CORM_ERR_TYPE;
     }
+    if (name && !corm_is_valid_identifier(name)) {
+        return CORM_ERR_TYPE;
+    }
 
     corm_backend_type_t bt = db->backend->type;
 
@@ -320,12 +344,14 @@ corm_create_index(
 
     const char* lq = corm_dialect_quote(bt, "");
     const char* unique_str = (flags & CORM_FLAG_UNIQUE) ? "UNIQUE " : "";
+    const char* ifne_str = (bt == CORM_BACKEND_MYSQL) ? "" : "IF NOT EXISTS ";
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
     corm_strbuf_appendf(&sql,
-                        "CREATE %sINDEX IF NOT EXISTS %s%s%s ON %s%s%s(%s%s%s)",
+                        "CREATE %sINDEX %s%s%s%s ON %s%s%s(%s%s%s)",
                         unique_str,
+                        ifne_str,
                         lq,
                         name,
                         lq,

@@ -5,6 +5,7 @@
 
 #ifdef CORM_HAVE_POSTGRES
 #include <libpq-fe.h>
+#include <stdatomic.h>
 #endif
 
 #include "corm_pub.h"
@@ -14,6 +15,77 @@
 /* ── PostgreSQL backend ── */
 
 #ifdef CORM_HAVE_POSTGRES
+
+typedef struct {
+    PGconn* conn;
+    char*   name;
+} pg_cached_stmt_t;
+
+static _Atomic uint64_t g_pg_stmt_seq = 0;
+
+static void
+pg_destroy_cached_stmt(void* p)
+{
+    pg_cached_stmt_t* entry = (pg_cached_stmt_t*)p;
+    if (!entry) {
+        return;
+    }
+    if (entry->conn && entry->name && PQstatus(entry->conn) == CONNECTION_OK) {
+        char dealloc[96];
+        snprintf(dealloc, sizeof(dealloc), "DEALLOCATE %s", entry->name);
+        PGresult* dr = PQexec(entry->conn, dealloc);
+        if (dr) {
+            PQclear(dr);
+        }
+    }
+    corm_free(entry->name);
+    corm_free(entry);
+}
+
+static corm_err_t
+pg_get_or_prepare_stmt(
+    corm_t* db, PGconn* handle, const char* sql, int param_count, const char** out_name)
+{
+    pg_cached_stmt_t* cached = (pg_cached_stmt_t*)corm_stmt_cache_get(db->stmt_cache, sql);
+    if (cached) {
+        *out_name = cached->name;
+        return CORM_OK;
+    }
+
+    uint64_t seq = atomic_fetch_add_explicit(&g_pg_stmt_seq, 1, memory_order_relaxed) + 1;
+    char     stmt_name[64];
+    snprintf(stmt_name, sizeof(stmt_name), "corm_s_%" PRIu64, seq);
+
+    PGresult* pp = PQprepare(handle, stmt_name, sql, param_count, NULL);
+    if (!pp || PQresultStatus(pp) != PGRES_COMMAND_OK) {
+        corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+        if (pp) {
+            PQclear(pp);
+        }
+        return CORM_ERR_BACKEND;
+    }
+    PQclear(pp);
+
+    pg_cached_stmt_t* entry = (pg_cached_stmt_t*)corm_malloc(sizeof(pg_cached_stmt_t));
+    if (!entry) {
+        return CORM_ERR_NOMEM;
+    }
+    entry->conn = handle;
+    entry->name = corm_strdup(stmt_name);
+    if (!entry->name) {
+        corm_free(entry);
+        return CORM_ERR_NOMEM;
+    }
+
+    corm_err_t cerr = corm_stmt_cache_put(db->stmt_cache, sql, entry);
+    if (cerr != CORM_OK) {
+        pg_destroy_cached_stmt(entry);
+        return cerr;
+    }
+
+    *out_name = entry->name;
+    return CORM_OK;
+}
 
 /* Append " key='value'" with libpq keyword/value quoting: backslash and
  * single-quote are backslash-escaped so values cannot break out into
@@ -166,9 +238,9 @@ pg_open(corm_t* db, const char* dsn)
     }
 
     db->conn = handle;
-    /* Wire up statement cache: on eviction, free the cached name string */
+    /* Wire up statement cache: on eviction, DEALLOCATE and free entry */
     if (db->stmt_cache) {
-        corm_stmt_cache_set_destroy_fn(db->stmt_cache, free);
+        corm_stmt_cache_set_destroy_fn(db->stmt_cache, pg_destroy_cached_stmt);
     }
     return CORM_OK;
 }
@@ -257,6 +329,10 @@ pg_bind_params(const corm_value_t* params, int count, pg_prepared_params_t* out)
                 char buf[32];
                 snprintf(buf, sizeof(buf), "%" PRId64, params[i].v.i);
                 out->tmp_strs[i] = corm_strdup(buf);
+                if (!out->tmp_strs[i]) {
+                    pg_free_params(out);
+                    return CORM_ERR_NOMEM;
+                }
                 out->values[i] = out->tmp_strs[i];
                 out->lengths[i] = (int)strlen(out->tmp_strs[i]);
                 break;
@@ -266,6 +342,10 @@ pg_bind_params(const corm_value_t* params, int count, pg_prepared_params_t* out)
                 char buf[64];
                 snprintf(buf, sizeof(buf), "%.15g", params[i].v.f);
                 out->tmp_strs[i] = corm_strdup(buf);
+                if (!out->tmp_strs[i]) {
+                    pg_free_params(out);
+                    return CORM_ERR_NOMEM;
+                }
                 out->values[i] = out->tmp_strs[i];
                 out->lengths[i] = (int)strlen(out->tmp_strs[i]);
                 break;
@@ -281,6 +361,10 @@ pg_bind_params(const corm_value_t* params, int count, pg_prepared_params_t* out)
                 char iso_buf[32];
                 corm_datetime_to_iso(params[i].v.i, iso_buf, sizeof(iso_buf));
                 out->tmp_strs[i] = corm_strdup(iso_buf);
+                if (!out->tmp_strs[i]) {
+                    pg_free_params(out);
+                    return CORM_ERR_NOMEM;
+                }
                 out->values[i] = out->tmp_strs[i];
                 out->lengths[i] = (int)strlen(out->tmp_strs[i]);
                 break;
@@ -312,27 +396,11 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
             return berr;
         }
 
-        /* Use prepared statement via stmt_cache */
-        char stmt_name[64];
-        {
-            size_t               h = 5381;
-            const unsigned char* sp = (const unsigned char*)sql;
-            while (*sp) {
-                h = ((h << 5) + h) + *sp++;
-            }
-            snprintf(stmt_name, sizeof(stmt_name), "corm_%zx", h);
-        }
-
-        if (!corm_stmt_cache_get(db->stmt_cache, stmt_name)) {
-            PGresult* pp = PQprepare(handle, stmt_name, sql, param_count, NULL);
-            if (PQresultStatus(pp) != PGRES_COMMAND_OK) {
-                corm_set_err_msg(db, "%s", PQerrorMessage(handle));
-                PQclear(pp);
-                pg_free_params(&p);
-                return CORM_ERR_BACKEND;
-            }
-            PQclear(pp);
-            corm_stmt_cache_put(db->stmt_cache, stmt_name, corm_strdup(stmt_name));
+        const char* stmt_name = NULL;
+        corm_err_t  perr = pg_get_or_prepare_stmt(db, handle, sql, param_count, &stmt_name);
+        if (perr != CORM_OK) {
+            pg_free_params(&p);
+            return perr;
         }
 
         PGresult* pgres =
@@ -388,27 +456,11 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
             return berr;
         }
 
-        /* Use prepared statement via stmt_cache */
-        char stmt_name[64];
-        {
-            size_t               h = 5381;
-            const unsigned char* sp = (const unsigned char*)sql;
-            while (*sp) {
-                h = ((h << 5) + h) + *sp++;
-            }
-            snprintf(stmt_name, sizeof(stmt_name), "corm_%zx", h);
-        }
-
-        if (!corm_stmt_cache_get(db->stmt_cache, stmt_name)) {
-            PGresult* pp = PQprepare(handle, stmt_name, sql, param_count, NULL);
-            if (PQresultStatus(pp) != PGRES_COMMAND_OK) {
-                corm_set_err_msg(db, "%s", PQerrorMessage(handle));
-                PQclear(pp);
-                pg_free_params(&p);
-                return CORM_ERR_BACKEND;
-            }
-            PQclear(pp);
-            corm_stmt_cache_put(db->stmt_cache, stmt_name, corm_strdup(stmt_name));
+        const char* stmt_name = NULL;
+        corm_err_t  perr = pg_get_or_prepare_stmt(db, handle, sql, param_count, &stmt_name);
+        if (perr != CORM_OK) {
+            pg_free_params(&p);
+            return perr;
         }
 
         pgres = PQexecPrepared(handle, stmt_name, param_count, p.values, p.lengths, p.formats, 0);
@@ -581,6 +633,9 @@ pg_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, 
     if (!handle) {
         return CORM_ERR_BACKEND;
     }
+    if (!table_name || !out || !count) {
+        return CORM_ERR_NULL;
+    }
 
     const char* sql = "SELECT c.column_name, c.data_type, c.is_nullable,"
                       "  CASE WHEN pk.col IS NOT NULL THEN 1 ELSE 0 END,"
@@ -591,10 +646,13 @@ pg_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, 
                       "  FROM information_schema.table_constraints tc"
                       "  JOIN information_schema.key_column_usage ku"
                       "    ON tc.constraint_name = ku.constraint_name"
-                      "  WHERE tc.table_name = $1"
+                      "    AND tc.table_schema = ku.table_schema"
+                      "  WHERE tc.table_schema = current_schema()"
+                      "    AND tc.table_name = $1"
                       "    AND tc.constraint_type = 'PRIMARY KEY'"
                       ") pk ON c.column_name = pk.col "
-                      "WHERE c.table_name = $1 "
+                      "WHERE c.table_schema = current_schema()"
+                      "  AND c.table_name = $1 "
                       "ORDER BY c.ordinal_position";
 
     const char* param_values[1] = {table_name};
@@ -647,6 +705,9 @@ pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out,
     if (!handle) {
         return CORM_ERR_BACKEND;
     }
+    if (!table_name || !out || !count) {
+        return CORM_ERR_NULL;
+    }
 
     const char* sql = "SELECT DISTINCT ON (i.relname) "
                       "  i.relname AS index_name,"
@@ -658,6 +719,7 @@ pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out,
                       "JOIN pg_attribute a ON a.attrelid = t.oid "
                       "  AND a.attnum = ANY(ix.indkey) "
                       "WHERE t.relname = $1 "
+                      "  AND pg_table_is_visible(t.oid) "
                       "  AND a.attnum > 0 "
                       "ORDER BY i.relname, a.attnum";
 

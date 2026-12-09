@@ -196,16 +196,26 @@ mysql_bind_params(corm_value_t* params, int param_count)
             case CORM_STRING:
             case CORM_TEXT:
             case CORM_JSON:
-                bind[i].buffer_type = MYSQL_TYPE_STRING;
-                bind[i].buffer = params[i].v.s;
-                bind[i].buffer_length = (unsigned long)strlen(params[i].v.s);
+            case CORM_JSONB:
+                if (!params[i].v.s) {
+                    bind[i].buffer_type = MYSQL_TYPE_NULL;
+                } else {
+                    bind[i].buffer_type = MYSQL_TYPE_STRING;
+                    bind[i].buffer = params[i].v.s;
+                    bind[i].buffer_length = (unsigned long)strlen(params[i].v.s);
+                }
                 break;
             case CORM_DATETIME: {
                 char iso_buf[32];
                 corm_datetime_to_iso(params[i].v.i, iso_buf, sizeof(iso_buf));
+                char* iso_copy = strdup(iso_buf);
+                if (!iso_copy) {
+                    mysql_free_bind(bind, params, i);
+                    return NULL;
+                }
                 bind[i].buffer_type = MYSQL_TYPE_STRING;
-                bind[i].buffer = strdup(iso_buf);
-                bind[i].buffer_length = (unsigned long)strlen(iso_buf);
+                bind[i].buffer = iso_copy;
+                bind[i].buffer_length = (unsigned long)strlen(iso_copy);
                 break;
             }
             case CORM_BOOL:
@@ -665,15 +675,13 @@ mysql_escape(corm_t* db, char* dst, const char* src, size_t len)
 static int64_t
 mysql_last_id(corm_t* db)
 {
-    MYSQL* handle = (MYSQL*)db->conn;
-    return (int64_t)mysql_insert_id(handle);
+    return db ? db->last_insert_id_val : 0;
 }
 
 static int
 mysql_affected(corm_t* db)
 {
-    MYSQL* handle = (MYSQL*)db->conn;
-    return (int)mysql_affected_rows(handle);
+    return db ? db->rows_affected_val : 0;
 }
 
 static corm_err_t
@@ -773,9 +781,17 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
     if (!handle) {
         return CORM_ERR_BACKEND;
     }
+    if (!table_name || !out || !count) {
+        return CORM_ERR_NULL;
+    }
 
+    size_t name_len = strlen(table_name);
+    if (name_len > 127) {
+        corm_set_err_msg(db, "table name too long (%zu bytes)", name_len);
+        return CORM_ERR_BOUNDS;
+    }
     char escaped[256];
-    mysql_real_escape_string(handle, escaped, table_name, (unsigned long)strlen(table_name));
+    mysql_real_escape_string(handle, escaped, table_name, (unsigned long)name_len);
 
     char sql[512];
     snprintf(sql, sizeof(sql), "SHOW INDEX FROM `%s`", escaped);
@@ -800,10 +816,10 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
     }
     int n = 0;
 
-    /* Group by Key_name, take the first column (Seq_in_index == 1) */
+    /* SHOW INDEX columns: 0=Table, 1=Non_unique, 2=Key_name, 3=Seq_in_index, 4=Column_name */
     MYSQL_ROW row;
     while ((row = mysql_fetch_row(mysql_res))) {
-        int seq = row[2] ? atoi(row[2]) : 0;
+        int seq = row[3] ? atoi(row[3]) : 0;
         if (seq != 1) {
             continue;
         }
@@ -822,9 +838,9 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
         }
 
         corm_index_info_t* info = &(*out)[n++];
-        info->name = row[1] ? strdup(row[1]) : NULL;
-        info->column = row[3] ? strdup(row[3]) : NULL;
-        info->unique = (row[0] && strcmp(row[0], "0") == 0) ? 1 : 0;
+        info->name = row[2] ? strdup(row[2]) : NULL;
+        info->column = row[4] ? strdup(row[4]) : NULL;
+        info->unique = (row[1] && strcmp(row[1], "0") == 0) ? 1 : 0;
     }
 
     mysql_free_result(mysql_res);
@@ -839,8 +855,14 @@ mysql_advisory_lock(corm_t* db, int64_t lock_id)
     snprintf(buf, sizeof(buf), "SELECT GET_LOCK('corm_lock_%" PRId64 "', 30)", lock_id);
     corm_result_t* res = NULL;
     corm_err_t     err = corm_mysql_query(db, buf, NULL, 0, &res);
+    if (err != CORM_OK) {
+        corm_result_release(res);
+        return err;
+    }
+    bool ok = (res && res->row_count > 0 && !corm_result_is_null(res, 0, 0) &&
+               corm_result_int(res, 0, 0) == 1);
     corm_result_release(res);
-    return err;
+    return ok ? CORM_OK : CORM_ERR_LOCK;
 }
 
 static corm_err_t
@@ -850,8 +872,14 @@ mysql_advisory_unlock(corm_t* db, int64_t lock_id)
     snprintf(buf, sizeof(buf), "SELECT RELEASE_LOCK('corm_lock_%" PRId64 "')", lock_id);
     corm_result_t* res = NULL;
     corm_err_t     err = corm_mysql_query(db, buf, NULL, 0, &res);
+    if (err != CORM_OK) {
+        corm_result_release(res);
+        return err;
+    }
+    bool ok = (res && res->row_count > 0 && !corm_result_is_null(res, 0, 0) &&
+               corm_result_int(res, 0, 0) == 1);
     corm_result_release(res);
-    return err;
+    return ok ? CORM_OK : CORM_ERR_LOCK;
 }
 
 static corm_backend_t mysql_backend = {

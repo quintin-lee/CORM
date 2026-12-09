@@ -116,8 +116,17 @@ corm_field_get_value(void* record, corm_field_t* field)
         val.v.s = (char*)ptr; /* points into struct */
         break;
     case CORM_TEXT:
-        val.v.s = *(char**)ptr;
+    case CORM_JSON:
+    case CORM_JSONB: {
+        char* s = *(char**)ptr;
+        if (!s) {
+            val.is_null = true;
+            val.v.s = NULL;
+        } else {
+            val.v.s = s;
+        }
         break;
+    }
     case CORM_BOOL:
         val.v.b = *(bool*)ptr;
         break;
@@ -127,12 +136,6 @@ corm_field_get_value(void* record, corm_field_t* field)
         break;
     case CORM_DATETIME:
         val.v.i = *(int64_t*)ptr;
-        break;
-    case CORM_JSON:
-        val.v.s = *(char**)ptr;
-        break;
-    case CORM_JSONB:
-        val.v.s = *(char**)ptr;
         break;
     }
     return val;
@@ -145,6 +148,45 @@ corm_field_set_value(void* record, corm_field_t* field, corm_value_t* val)
         return;
     }
     uint8_t* ptr = (uint8_t*)record + field->offset;
+    if (val->is_null) {
+        switch (field->type) {
+        case CORM_INT:
+            *(int*)ptr = 0;
+            break;
+        case CORM_INT64:
+        case CORM_DATETIME:
+            *(int64_t*)ptr = 0;
+            break;
+        case CORM_FLOAT:
+            *(float*)ptr = 0.0f;
+            break;
+        case CORM_DOUBLE:
+            *(double*)ptr = 0.0;
+            break;
+        case CORM_STRING:
+            if (field->size > 0) {
+                ((char*)ptr)[0] = '\0';
+            }
+            break;
+        case CORM_BOOL:
+            *(bool*)ptr = false;
+            break;
+        case CORM_BLOB:
+            if (field->size > 0) {
+                memset(ptr, 0, field->size);
+            }
+            break;
+        case CORM_TEXT:
+        case CORM_JSON:
+        case CORM_JSONB: {
+            char* old = *(char**)ptr;
+            *(char**)ptr = NULL;
+            corm_free(old);
+            break;
+        }
+        }
+        return;
+    }
     switch (field->type) {
     case CORM_INT:
         *(int*)ptr = (int)val->v.i;
@@ -159,9 +201,13 @@ corm_field_set_value(void* record, corm_field_t* field, corm_value_t* val)
         *(double*)ptr = val->v.f;
         break;
     case CORM_STRING:
-        if (val->v.s && field->size > 0) {
-            strncpy((char*)ptr, val->v.s, field->size - 1);
-            ((char*)ptr)[field->size - 1] = '\0';
+        if (field->size > 0) {
+            if (val->v.s) {
+                strncpy((char*)ptr, val->v.s, field->size - 1);
+                ((char*)ptr)[field->size - 1] = '\0';
+            } else {
+                ((char*)ptr)[0] = '\0';
+            }
         }
         break;
     case CORM_TEXT: {

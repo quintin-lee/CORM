@@ -638,6 +638,26 @@ test_datetime_conversion_helpers(void)
     printf("test_datetime_conversion_helpers PASSED\n");
 }
 
+static void
+test_migration_validation_and_error_propagation(void)
+{
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    /* Custom index name must pass identifier validation */
+    assert(corm_exec(db, "CREATE TABLE m_idx (id INTEGER, code TEXT)") == CORM_OK);
+    assert(corm_create_index(db, "m_idx", "code", "bad; DROP TABLE m_idx", 0) == CORM_ERR_TYPE);
+    assert(corm_create_index(db, "m_idx", "code", "idx_custom_code", 0) == CORM_OK);
+
+    /* Negative count / NULL model entry must return error instead of silent OK */
+    assert(corm_auto_migrate(db, (corm_model_t*[]){&model_v1}, -1) == CORM_ERR_BOUNDS);
+    corm_model_t* bad_models[1] = {NULL};
+    assert(corm_auto_migrate(db, bad_models, 1) == CORM_ERR_NULL);
+
+    corm_close(db);
+    printf("test_migration_validation_and_error_propagation PASSED\n");
+}
+
 int
 main(void)
 {
@@ -653,5 +673,6 @@ main(void)
     test_drop_index_api();
     test_auto_migrate_index_drop();
     test_datetime_conversion_helpers();
+    test_migration_validation_and_error_propagation();
     return 0;
 }

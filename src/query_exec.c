@@ -309,6 +309,7 @@ corm_first(corm_query_t* q, void* record)
         return CORM_ERR_NOTFOUND;
     }
 
+    memset(record, 0, q->model->struct_size);
     for (int i = 0; i < res->column_count; i++) {
         corm_field_t* field = corm_find_field(q->model, res->column_names[i]);
         if (field) {
@@ -602,6 +603,7 @@ corm_find_all(corm_t* db, corm_model_t* model, const char* where, void* records,
     if (res && records) {
         uint8_t* ptr = (uint8_t*)records;
         for (int r = 0; r < copy_count; r++) {
+            memset(ptr, 0, model->struct_size);
             for (int i = 0; i < model->field_count; i++) {
                 corm_field_t* f = &model->fields[i];
                 for (int j = 0; j < res->column_count; j++) {
