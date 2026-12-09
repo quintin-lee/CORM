@@ -21,19 +21,31 @@ print_summary(bench_result_t* results, int n)
     printf("  CORM Benchmark Summary\n");
     printf("================================================================================\n\n");
     printf("  %-14s %12s %12s %10s %10s %12s %12s\n",
-           "Benchmark", "Raw SQLite", "CORM", "Raw QPS", "CORM QPS",
-           "Raw p99", "CORM p99");
+           "Benchmark",
+           "Raw SQLite",
+           "CORM",
+           "Raw QPS",
+           "CORM QPS",
+           "Raw p99",
+           "CORM p99");
     printf("  %-14s %12s %12s %10s %10s %12s %12s\n",
            "--------------",
-           "------------", "------------", "----------", "----------",
-           "------------", "------------");
+           "------------",
+           "------------",
+           "----------",
+           "----------",
+           "------------",
+           "------------");
     for (int i = 0; i < n; i++) {
         bench_result_t* r = &results[i];
         printf("  %-14s %10llu us %10llu us %8d %8d %10.1f µs %10.1f µs\n",
                r->name,
-               (unsigned long long)r->raw_us, (unsigned long long)r->corm_us,
-               r->raw_qps, r->corm_qps,
-               r->raw_p99_us, r->corm_p99_us);
+               (unsigned long long)r->raw_us,
+               (unsigned long long)r->corm_us,
+               r->raw_qps,
+               r->corm_qps,
+               r->raw_p99_us,
+               r->corm_p99_us);
     }
     printf("\n");
 
@@ -41,7 +53,7 @@ print_summary(bench_result_t* results, int n)
     printf("  CORM Overhead vs Raw SQLite:\n");
     for (int i = 0; i < n; i++) {
         bench_result_t* r = &results[i];
-        double ratio = (double)r->corm_us / (r->raw_us ?: 1);
+        double          ratio = (double)r->corm_us / (r->raw_us ?: 1);
         printf("    %-14s %.2fx\n", r->name, ratio);
     }
     printf("\n");
@@ -49,16 +61,12 @@ print_summary(bench_result_t* results, int n)
     /* Reference data for other ORMs */
     printf("  Reference: Other ORMs (published benchmarks, approximate)\n");
     printf("  %-14s %12s %12s %10s\n", "Benchmark", "GORM (Go)", "SQLAlchemy", "Django ORM");
-    printf("  %-14s %12s %12s %10s\n",
-           "--------------", "------------", "------------", "----------");
-    printf("  %-14s %12s %12s %10s\n",
-           "INSERT", "~1.5-3x", "~2-5x", "~3-8x");
-    printf("  %-14s %12s %12s %10s\n",
-           "SELECT", "~1.2-2x", "~1.5-4x", "~2-6x");
-    printf("  %-14s %12s %12s %10s\n",
-           "UPDATE", "~1.5-3x", "~2-5x", "~3-7x");
-    printf("  %-14s %12s %12s %10s\n",
-           "TXN",    "~1.3-2x", "~1.5-3x", "~2-4x");
+    printf(
+        "  %-14s %12s %12s %10s\n", "--------------", "------------", "------------", "----------");
+    printf("  %-14s %12s %12s %10s\n", "INSERT", "~1.5-3x", "~2-5x", "~3-8x");
+    printf("  %-14s %12s %12s %10s\n", "SELECT", "~1.2-2x", "~1.5-4x", "~2-6x");
+    printf("  %-14s %12s %12s %10s\n", "UPDATE", "~1.5-3x", "~2-5x", "~3-7x");
+    printf("  %-14s %12s %12s %10s\n", "TXN", "~1.3-2x", "~1.5-3x", "~2-4x");
     printf("\n");
     printf("  Notes:\n");
     printf("  - GORM: Go ORM, uses prepared statements, connection pooling built-in\n");

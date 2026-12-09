@@ -18,6 +18,19 @@ file(GLOB_RECURSE CORM_ALL_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/examples/*.c
 )
 
+file(GLOB_RECURSE CORM_FORMAT_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/*.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/corm/*.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/examples/*.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/*.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/*.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/fuzzers/*.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/*.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/*.h
+)
+
 # ── Options ──
 option(CORM_WITH_SQLITE3  "Build with SQLite3 support"           ON)
 option(CORM_WITH_MYSQL    "Build with MySQL support"             ON)
@@ -101,6 +114,7 @@ if(CORM_WITH_MYSQL)
         PATHS /usr/lib/mysql /usr/local/lib/mysql /opt/homebrew/lib/mysql
     )
     if(MYSQL_INCLUDE_DIR AND MYSQL_LIBRARY)
+        set(MYSQL_FOUND TRUE)
         set(CORM_EXTRA_LIBS ${CORM_EXTRA_LIBS} ${MYSQL_LIBRARY})
         message(STATUS "MySQL: FOUND")
     else()
@@ -122,13 +136,13 @@ endif()
 find_program(CLANG_FORMAT clang-format)
 if(CLANG_FORMAT)
     add_custom_target(format
-        COMMAND ${CLANG_FORMAT} -i --style=file ${CORM_ALL_SOURCES}
+        COMMAND ${CLANG_FORMAT} -i --style=file ${CORM_FORMAT_SOURCES}
         COMMENT "Formatting all source files with clang-format"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     )
 
     add_custom_target(check-format
-        COMMAND ${CLANG_FORMAT} --dry-run -Werror --style=file ${CORM_ALL_SOURCES}
+        COMMAND ${CLANG_FORMAT} --dry-run -Werror --style=file ${CORM_FORMAT_SOURCES}
         COMMENT "Checking source file formatting with clang-format"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     )

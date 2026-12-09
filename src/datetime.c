@@ -14,14 +14,14 @@ corm_datetime_from_iso(const char* s, corm_err_t* err)
     struct tm tm = {0};
     int       n = 0;
     int       r = sscanf(s,
-                         "%d-%d-%d%*c%d:%d:%d%n",
-                         &tm.tm_year,
-                         &tm.tm_mon,
-                         &tm.tm_mday,
-                         &tm.tm_hour,
-                         &tm.tm_min,
-                         &tm.tm_sec,
-                         &n);
+                   "%d-%d-%d%*c%d:%d:%d%n",
+                   &tm.tm_year,
+                   &tm.tm_mon,
+                   &tm.tm_mday,
+                   &tm.tm_hour,
+                   &tm.tm_min,
+                   &tm.tm_sec,
+                   &n);
     if (r < 6) {
         if (err) {
             *err = CORM_ERR_TYPE;

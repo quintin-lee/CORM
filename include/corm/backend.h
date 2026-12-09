@@ -66,7 +66,7 @@ typedef struct corm_backend {
     size_t (*escape_string)(struct corm* db,
                             char*        dst,
                             const char*  src,
-                            size_t       len);  /**< Escape string for SQL safety */
+                            size_t       len);        /**< Escape string for SQL safety */
     int64_t (*last_insert_id)(struct corm* db); /**< Return last inserted row ID */
     int (*rows_affected)(struct corm* db);      /**< Return rows affected by last exec.
                                                  * Direct SPI users: hold db->backend_lock across
@@ -82,7 +82,7 @@ typedef struct corm_backend {
                                    int*                count); /**< Introspect existing indexes */
     corm_err_t (*advisory_lock)(struct corm* db, int64_t lock_id); /**< Acquire distributed lock */
     corm_err_t (*advisory_unlock)(struct corm* db,
-                                  int64_t      lock_id);           /**< Release distributed lock */
+                                  int64_t      lock_id);                /**< Release distributed lock */
     corm_err_t (*exec2)(struct corm*  db,
                         const char*   sql,
                         corm_value_t* params,

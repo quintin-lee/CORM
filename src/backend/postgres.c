@@ -667,7 +667,7 @@ pg_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, 
     }
 
     int n = PQntuples(pgres);
-    *out = (corm_column_info_t*)calloc((size_t)(n > 0 ? n : 0), sizeof(corm_column_info_t));
+    *out = (corm_column_info_t*)corm_calloc((size_t)(n > 0 ? n : 0), sizeof(corm_column_info_t));
     if (!*out && n > 0) {
         PQclear(pgres);
         return CORM_ERR_NOMEM;
@@ -675,12 +675,12 @@ pg_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, 
 
     for (int i = 0; i < n; i++) {
         corm_column_info_t* col = &(*out)[i];
-        col->name = strdup(PQgetvalue(pgres, i, 0));
-        col->type_name = strdup(PQgetvalue(pgres, i, 1));
+        col->name = corm_strdup(PQgetvalue(pgres, i, 0));
+        col->type_name = corm_strdup(PQgetvalue(pgres, i, 1));
         col->not_null = (strcmp(PQgetvalue(pgres, i, 2), "NO") == 0) ? 1 : 0;
         col->is_pk = (PQgetvalue(pgres, i, 3)[0] == '1') ? 1 : 0;
         const char* def = PQgetvalue(pgres, i, 4);
-        col->default_value = (def && def[0] != '\0') ? strdup(def) : NULL;
+        col->default_value = (def && def[0] != '\0') ? corm_strdup(def) : NULL;
     }
 
     PQclear(pgres);
@@ -735,7 +735,7 @@ pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out,
     }
 
     int n = PQntuples(pgres);
-    *out = (corm_index_info_t*)calloc((size_t)(n > 0 ? n : 0), sizeof(corm_index_info_t));
+    *out = (corm_index_info_t*)corm_calloc((size_t)(n > 0 ? n : 0), sizeof(corm_index_info_t));
     if (!*out && n > 0) {
         PQclear(pgres);
         return CORM_ERR_NOMEM;
@@ -743,8 +743,8 @@ pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out,
 
     for (int i = 0; i < n; i++) {
         corm_index_info_t* info = &(*out)[i];
-        info->name = strdup(PQgetvalue(pgres, i, 0));
-        info->column = strdup(PQgetvalue(pgres, i, 1));
+        info->name = corm_strdup(PQgetvalue(pgres, i, 0));
+        info->column = corm_strdup(PQgetvalue(pgres, i, 1));
         info->unique = (PQgetvalue(pgres, i, 2)[0] == 't') ? 1 : 0;
     }
 

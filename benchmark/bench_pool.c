@@ -37,13 +37,15 @@ bench_pool_queries(corm_pool_t* pool, int iterations, timing_t* t)
         corm_query_op(q, CORM_OP_SELECT);
         corm_result_t* result = NULL;
         corm_find(q, &result);
-        if (result) corm_result_release(result);
+        if (result) {
+            corm_result_release(result);
+        }
         corm_query_free(q);
         corm_pool_release(pool, db);
     }
     uint64_t end = bench_now_us();
 
-    t->total_us    = end - start;
+    t->total_us = end - start;
     t->per_iter_us = iterations > 0 ? (end - start) / iterations : 0;
 }
 
@@ -51,7 +53,7 @@ bench_result_t
 bench_run_pool(int iterations)
 {
     bench_result_t r = {"pool", iterations, 0, 0, 0, 0, 0, 0};
-    timing_t t = {0, 0};
+    timing_t       t = {0, 0};
 
     corm_config_t config = CORM_DEFAULT_CONFIG;
     config.max_open_conns = 4;
@@ -65,11 +67,11 @@ bench_run_pool(int iterations)
 
     corm_pool_destroy(pool);
 
-    r.raw_us    = t.total_us;
-    r.corm_us   = t.total_us;
-    r.raw_qps   = (int)((uint64_t)iterations * 1000000 / (t.total_us ?: 1));
-    r.corm_qps  = r.raw_qps;
-    r.raw_p99_us  = (double)t.per_iter_us * 3;
+    r.raw_us = t.total_us;
+    r.corm_us = t.total_us;
+    r.raw_qps = (int)((uint64_t)iterations * 1000000 / (t.total_us ?: 1));
+    r.corm_qps = r.raw_qps;
+    r.raw_p99_us = (double)t.per_iter_us * 3;
     r.corm_p99_us = r.raw_p99_us;
 
     corm_pool_stats_t stats;
@@ -77,8 +79,7 @@ bench_run_pool(int iterations)
 
     printf("--- CONNECTION POOL (%d queries, 4 max conns) ---\n", iterations);
     bench_print_row("Pool", t.total_us, r.raw_qps, r.raw_p99_us);
-    printf("  Pool stats: total=%d idle=%d active=%d\n",
-           stats.total, stats.idle, stats.active);
+    printf("  Pool stats: total=%d idle=%d active=%d\n", stats.total, stats.idle, stats.active);
     printf("\n");
 
     return r;

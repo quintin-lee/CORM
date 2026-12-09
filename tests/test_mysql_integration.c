@@ -13,9 +13,9 @@ test_mysql_connect(void)
     const char* password = getenv("MYSQL_ROOT_PASSWORD");
     char        dsn_buf[256];
     if (password && strlen(password) > 0) {
-        snprintf(dsn_buf, sizeof(dsn_buf), "mysql://root:%s@127.0.0.1:3306", password);
+        snprintf(dsn_buf, sizeof(dsn_buf), "mysql://root:%s@127.0.0.1:3306/corm_test", password);
     } else {
-        strcpy(dsn_buf, "mysql://root:@127.0.0.1:3306");
+        strcpy(dsn_buf, "mysql://root:@127.0.0.1:3306/corm_test");
     }
     corm_err_t err = corm_open(dsn_buf, &db);
     if (err != CORM_OK) {
@@ -33,9 +33,9 @@ test_mysql_simple_query(void)
     const char* password = getenv("MYSQL_ROOT_PASSWORD");
     char        dsn_buf[256];
     if (password && strlen(password) > 0) {
-        snprintf(dsn_buf, sizeof(dsn_buf), "mysql://root:%s@127.0.0.1:3306", password);
+        snprintf(dsn_buf, sizeof(dsn_buf), "mysql://root:%s@127.0.0.1:3306/corm_test", password);
     } else {
-        strcpy(dsn_buf, "mysql://root:@127.0.0.1:3306");
+        strcpy(dsn_buf, "mysql://root:@127.0.0.1:3306/corm_test");
     }
     corm_err_t err = corm_open(dsn_buf, &db);
     if (err != CORM_OK) {
