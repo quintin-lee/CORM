@@ -1,16 +1,12 @@
 #ifndef CORM_BACKEND_H
 #define CORM_BACKEND_H
 
-#ifdef __cplusplus
-extern "C" {
-
-#ifdef __cplusplus
-}
-#endif
-#endif
-
 #include "types.h"
 #include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 struct corm;
 struct corm_result;
@@ -100,4 +96,8 @@ typedef struct corm_backend {
                                                      * backend_lock already held; must NOT lock. */
 } corm_backend_t;
 
-#endif                                               /* CORM_BACKEND_H */
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* CORM_BACKEND_H */

@@ -60,8 +60,8 @@ test_soft_delete(void)
 
     // Expression-tree query -> must also filter out soft-deleted row
     corm_query_t* q_expr = corm_query_new(db, &soft_user_model);
-    corm_query_where_expr(
-        q_expr, corm_expr_eq(corm_expr_column("name"), corm_expr_text("SoftAlice")));
+    corm_query_where_expr(q_expr,
+                          corm_expr_eq(corm_expr_column("name"), corm_expr_text("SoftAlice")));
     assert(corm_find(q_expr, &res) == CORM_OK);
     assert(res->row_count == 0);
     corm_result_release(res);

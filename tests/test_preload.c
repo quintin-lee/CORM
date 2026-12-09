@@ -20,12 +20,21 @@ static corm_field_t order_fields[] = {
     CORM_FIELD(Order, user_id, CORM_INT, 0, NULL),
 };
 
+static corm_relation_t order_relations[] = {
+    {.name = "preload_user",
+     .type = CORM_REL_BELONGS_TO,
+     .target_table = "preload_users",
+     .foreign_key = "user_id"},
+};
+
 static corm_model_t order_model = {
     .table_name = "preload_orders",
     .struct_size = sizeof(Order),
     .fields = order_fields,
     .field_count = 3,
     .primary_key = &order_fields[0],
+    .relations = order_relations,
+    .relation_count = 1,
 };
 
 typedef struct {
@@ -91,6 +100,22 @@ test_relation_preload(void)
 
     corm_result_release(res);
     corm_query_free(q);
+
+    /* Verify BELONGS_TO preloading on orders -> owning user */
+    corm_query_t* q2 = corm_query_new(db, &order_model);
+    corm_query_preload(q2, "preload_user");
+    corm_result_t* res2 = NULL;
+    assert(corm_find(q2, &res2) == CORM_OK);
+    assert(res2->row_count == 2);
+    corm_result_t* u0 = corm_result_preloaded(res2, 0);
+    corm_result_t* u1 = corm_result_preloaded(res2, 1);
+    assert(u0 != NULL && u0->row_count == 1);
+    assert(u1 != NULL && u1->row_count == 1);
+    assert(strcmp(corm_result_string(u0, 0, 1), "Alice") == 0);
+    assert(strcmp(corm_result_string(u1, 0, 1), "Alice") == 0);
+    corm_result_release(res2);
+    corm_query_free(q2);
+
     corm_close(db);
     printf("test_relation_preload PASSED\n");
 }

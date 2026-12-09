@@ -56,6 +56,10 @@ All notable changes to CORM will be documented in this file.
 - **Model/migrator null safety**: `corm_field_get/set_value()` tolerate NULLs, portable `migrator_down` ordering (no `rowid`), honest migrator/model error codes
 - **ASan struct size mismatch**: Exposed full `corm_future_t` in public header instead of opaque forward declaration
 - **Query leak in async tests**: Added `corm_query_free()` calls and proper query array tracking in `test_async.c`
+- **Pool health-checker & accounting**: Replaced `EINVAL` `nanosleep` busy-spin with `health_cond` timed wait, fixed `total_count` idle double-counting, prevented `shutdown` transient toggle and slot leak on `destroy`/`release`, and moved stale-connection closing outside `pool->lock`
+- **Async params & data races**: Fixed `corm_query_async()` parameter wipe before clone, synced worker-bound `expr_where` params back to `f`, guarded worker completion fields under `f->lock`, and avoided unlocked `completed` check in `corm_future_free()`
+- **Allocator & header safety**: Removed unshipped arena includes from `corm.h`, fixed `extern "C"` guards in `types.h`/`backend.h`/`config.h`/`model.h`, switched global allocator hooks to lock-free atomics, and unified backend result allocations onto `corm_malloc`/`corm_strdup`
+- **Query/migrator semantics**: Enforced soft-delete filtering for `expr_where` and repeated `corm_find`, respected `corm_query_unscoped()` on `corm_delete()`, preserved outer transactions in batch ops, fixed PostgreSQL `where_in` placeholders, fixed LIFO rollback order in `corm_migrator_down()`, and added `BELONGS_TO` + identifier quoting to `corm_query_preload()`
 
 ### Removed
 - **Arena allocators no longer shipped in the library**: `arena.c`, `pool_alloc.c`, `slab.c`, `arena_query.c`, `arena_result.c` moved out of `libcorm` (test-only via `test_arena`); the corresponding `include/corm/{arena,arena_query,arena_result,pool_alloc,slab}.h` headers are no longer installed

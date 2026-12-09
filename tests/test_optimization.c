@@ -154,11 +154,15 @@ test_batch_inside_outer_tx(void)
     assert(corm_create_batch(db, &item_model, batch, 2, 10, &inserted) == CORM_OK);
     assert(inserted == 2);
 
-    ItemRec upd[1] = {{1, "SeedUpdated"}};
-    int     affected = 0;
+    ItemRec upd[1] = {
+        {1, "SeedUpdated"}
+    };
+    int affected = 0;
     assert(corm_update_batch(db, &item_model, upd, 1, &affected) == CORM_OK);
 
-    ItemRec del[1] = {{2, "B2"}};
+    ItemRec del[1] = {
+        {2, "B2"}
+    };
     assert(corm_delete_batch(db, &item_model, del, 1, &affected) == CORM_OK);
 
     /* Rollback outer tx — must roll back all batch work inside it */

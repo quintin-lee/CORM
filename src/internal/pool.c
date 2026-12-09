@@ -104,9 +104,7 @@ corm_pool_health_check(void* arg)
                 *pp = n->next;
                 pool->idle_count--;
                 pool->current_open--;
-                atomic_store_explicit(&pool->total_count,
-                                      pool->current_open,
-                                      memory_order_release);
+                atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
                 n->next = evict_list;
                 evict_list = n;
                 evicted++;
@@ -345,8 +343,7 @@ retry_acquire:
             corm_close(db);
             pthread_mutex_lock(&pool->lock);
             pool->current_open--;
-            atomic_store_explicit(
-                &pool->total_count, pool->current_open, memory_order_release);
+            atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
             pthread_cond_signal(&pool->cond);
             pthread_mutex_unlock(&pool->lock);
             goto retry_acquire;
@@ -360,9 +357,7 @@ retry_acquire:
                 corm_close(db);
                 pthread_mutex_lock(&pool->lock);
                 pool->current_open--;
-                atomic_store_explicit(&pool->total_count,
-                                      pool->current_open,
-                                      memory_order_release);
+                atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
                 pthread_cond_signal(&pool->cond);
                 pthread_mutex_unlock(&pool->lock);
                 goto retry_acquire;
@@ -377,8 +372,7 @@ retry_acquire:
         corm_close(db);
         pthread_mutex_lock(&pool->lock);
         pool->current_open--;
-        atomic_store_explicit(
-            &pool->total_count, pool->current_open, memory_order_release);
+        atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
         pthread_cond_signal(&pool->cond);
         pthread_mutex_unlock(&pool->lock);
         goto retry_acquire;
@@ -386,8 +380,7 @@ retry_acquire:
 
     /* No idle connection: reserve slot and unlock before opening */
     pool->current_open++;
-    atomic_store_explicit(
-        &pool->total_count, pool->current_open, memory_order_release);
+    atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
     pthread_mutex_unlock(&pool->lock);
 
     corm_t*    db = NULL;
@@ -409,8 +402,7 @@ retry_acquire:
             corm_close(db);
             pthread_mutex_lock(&pool->lock);
             pool->current_open--;
-            atomic_store_explicit(
-                &pool->total_count, pool->current_open, memory_order_release);
+            atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
             pthread_cond_signal(&pool->cond);
             pthread_mutex_unlock(&pool->lock);
             return terr;
@@ -424,8 +416,7 @@ retry_acquire:
     /* Creation failed: rollback reserved slot */
     pthread_mutex_lock(&pool->lock);
     pool->current_open--;
-    atomic_store_explicit(
-        &pool->total_count, pool->current_open, memory_order_release);
+    atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
     pthread_cond_signal(&pool->cond);
     pthread_mutex_unlock(&pool->lock);
     return err;
@@ -498,8 +489,7 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
     /* Enforce max_idle_conns: close excess connections instead of enqueueing */
     if (pool->config.max_idle_conns > 0 && pool->idle_count >= pool->config.max_idle_conns) {
         pool->current_open--;
-        atomic_store_explicit(
-            &pool->total_count, pool->current_open, memory_order_release);
+        atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
         pthread_cond_signal(&pool->cond);
         pthread_mutex_unlock(&pool->lock);
         corm_close(db);
@@ -516,8 +506,7 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
     corm_pool_node_t* node = malloc(sizeof(corm_pool_node_t));
     if (!node) {
         pool->current_open--;
-        atomic_store_explicit(
-            &pool->total_count, pool->current_open, memory_order_release);
+        atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
         pthread_cond_signal(&pool->cond);
         pthread_mutex_unlock(&pool->lock);
         corm_close(db);

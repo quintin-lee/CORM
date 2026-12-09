@@ -127,6 +127,21 @@ corm_locked_exec(corm_t* db, const char* sql, corm_value_t* params, int param_co
 }
 
 static corm_err_t
+corm_locked_exec2(corm_t*       db,
+                  const char*   sql,
+                  corm_value_t* params,
+                  int           param_count,
+                  int64_t*      out_last_id,
+                  int*          out_affected)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err =
+        db->backend_real->exec2(db, sql, params, param_count, out_last_id, out_affected);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
 corm_locked_query(
     corm_t* db, const char* sql, corm_value_t* params, int param_count, struct corm_result** out)
 {
@@ -236,6 +251,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     db->backend_real = db->backend;
     db->backend_ops = *db->backend;
     db->backend_ops.exec = corm_locked_exec;
+    db->backend_ops.exec2 = db->backend_real->exec2 ? corm_locked_exec2 : NULL;
     db->backend_ops.query = corm_locked_query;
     db->backend_ops.last_insert_id = corm_locked_last_id;
     db->backend_ops.rows_affected = corm_locked_affected;
@@ -280,9 +296,7 @@ corm_close(corm_t* db)
      * slip in between this check and teardown. */
     pthread_mutex_lock(&db->backend_lock);
     if (db->async_inflight > 0) {
-        corm_set_err_msg(db,
-                         "Cannot close: %d async operation(s) in flight",
-                         db->async_inflight);
+        corm_set_err_msg(db, "Cannot close: %d async operation(s) in flight", db->async_inflight);
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BUSY;
     }
@@ -542,14 +556,16 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
     } else {
         /* Nested: issue SAVEPOINT with sequential name */
         char sp_name[64];
-        snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", db->sp_seq++);
+        int  sp_num = db->sp_seq++;
+        snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", sp_num);
         corm_err_t err = corm_savepoint(db, sp_name);
         if (err != CORM_OK) {
             pthread_mutex_unlock(&db->backend_lock);
             corm_free(tx);
             return err;
         }
-        tx->sp_idx = db->sp_count++;
+        tx->sp_idx = sp_num;
+        db->sp_count++;
     }
     db->tx_depth++;
     *out = tx;
@@ -710,7 +726,13 @@ corm_exec_scaffold(corm_t*            db,
                           (uint64_t)(end.tv_nsec - start.tv_nsec) / 1000;
 
     if (err) {
-        corm_set_error_sql(db, err, sql, "%s", db->err_msg[0] ? db->err_msg : "");
+        db->last_err = err;
+        db->os_errno = 0;
+        if (sql) {
+            corm_set_err_sql(db, sql);
+        } else {
+            db->last_error_sql = NULL;
+        }
     } else {
         db->last_err = CORM_OK;
         db->err_msg[0] = '\0';
@@ -808,6 +830,8 @@ err_code_name(corm_err_t err)
         return "Schema mismatch";
     case CORM_ERR_BACKEND:
         return "Backend unavailable";
+    case CORM_ERR_NOBACKEND:
+        return "Backend not compiled in";
     case CORM_ERR_TYPE:
         return "Type mismatch";
     case CORM_ERR_NULL:
@@ -822,6 +846,8 @@ err_code_name(corm_err_t err)
         return "Pool error";
     case CORM_ERR_LOCK:
         return "Lock failed";
+    case CORM_ERR_BUSY:
+        return "Resource busy";
     case CORM_ERR_DRIVER:
         return "Driver error";
     default:
@@ -909,11 +935,13 @@ corm_set_connection_allocator(corm_t*         db,
     if (!db) {
         return;
     }
-    db->malloc_fn = malloc_fn ? malloc_fn : atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
+    db->malloc_fn =
+        malloc_fn ? malloc_fn : atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
     db->realloc_fn =
         realloc_fn ? realloc_fn : atomic_load_explicit(&g_realloc_fn, memory_order_acquire);
     db->free_fn = free_fn ? free_fn : atomic_load_explicit(&g_free_fn, memory_order_acquire);
-    db->strdup_fn = strdup_fn ? strdup_fn : atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
+    db->strdup_fn =
+        strdup_fn ? strdup_fn : atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
 }
 
 /* ── Backend initialization ── */

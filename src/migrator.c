@@ -21,11 +21,20 @@ struct corm_migrator {
 static corm_err_t
 ensure_tracking_table(corm_t* db)
 {
-    return corm_exec(db,
-                     "CREATE TABLE IF NOT EXISTS " MIGRATIONS_TABLE " ("
-                     "name TEXT PRIMARY KEY, "
-                     "applied_at INTEGER NOT NULL"
-                     ")");
+    const char*   name_col = (db && db->backend && db->backend->type == CORM_BACKEND_MYSQL)
+                                 ? "name VARCHAR(255) PRIMARY KEY, "
+                                 : "name TEXT PRIMARY KEY, ";
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    corm_strbuf_appendf(&sql,
+                        "CREATE TABLE IF NOT EXISTS " MIGRATIONS_TABLE " ("
+                        "%s"
+                        "applied_at INTEGER NOT NULL"
+                        ")",
+                        name_col);
+    corm_err_t err = corm_exec(db, corm_strbuf_cstr(&sql));
+    corm_strbuf_free(&sql);
+    return err;
 }
 
 /* Build a dialect-aware placeholder string for index 0 (e.g. "?" or "$1"). */
@@ -55,8 +64,7 @@ is_migration_applied(corm_t* db, const char* name, int* applied)
         corm_result_release(res);
         return err;
     }
-    *applied =
-        (res && res->row_count > 0 && !res->rows[0][0].is_null) ? 1 : 0;
+    *applied = (res && res->row_count > 0 && !res->rows[0][0].is_null) ? 1 : 0;
     corm_result_release(res);
     return CORM_OK;
 }
@@ -263,9 +271,8 @@ corm_migrator_down(corm_migrator_t* m, int steps)
     corm_strbuf_init(&del_sql);
     corm_strbuf_appendf(&del_sql, "DELETE FROM " MIGRATIONS_TABLE " WHERE name = %s", ph);
 
-    /* Roll back each in reverse order (oldest rollback first,
-   * they come from the DB newest-first) */
-    for (int r = res->row_count - 1; r >= 0; r--) {
+    /* Roll back newest-first (LIFO; SELECT already orders DESC) */
+    for (int r = 0; r < res->row_count; r++) {
         const char* name = corm_result_string(res, r, 0);
         if (!name) {
             continue;
@@ -339,7 +346,8 @@ corm_migrator_status(corm_migrator_t* m, corm_migration_info_t** out, int* count
 
     int written = 0;
     for (int i = 0; i < m->count; i++) {
-        int n = snprintf(info[written].name, sizeof(info[written].name), "%s", m->migrations[i].name);
+        int n =
+            snprintf(info[written].name, sizeof(info[written].name), "%s", m->migrations[i].name);
         if (n < 0 || n >= (int)sizeof(info[written].name)) {
             corm_strbuf_free(&at_sql);
             corm_free(info);

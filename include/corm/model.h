@@ -1,16 +1,12 @@
 #ifndef CORM_MODEL_H
 #define CORM_MODEL_H
 
-#ifdef __cplusplus
-extern "C" {
-
-#ifdef __cplusplus
-}
-#endif
-#endif
-
 #include "types.h"
 #include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /** Field flags bitmask values. OR together and pass to corm_field_t.flags. */
 #define CORM_FLAG_PRIMARY (1 << 0)     /**< Part of the primary key */
@@ -179,5 +175,9 @@ extern corm_err_t corm_model_to_openapi(const corm_model_t* model, char* buf, si
      .description = (desc),                                                                        \
      .encode = NULL,                                                                               \
      .decode = NULL}
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* CORM_MODEL_H */

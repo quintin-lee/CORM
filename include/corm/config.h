@@ -1,16 +1,12 @@
 #ifndef CORM_CONFIG_H
 #define CORM_CONFIG_H
 
-#ifdef __cplusplus
-extern "C" {
-
-#ifdef __cplusplus
-}
-#endif
-#endif
-
 #include <stdbool.h>
 #include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /** Log severity levels for corm_set_logger(). */
 typedef enum {
@@ -48,5 +44,9 @@ typedef struct {
 /** Default config: max_open=0, max_idle=2, lifetime=0, idle_timeout=0,
  * timeout=30000ms, verbose=false */
 #define CORM_DEFAULT_CONFIG {0, 2, 0, 0, 30000, false, 0}
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* CORM_CONFIG_H */

@@ -388,6 +388,46 @@ test_migrator_reset(void)
     PASS();
 }
 
+static void
+test_migrator_down_lifo_order(void)
+{
+    TEST("corm_migrator_down rolls back newest-first (LIFO)");
+    corm_t* db;
+    corm_open("sqlite3://:memory:", &db);
+
+    corm_migrator_t* m = NULL;
+    corm_migrator_create(db, &m);
+
+    corm_migration_t m1 = {
+        .name = "001_parent",
+        .up_sql = "CREATE TABLE parent (id INTEGER PRIMARY KEY);"
+                  "INSERT INTO parent VALUES (1);",
+        .down_sql = "DROP TABLE parent",
+    };
+    corm_migration_t m2 = {
+        .name = "002_child",
+        .up_sql = "CREATE TABLE child (id INTEGER PRIMARY KEY, "
+                  "pid INTEGER REFERENCES parent(id));"
+                  "INSERT INTO child VALUES (10, 1);",
+        .down_sql = "DROP TABLE child",
+    };
+    corm_migrator_add(m, m1);
+    corm_migrator_add(m, m2);
+    assert(corm_migrator_up(m, 0) == CORM_OK);
+    assert(table_exists(db, "parent") == 1);
+    assert(table_exists(db, "child") == 1);
+
+    /* With PRAGMA foreign_keys=ON, dropping parent before child fails.
+     * LIFO down must drop child (002) before parent (001). */
+    assert(corm_migrator_down(m, 2) == CORM_OK);
+    assert(table_exists(db, "child") == 0);
+    assert(table_exists(db, "parent") == 0);
+
+    corm_migrator_free(m);
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -404,6 +444,7 @@ main(void)
     test_migrator_steps();
     test_migrator_down_steps();
     test_migrator_reset();
+    test_migrator_down_lifo_order();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

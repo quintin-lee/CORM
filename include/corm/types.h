@@ -1,17 +1,13 @@
 #ifndef CORM_TYPES_H
 #define CORM_TYPES_H
 
-#ifdef __cplusplus
-extern "C" {
-
-#ifdef __cplusplus
-}
-#endif
-#endif
-
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /** @file types.h
  * Fundamental type definitions for the CORM library.
@@ -63,9 +59,9 @@ typedef enum {
     CORM_ERR_TIMEOUT = 0x0304,    /**< Query execution timeout */
 
     /* Schema / model (0x04xx) */
-    CORM_ERR_NOTFOUND = 0x0400, /**< Table / record not found */
-    CORM_ERR_MISMATCH = 0x0401, /**< Schema/model mismatch */
-    CORM_ERR_BACKEND = 0x0402,  /**< Backend unavailable or unsupported */
+    CORM_ERR_NOTFOUND = 0x0400,  /**< Table / record not found */
+    CORM_ERR_MISMATCH = 0x0401,  /**< Schema/model mismatch */
+    CORM_ERR_BACKEND = 0x0402,   /**< Backend unavailable or unsupported */
     CORM_ERR_NOBACKEND = 0x0403, /**< Backend driver not compiled in */
 
     /* Type / value (0x05xx) */
@@ -180,5 +176,9 @@ typedef struct corm_error {
     const char* backend;
     int         os_errno;
 } corm_error_t;
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* CORM_TYPES_H */

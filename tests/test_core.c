@@ -59,6 +59,8 @@ test_error_codes(void)
     assert(corm_err_string(CORM_ERR_NULL) != NULL);
     assert(corm_err_string(CORM_ERR_BOUNDS) != NULL);
     assert(corm_err_string(CORM_ERR_MISMATCH) != NULL);
+    assert(strcmp(corm_err_string(CORM_ERR_NOBACKEND), "Unknown error") != 0);
+    assert(strcmp(corm_err_string(CORM_ERR_BUSY), "Unknown error") != 0);
     PASS();
 }
 
