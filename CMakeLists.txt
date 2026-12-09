@@ -137,17 +137,22 @@ endif()
 if(CORM_WITH_MONGODB)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
-        pkg_check_modules(MONGOC libmongoc-1.0 libbson-1.0)
+        pkg_check_modules(MONGOC mongoc2 bson2)
+        if(NOT MONGOC_FOUND)
+            pkg_check_modules(MONGOC libmongoc-1.0 libbson-1.0)
+        endif()
     endif()
     if(NOT MONGOC_FOUND)
         find_path(MONGOC_INCLUDE_DIR mongoc/mongoc.h
-            PATHS /usr/include/libmongoc-1.0 /usr/local/include/libmongoc-1.0 /opt/homebrew/include/libmongoc-1.0
+            PATHS /usr/include /usr/include/mongoc-2.2 /usr/include/libmongoc-1.0
+                  /usr/local/include/libmongoc-1.0 /opt/homebrew/include/libmongoc-1.0
         )
         find_path(BSON_INCLUDE_DIR bson/bson.h
-            PATHS /usr/include/libbson-1.0 /usr/local/include/libbson-1.0 /opt/homebrew/include/libbson-1.0
+            PATHS /usr/include /usr/include/bson-2.2 /usr/include/libbson-1.0
+                  /usr/local/include/libbson-1.0 /opt/homebrew/include/libbson-1.0
         )
-        find_library(MONGOC_LIBRARY mongoc-1.0)
-        find_library(BSON_LIBRARY bson-1.0)
+        find_library(MONGOC_LIBRARY NAMES mongoc2 mongoc-1.0)
+        find_library(BSON_LIBRARY NAMES bson2 bson-1.0)
         if(MONGOC_INCLUDE_DIR AND BSON_INCLUDE_DIR AND MONGOC_LIBRARY AND BSON_LIBRARY)
             set(MONGOC_FOUND TRUE)
             set(MONGOC_INCLUDE_DIRS ${MONGOC_INCLUDE_DIR} ${BSON_INCLUDE_DIR})
@@ -156,8 +161,13 @@ if(CORM_WITH_MONGODB)
     endif()
     if(MONGOC_FOUND)
         set(MONGODB_FOUND TRUE)
-        list(APPEND CORM_EXTRA_LIBS ${MONGOC_LIBRARIES})
-        message(STATUS "MongoDB: FOUND (${MONGOC_LIBRARIES})")
+        if(MONGOC_LINK_LIBRARIES)
+            set(MONGOC_LIBS_USED ${MONGOC_LINK_LIBRARIES})
+        else()
+            set(MONGOC_LIBS_USED ${MONGOC_LIBRARIES})
+        endif()
+        list(APPEND CORM_EXTRA_LIBS ${MONGOC_LIBS_USED})
+        message(STATUS "MongoDB: FOUND (${MONGOC_LIBS_USED})")
     else()
         message(STATUS "MongoDB: NOT FOUND (using stub)")
     endif()
@@ -424,7 +434,7 @@ endif()
 
 if(CORM_WITH_MONGODB AND MONGODB_FOUND)
     add_executable(test_mongodb_integration tests/test_mongodb_integration.c)
-    target_link_libraries(test_mongodb_integration corm ${MONGOC_LIBRARIES} m)
+    target_link_libraries(test_mongodb_integration corm ${MONGOC_LIBS_USED} m)
     target_include_directories(test_mongodb_integration PRIVATE ${MONGOC_INCLUDE_DIRS})
 endif()
 
