@@ -456,6 +456,37 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
         return CORM_OK;
     }
 
+    /* Release pool->lock while sanitizing any open transaction so backend I/O
+     * cannot stall other acquirers or invert lock ordering. */
+    pthread_mutex_unlock(&pool->lock);
+
+    bool discard_conn = false;
+    pthread_mutex_lock(&db->backend_lock);
+    if (db->async_inflight > 0) {
+        discard_conn = true;
+    } else if (db->tx_depth > 0) {
+        corm_err_t rerr = corm_rollback(db);
+        if (rerr != CORM_OK || db->tx_depth > 0) {
+            db->tx_depth = 0;
+            db->sp_count = 0;
+            db->sp_seq = 0;
+            corm_cache_on_tx_rollback(db);
+            discard_conn = true;
+        }
+    }
+    pthread_mutex_unlock(&db->backend_lock);
+
+    pthread_mutex_lock(&pool->lock);
+
+    if (discard_conn || atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
+        pool->current_open--;
+        atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
+        pthread_cond_signal(&pool->cond);
+        pthread_mutex_unlock(&pool->lock);
+        corm_close(db);
+        return CORM_OK;
+    }
+
     int64_t           now_ms = 0;
     corm_pool_node_t* stale_list = NULL;
 

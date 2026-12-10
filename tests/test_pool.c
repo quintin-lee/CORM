@@ -170,6 +170,43 @@ test_pool_stats(void)
     printf("test_pool_stats PASSED\n");
 }
 
+void
+test_pool_dirty_tx_cleanup(void)
+{
+    const char* db_path = "/tmp/corm_test_pool_sec18.db";
+    remove(db_path);
+
+    corm_config_t cfg = {.max_open_conns = 1, .max_idle_conns = 1, .timeout_ms = 5000};
+    corm_pool_t*  pool = NULL;
+    assert(corm_pool_create(db_path, cfg, &pool) == CORM_OK);
+
+    corm_t* db1 = NULL;
+    assert(corm_pool_acquire(pool, &db1) == CORM_OK);
+    assert(corm_exec(db1, "CREATE TABLE sec18_items (id INTEGER PRIMARY KEY, val TEXT)") ==
+           CORM_OK);
+
+    /* Begin transaction, write a row, and release WITHOUT commit or rollback */
+    assert(corm_begin(db1) == CORM_OK);
+    assert(corm_exec(db1, "INSERT INTO sec18_items (val) VALUES ('uncommitted')") == CORM_OK);
+    assert(corm_pool_release(pool, db1) == CORM_OK);
+
+    /* Re-acquire: must have tx_depth == 0, uncommitted write rolled back, new tx works */
+    corm_t* db2 = NULL;
+    assert(corm_pool_acquire(pool, &db2) == CORM_OK);
+    assert(db2->tx_depth == 0);
+    corm_result_t* res = NULL;
+    assert(corm_raw(db2, "SELECT COUNT(*) FROM sec18_items", &res) == CORM_OK);
+    assert(res && res->row_count == 1 && corm_result_int(res, 0, 0) == 0);
+    corm_result_release(res);
+    assert(corm_begin(db2) == CORM_OK);
+    assert(corm_rollback(db2) == CORM_OK);
+    assert(corm_pool_release(pool, db2) == CORM_OK);
+
+    assert(corm_pool_destroy(pool) == CORM_OK);
+    remove(db_path);
+    printf("test_pool_dirty_tx_cleanup PASSED\n");
+}
+
 int
 main(void)
 {
@@ -180,5 +217,6 @@ main(void)
     test_raii_db();
     test_raii_pool();
     test_pool_stats();
+    test_pool_dirty_tx_cleanup();
     return 0;
 }
