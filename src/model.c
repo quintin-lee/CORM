@@ -21,6 +21,32 @@ corm_model_registry_free(corm_registry_t* reg)
     corm_hash_free(&reg->models_by_table);
 }
 
+static size_t
+field_required_size(const corm_field_t* f)
+{
+    switch (f->type) {
+    case CORM_INT:
+        return sizeof(int);
+    case CORM_INT64:
+    case CORM_DATETIME:
+        return sizeof(int64_t);
+    case CORM_FLOAT:
+        return sizeof(float);
+    case CORM_DOUBLE:
+        return sizeof(double);
+    case CORM_BOOL:
+        return sizeof(bool);
+    case CORM_TEXT:
+    case CORM_JSON:
+    case CORM_JSONB:
+        return sizeof(char*);
+    case CORM_STRING:
+    case CORM_BLOB:
+        return f->size;
+    }
+    return 0;
+}
+
 corm_err_t
 corm_validate_model(const corm_model_t* model)
 {
@@ -38,6 +64,17 @@ corm_validate_model(const corm_model_t* model)
         const corm_field_t* f1 = &model->fields[i];
         if (!f1->name || !corm_is_simple_identifier(f1->name)) {
             return CORM_ERR_TYPE;
+        }
+        size_t need = field_required_size(f1);
+        if (need == 0) {
+            return (f1->type == CORM_STRING || f1->type == CORM_BLOB) ? CORM_ERR_BOUNDS
+                                                                      : CORM_ERR_TYPE;
+        }
+        if (f1->offset > model->struct_size || need > model->struct_size - f1->offset) {
+            return CORM_ERR_BOUNDS;
+        }
+        if (f1->size > 0 && f1->size > model->struct_size - f1->offset) {
+            return CORM_ERR_BOUNDS;
         }
 
         /* Check for duplicate field names */

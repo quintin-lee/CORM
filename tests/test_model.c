@@ -185,6 +185,40 @@ test_validate_model(void)
     assert(corm_validate_model(&invalid_name_model) == CORM_ERR_TYPE);
 
     assert(corm_validate_model(&test_user_model) == CORM_OK);
+
+    /* [SEC-26] Out-of-bounds offset or size against struct_size */
+    corm_field_t oob_offset_fields[] = {
+        {.name = "id", .type = CORM_INT, .offset = sizeof(test_user_t), .size = sizeof(int)},
+    };
+    corm_model_t oob_offset_model = {
+        .table_name = "oob_tbl",
+        .struct_size = sizeof(test_user_t),
+        .fields = oob_offset_fields,
+        .field_count = 1,
+    };
+    assert(corm_validate_model(&oob_offset_model) == CORM_ERR_BOUNDS);
+
+    corm_field_t oob_size_fields[] = {
+        {.name = "name", .type = CORM_STRING, .offset = 0, .size = 128},
+    };
+    corm_model_t oob_size_model = {
+        .table_name = "oob_sz",
+        .struct_size = 32,
+        .fields = oob_size_fields,
+        .field_count = 1,
+    };
+    assert(corm_validate_model(&oob_size_model) == CORM_ERR_BOUNDS);
+
+    corm_field_t tiny_struct_fields[] = {
+        {.name = "big", .type = CORM_DOUBLE, .offset = 0, .size = sizeof(double)},
+    };
+    corm_model_t tiny_struct_model = {
+        .table_name = "tiny_tbl",
+        .struct_size = 4,
+        .fields = tiny_struct_fields,
+        .field_count = 1,
+    };
+    assert(corm_validate_model(&tiny_struct_model) == CORM_ERR_BOUNDS);
     PASS();
 }
 
