@@ -593,8 +593,10 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
     }
     if (!discard_conn) {
         db->last_err = CORM_OK;
-        db->err_msg[0] = '\0';
-        db->err_sql[0] = '\0';
+        corm_free(db->err_msg);
+        db->err_msg = NULL;
+        corm_free(db->err_sql);
+        db->err_sql = NULL;
         db->last_error_sql = NULL;
         db->os_errno = 0;
         db->has_pending_isolation = 0;

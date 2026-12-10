@@ -1,6 +1,6 @@
 /* fuzzers/fuzz_dialect.c — fuzz entry point for dialect.c */
 
-#include "corm_pub.h"
+#include "corm/corm_pub.h"
 #include <stddef.h>
 #include <string.h>
 

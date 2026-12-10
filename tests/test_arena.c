@@ -1,4 +1,4 @@
-#include "../src/corm_pub.h"
+#include "corm/corm_pub.h"
 #include "corm/arena.h"
 #include "corm/arena_query.h"
 #include "corm/arena_result.h"

@@ -3,7 +3,7 @@
  * localhost:5432 */
 
 #define _POSIX_C_SOURCE 200809L
-#include "corm_pub.h"
+#include "corm/corm_pub.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>

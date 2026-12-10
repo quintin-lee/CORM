@@ -22,7 +22,7 @@
  */
 
 #define _POSIX_C_SOURCE 200809L
-#include "corm_pub.h"
+#include "corm/corm_pub.h"
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>

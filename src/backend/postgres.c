@@ -8,7 +8,7 @@
 #include <stdatomic.h>
 #endif
 
-#include "corm_pub.h"
+#include "corm/corm_pub.h"
 
 #include "../internal/corm_internal.h"
 

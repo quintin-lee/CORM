@@ -1,7 +1,7 @@
 #ifndef CORM_POOL_H
 #define CORM_POOL_H
 
-#include "corm_pub.h"
+#include "corm/corm_pub.h"
 #include <pthread.h>
 #include <stdatomic.h>
 

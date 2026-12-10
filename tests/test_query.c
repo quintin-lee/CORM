@@ -1,4 +1,4 @@
-#include "../src/corm_pub.h"
+#include "corm/corm_pub.h"
 #include "internal/corm_internal.h"
 #include <assert.h>
 #include <math.h>

@@ -1,6 +1,6 @@
 #include "../src/internal/corm_internal.h"
 #include "corm/future.h"
-#include "corm_pub.h"
+#include "corm/corm_pub.h"
 #include <assert.h>
 #include <limits.h>
 #include <locale.h>

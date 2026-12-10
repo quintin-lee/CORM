@@ -5,7 +5,7 @@
  * malformed input reach the builder.
  */
 
-#include "corm_pub.h"
+#include "corm/corm_pub.h"
 #include <sqlite3.h>
 #include <stddef.h>
 #include <string.h>

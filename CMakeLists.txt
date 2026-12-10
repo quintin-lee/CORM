@@ -274,10 +274,9 @@ if(CORM_EXTRA_LIBS)
 endif()
 
 # ── Target includes and definitions ──
-# NOTE: src/ stays PUBLIC: the test/example/fuzzer tree includes
-# src/corm_pub.h directly (17 tests, 4 examples, 2 fuzzers), and three tests
-# include internal/ headers. Moving corm_pub.h into include/ would let this
-# go PRIVATE (deferred: header-layout refactor).
+# corm_pub.h has been moved to include/corm/ (public header).
+# src/ remains PUBLIC because several tests include internal/ headers
+# via #include "internal/..." (test_logger, test_pool, test_stmt_cache, etc.).
 target_include_directories(corm PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
 )
@@ -306,10 +305,10 @@ if(CORM_WITH_MONGODB AND MONGODB_FOUND)
     target_include_directories(corm PRIVATE ${MONGOC_INCLUDE_DIRS})
 endif()
 if(CORM_WITH_REDIS AND REDIS_FOUND)
-    target_compile_definitions(corm PRIVATE CORM_HAVE_REDIS)
+    target_compile_definitions(corm PUBLIC CORM_HAVE_REDIS)
     target_include_directories(corm PRIVATE ${HIREDIS_INCLUDE_DIRS})
     if(REDIS_SSL_FOUND)
-        target_compile_definitions(corm PRIVATE CORM_HAVE_REDIS_SSL)
+        target_compile_definitions(corm PUBLIC CORM_HAVE_REDIS_SSL)
         target_include_directories(corm PRIVATE ${HIREDIS_SSL_INCLUDE_DIRS})
     endif()
 endif()

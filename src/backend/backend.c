@@ -1,5 +1,5 @@
 #include "../internal/corm_internal.h"
-#include "corm_pub.h"
+#include "corm/corm_pub.h"
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>

@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "corm_pub.h"
+#include "corm/corm_pub.h"
 #include <assert.h>
 #include <hiredis/hiredis.h>
 #include <pthread.h>

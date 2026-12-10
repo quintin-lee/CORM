@@ -1,4 +1,4 @@
-#include "corm_pub.h"
+#include "corm/corm_pub.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -439,8 +439,8 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     db->config = config;
     db->abi_version = CORM_ABI_VERSION;
     db->last_err = CORM_OK;
-    db->err_msg[0] = '\0';
-    db->err_sql[0] = '\0';
+    db->err_msg = NULL;
+    db->err_sql = NULL;
     db->last_error_sql = NULL;
     db->os_errno = 0;
 
@@ -597,6 +597,8 @@ corm_close(corm_t* db)
     corm_free(db->cache_dirty_tables);
     db->cache_dirty_tables = NULL;
     corm_model_registry_free(&db->registry);
+    corm_free(db->err_msg);
+    corm_free(db->err_sql);
     pthread_mutex_destroy(&db->backend_lock);
     corm_free(db);
     return CORM_OK;
@@ -1218,7 +1220,8 @@ corm_record_op_begin_locked(corm_t* db)
         return;
     }
     db->last_err = CORM_OK;
-    db->err_msg[0] = '\0';
+    corm_free(db->err_msg);
+    db->err_msg = NULL;
     db->last_error_sql = NULL;
     db->os_errno = 0;
 }
@@ -1241,12 +1244,13 @@ corm_record_op_finish_locked(
         if (sql) {
             corm_set_err_sql(db, sql);
         }
-        if (db->err_msg[0] == '\0') {
+        if (db->err_msg == NULL || db->err_msg[0] == '\0') {
             corm_set_err_msg(db, "%s", corm_err_string(err));
         }
     } else {
         db->last_err = CORM_OK;
-        db->err_msg[0] = '\0';
+        corm_free(db->err_msg);
+        db->err_msg = NULL;
         db->last_error_sql = NULL;
         db->os_errno = 0;
     }
@@ -1543,20 +1547,8 @@ corm_get_error(const corm_t* db)
     corm_error_t* e = &corm_error_storage;
     pthread_mutex_lock((pthread_mutex_t*)&db->backend_lock);
     e->code = db->last_err;
-    if (db->err_msg[0]) {
-        snprintf(corm_error_msg_tls, sizeof(corm_error_msg_tls), "%s", db->err_msg);
-        e->message = corm_error_msg_tls;
-    } else {
-        corm_error_msg_tls[0] = '\0';
-        e->message = NULL;
-    }
-    if (db->last_error_sql) {
-        snprintf(corm_error_sql_tls, sizeof(corm_error_sql_tls), "%s", db->last_error_sql);
-        e->sql = corm_error_sql_tls;
-    } else {
-        corm_error_sql_tls[0] = '\0';
-        e->sql = NULL;
-    }
+    e->message = db->err_msg ? db->err_msg : NULL;
+    e->sql = db->last_error_sql ? db->last_error_sql : NULL;
     e->backend = db->backend ? db->backend->name : NULL;
     e->os_errno = db->os_errno;
     pthread_mutex_unlock((pthread_mutex_t*)&db->backend_lock);

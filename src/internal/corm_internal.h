@@ -1,7 +1,7 @@
 #ifndef CORM_INTERNAL_H
 #define CORM_INTERNAL_H
 
-#include "corm_pub.h"
+#include "corm/corm_pub.h"
 
 #define CORM_EXPR_MAX_DEPTH 64
 
@@ -174,9 +174,9 @@ struct corm {
 
     /* ── Error state ── */
     corm_err_t  last_err;       /**< Current error code */
-    char        err_msg[512];   /**< Formatted error message (legacy) */
-    char        err_sql[1024];  /**< SQL that caused the error (legacy) */
-    const char* last_error_sql; /**< Pointer to stored SQL string */
+    char*       err_msg;        /**< Dynamically-allocated error message (NULL = none) */
+    char*       err_sql;        /**< Dynamically-allocated SQL that caused the error (NULL = none) */
+    const char* last_error_sql; /**< Snapshot pointer into err_sql (do not free) */
     int         os_errno;       /**< Underlying OS errno, 0 if N/A */
 
     int64_t            last_insert_id_val;
@@ -232,15 +232,23 @@ corm_set_error(corm_t* db, corm_err_t err_code, const char* fmt, ...)
     }
     db->last_err = err_code;
     db->os_errno = 0;
+    db->last_error_sql = NULL;
     va_list args;
     va_start(args, fmt);
-    int n = vsnprintf(db->err_msg, sizeof(db->err_msg), fmt, args);
+    int n = vsnprintf(NULL, 0, fmt, args);
     va_end(args);
-    if ((size_t)n >= sizeof(db->err_msg)) {
-        memcpy(db->err_msg + sizeof(db->err_msg) - 4, "...", 4);
+    if (n < 0) {
+        return;
     }
-    db->err_msg[sizeof(db->err_msg) - 1] = '\0';
-    db->last_error_sql = NULL;
+    size_t needed = (size_t)n + 1;
+    char* nb = (char*)corm_realloc(db->err_msg, needed);
+    if (!nb) {
+        return;
+    }
+    db->err_msg = nb;
+    va_start(args, fmt);
+    vsnprintf(db->err_msg, needed, fmt, args);
+    va_end(args);
 }
 
 /** Same as corm_set_error but stores a SQL string pointer. */
@@ -255,23 +263,35 @@ corm_set_error_sql(corm_t* db, corm_err_t err_code, const char* sql, const char*
     }
     db->last_err = err_code;
     db->os_errno = 0;
-    if (sql && sizeof(db->err_sql) > 0) {
-        int n = snprintf(db->err_sql, sizeof(db->err_sql), "%s", sql);
-        if ((size_t)n >= sizeof(db->err_sql)) {
-            memcpy(db->err_sql + sizeof(db->err_sql) - 4, "...", 4);
+    if (sql) {
+        size_t len = strlen(sql) + 1;
+        char* ns = (char*)corm_realloc(db->err_sql, len);
+        if (ns) {
+            db->err_sql = ns;
+            memcpy(db->err_sql, sql, len);
+            db->last_error_sql = db->err_sql;
+        } else {
+            db->last_error_sql = NULL;
         }
-        db->last_error_sql = db->err_sql;
     } else {
         db->last_error_sql = NULL;
     }
     va_list args;
     va_start(args, fmt);
-    int m = vsnprintf(db->err_msg, sizeof(db->err_msg), fmt, args);
+    int m = vsnprintf(NULL, 0, fmt, args);
     va_end(args);
-    if ((size_t)m >= sizeof(db->err_msg)) {
-        memcpy(db->err_msg + sizeof(db->err_msg) - 4, "...", 4);
+    if (m < 0) {
+        return;
     }
-    db->err_msg[sizeof(db->err_msg) - 1] = '\0';
+    size_t needed = (size_t)m + 1;
+    char* nm = (char*)corm_realloc(db->err_msg, needed);
+    if (!nm) {
+        return;
+    }
+    db->err_msg = nm;
+    va_start(args, fmt);
+    vsnprintf(db->err_msg, needed, fmt, args);
+    va_end(args);
 }
 
 /** Set the OS errno on the last error. Call after corm_set_error_sql(). */
@@ -297,11 +317,20 @@ corm_set_err_msg(corm_t* db, const char* fmt, ...)
     }
     va_list args;
     va_start(args, fmt);
-    int n = vsnprintf(db->err_msg, sizeof(db->err_msg), fmt, args);
+    int n = vsnprintf(NULL, 0, fmt, args);
     va_end(args);
-    if ((size_t)n >= sizeof(db->err_msg)) {
-        memcpy(db->err_msg + sizeof(db->err_msg) - 4, "...", 4);
+    if (n < 0) {
+        return;
     }
+    size_t needed = (size_t)n + 1;
+    char* nb = (char*)corm_realloc(db->err_msg, needed);
+    if (!nb) {
+        return;
+    }
+    db->err_msg = nb;
+    va_start(args, fmt);
+    vsnprintf(db->err_msg, needed, fmt, args);
+    va_end(args);
 }
 
 /** Copy a SQL string into db->err_sql with truncation marker if it overflows.
@@ -312,10 +341,13 @@ corm_set_err_sql(corm_t* db, const char* sql)
     if (!db || !sql) {
         return;
     }
-    int n = snprintf(db->err_sql, sizeof(db->err_sql), "%s", sql);
-    if ((size_t)n >= sizeof(db->err_sql)) {
-        memcpy(db->err_sql + sizeof(db->err_sql) - 4, "...", 4);
+    size_t len = strlen(sql) + 1;
+    char* ns = (char*)corm_realloc(db->err_sql, len);
+    if (!ns) {
+        return;
     }
+    db->err_sql = ns;
+    memcpy(db->err_sql, sql, len);
     db->last_error_sql = db->err_sql;
 }
 

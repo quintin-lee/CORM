@@ -3,7 +3,7 @@
  * on a shared pool, checking for errors and deadlocks.
  */
 
-#include "corm_pub.h"
+#include "corm/corm_pub.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>

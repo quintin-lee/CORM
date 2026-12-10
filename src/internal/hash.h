@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "corm_pub.h"
+#include "corm/corm_pub.h"
 
 #ifdef __cplusplus
 extern "C" {
