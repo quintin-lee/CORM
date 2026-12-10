@@ -481,6 +481,12 @@ corm_commit(corm_t* db)
         db->sp_count = 0;
         db->sp_seq = 0;
         corm_cache_on_tx_commit(db);
+    } else if (db->backend->type == CORM_BACKEND_MONGODB) {
+        /* MongoDB commit aborts and clears mc->in_tx even on failure */
+        db->tx_depth = 0;
+        db->sp_count = 0;
+        db->sp_seq = 0;
+        corm_cache_on_tx_rollback(db);
     }
     pthread_mutex_unlock(&db->backend_lock);
     return err;
@@ -499,12 +505,10 @@ corm_rollback(corm_t* db)
         return CORM_ERR_UNSUPPORTED;
     }
     corm_err_t err = db->backend->rollback(db);
-    if (err == CORM_OK) {
-        db->tx_depth = 0;
-        db->sp_count = 0;
-        db->sp_seq = 0;
-        corm_cache_on_tx_rollback(db);
-    }
+    db->tx_depth = 0;
+    db->sp_count = 0;
+    db->sp_seq = 0;
+    corm_cache_on_tx_rollback(db);
     pthread_mutex_unlock(&db->backend_lock);
     return err;
 }

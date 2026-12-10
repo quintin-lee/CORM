@@ -398,7 +398,11 @@ mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out, int depth)
                 bson_append_array_end(out, &arr);
                 return err;
             }
-            bson_append_document(&arr, "0", -1, &lhs);
+            if (!bson_append_document(&arr, "0", -1, &lhs)) {
+                bson_destroy(&lhs);
+                bson_append_array_end(out, &arr);
+                return CORM_ERR_NOMEM;
+            }
             bson_destroy(&lhs);
 
             bson_init(&rhs);
@@ -408,10 +412,16 @@ mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out, int depth)
                 bson_append_array_end(out, &arr);
                 return err;
             }
-            bson_append_document(&arr, "1", -1, &rhs);
+            if (!bson_append_document(&arr, "1", -1, &rhs)) {
+                bson_destroy(&rhs);
+                bson_append_array_end(out, &arr);
+                return CORM_ERR_NOMEM;
+            }
             bson_destroy(&rhs);
 
-            bson_append_array_end(out, &arr);
+            if (!bson_append_array_end(out, &arr)) {
+                return CORM_ERR_NOMEM;
+            }
             return CORM_OK;
         }
 
@@ -441,10 +451,15 @@ mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out, int depth)
             for (int i = 0; i < list->count; i++) {
                 char idx[16];
                 snprintf(idx, sizeof(idx), "%d", i);
-                bson_append_corm_value(&arr, idx, &list->items[i]);
+                if (!bson_append_corm_value(&arr, idx, &list->items[i])) {
+                    bson_append_array_end(&sub, &arr);
+                    bson_append_document_end(out, &sub);
+                    return CORM_ERR_NOMEM;
+                }
             }
-            bson_append_array_end(&sub, &arr);
-            bson_append_document_end(out, &sub);
+            if (!bson_append_array_end(&sub, &arr) || !bson_append_document_end(out, &sub)) {
+                return CORM_ERR_NOMEM;
+            }
             return CORM_OK;
         }
 
@@ -523,9 +538,11 @@ mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out, int depth)
         if (!bson_append_document_begin(out, col, -1, &sub)) {
             return CORM_ERR_NOMEM;
         }
-        bson_append_null(&sub, "$ne", -1);
-        bson_append_document_end(out, &sub);
-        return CORM_OK;
+        if (!bson_append_null(&sub, "$ne", -1)) {
+            bson_append_document_end(out, &sub);
+            return CORM_ERR_NOMEM;
+        }
+        return bson_append_document_end(out, &sub) ? CORM_OK : CORM_ERR_NOMEM;
     }
     case CORM_EXPR_NOT: {
         bson_t arr, inner;
@@ -539,10 +556,13 @@ mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out, int depth)
             bson_append_array_end(out, &arr);
             return err;
         }
-        bson_append_document(&arr, "0", -1, &inner);
+        if (!bson_append_document(&arr, "0", -1, &inner)) {
+            bson_destroy(&inner);
+            bson_append_array_end(out, &arr);
+            return CORM_ERR_NOMEM;
+        }
         bson_destroy(&inner);
-        bson_append_array_end(out, &arr);
-        return CORM_OK;
+        return bson_append_array_end(out, &arr) ? CORM_OK : CORM_ERR_NOMEM;
     }
     default:
         corm_set_err_msg(db, "Unsupported MongoDB expression node");
@@ -575,7 +595,10 @@ mongo_build_filter(corm_t* db, const corm_query_t* q, bson_t* filter)
 
     if (q->expr_where && sd_field) {
         bson_t arr, expr_doc, sd_doc;
-        bson_append_array_begin(filter, "$and", -1, &arr);
+        if (!bson_append_array_begin(filter, "$and", -1, &arr)) {
+            bson_destroy(filter);
+            return CORM_ERR_NOMEM;
+        }
         bson_init(&expr_doc);
         corm_err_t err = mongo_expr_to_bson(db, q->expr_where, &expr_doc, 0);
         if (err != CORM_OK) {
@@ -584,14 +607,27 @@ mongo_build_filter(corm_t* db, const corm_query_t* q, bson_t* filter)
             bson_destroy(filter);
             return err;
         }
-        bson_append_document(&arr, "0", -1, &expr_doc);
+        if (!bson_append_document(&arr, "0", -1, &expr_doc)) {
+            bson_destroy(&expr_doc);
+            bson_append_array_end(filter, &arr);
+            bson_destroy(filter);
+            return CORM_ERR_NOMEM;
+        }
         bson_destroy(&expr_doc);
 
         bson_init(&sd_doc);
-        bson_append_null(&sd_doc, sd_field, -1);
-        bson_append_document(&arr, "1", -1, &sd_doc);
+        if (!bson_append_null(&sd_doc, sd_field, -1) ||
+            !bson_append_document(&arr, "1", -1, &sd_doc)) {
+            bson_destroy(&sd_doc);
+            bson_append_array_end(filter, &arr);
+            bson_destroy(filter);
+            return CORM_ERR_NOMEM;
+        }
         bson_destroy(&sd_doc);
-        bson_append_array_end(filter, &arr);
+        if (!bson_append_array_end(filter, &arr)) {
+            bson_destroy(filter);
+            return CORM_ERR_NOMEM;
+        }
         return CORM_OK;
     }
 
@@ -602,7 +638,10 @@ mongo_build_filter(corm_t* db, const corm_query_t* q, bson_t* filter)
             return err;
         }
     } else if (sd_field) {
-        bson_append_null(filter, sd_field, -1);
+        if (!bson_append_null(filter, sd_field, -1)) {
+            bson_destroy(filter);
+            return CORM_ERR_NOMEM;
+        }
     }
 
     return CORM_OK;
@@ -681,9 +720,15 @@ mongo_record_to_bson(
                 v = (corm_value_t){.type = CORM_INT64, .is_null = false, .v.i = seq};
             }
             pk_id = v.v.i;
-            bson_append_int64(doc, f->name, -1, v.v.i);
+            if (!bson_append_int64(doc, f->name, -1, v.v.i)) {
+                bson_destroy(doc);
+                return CORM_ERR_NOMEM;
+            }
             if (f->flags & CORM_FLAG_PRIMARY) {
-                bson_append_int64(doc, "_id", -1, v.v.i);
+                if (!bson_append_int64(doc, "_id", -1, v.v.i)) {
+                    bson_destroy(doc);
+                    return CORM_ERR_NOMEM;
+                }
             }
             continue;
         }
@@ -692,7 +737,10 @@ mongo_record_to_bson(
         if (f->flags & CORM_FLAG_SOFT_DELETE) {
             if ((v.type == CORM_DATETIME && v.v.i == 0) ||
                 ((v.type == CORM_STRING || v.type == CORM_TEXT) && (!v.v.s || v.v.s[0] == '\0'))) {
-                bson_append_null(doc, f->name, -1);
+                if (!bson_append_null(doc, f->name, -1)) {
+                    bson_destroy(doc);
+                    return CORM_ERR_NOMEM;
+                }
                 continue;
             }
         }
@@ -704,7 +752,10 @@ mongo_record_to_bson(
         if ((f->flags & CORM_FLAG_PRIMARY) && model->primary_key == f &&
             (v.type == CORM_INT || v.type == CORM_INT64)) {
             pk_id = v.v.i;
-            bson_append_int64(doc, "_id", -1, v.v.i);
+            if (!bson_append_int64(doc, "_id", -1, v.v.i)) {
+                bson_destroy(doc);
+                return CORM_ERR_NOMEM;
+            }
         }
     }
 
@@ -955,28 +1006,58 @@ mongo_find_query(corm_t* db, const struct corm_query* q, struct corm_result** ou
         return err;
     }
 
-    if (q->limit > 0) {
-        bson_append_int64(&opts, "limit", -1, q->limit);
+    if (q->limit > 0 && !bson_append_int64(&opts, "limit", -1, q->limit)) {
+        bson_destroy(&opts);
+        bson_destroy(&filter);
+        return CORM_ERR_NOMEM;
     }
-    if (q->offset > 0) {
-        bson_append_int64(&opts, "skip", -1, q->offset);
+    if (q->offset > 0 && !bson_append_int64(&opts, "skip", -1, q->offset)) {
+        bson_destroy(&opts);
+        bson_destroy(&filter);
+        return CORM_ERR_NOMEM;
     }
     if (q->order_count > 0) {
         bson_t sort_doc;
-        bson_append_document_begin(&opts, "sort", -1, &sort_doc);
-        for (int i = 0; i < q->order_count; i++) {
-            bson_append_int32(
-                &sort_doc, q->order_items[i].field, -1, q->order_items[i].desc ? -1 : 1);
+        if (!bson_append_document_begin(&opts, "sort", -1, &sort_doc)) {
+            bson_destroy(&opts);
+            bson_destroy(&filter);
+            return CORM_ERR_NOMEM;
         }
-        bson_append_document_end(&opts, &sort_doc);
+        for (int i = 0; i < q->order_count; i++) {
+            if (!bson_append_int32(
+                    &sort_doc, q->order_items[i].field, -1, q->order_items[i].desc ? -1 : 1)) {
+                bson_append_document_end(&opts, &sort_doc);
+                bson_destroy(&opts);
+                bson_destroy(&filter);
+                return CORM_ERR_NOMEM;
+            }
+        }
+        if (!bson_append_document_end(&opts, &sort_doc)) {
+            bson_destroy(&opts);
+            bson_destroy(&filter);
+            return CORM_ERR_NOMEM;
+        }
     }
     if (q->select_field_count > 0) {
         bson_t proj_doc;
-        bson_append_document_begin(&opts, "projection", -1, &proj_doc);
-        for (int i = 0; i < q->select_field_count; i++) {
-            bson_append_int32(&proj_doc, q->select_fields[i], -1, 1);
+        if (!bson_append_document_begin(&opts, "projection", -1, &proj_doc)) {
+            bson_destroy(&opts);
+            bson_destroy(&filter);
+            return CORM_ERR_NOMEM;
         }
-        bson_append_document_end(&opts, &proj_doc);
+        for (int i = 0; i < q->select_field_count; i++) {
+            if (!bson_append_int32(&proj_doc, q->select_fields[i], -1, 1)) {
+                bson_append_document_end(&opts, &proj_doc);
+                bson_destroy(&opts);
+                bson_destroy(&filter);
+                return CORM_ERR_NOMEM;
+            }
+        }
+        if (!bson_append_document_end(&opts, &proj_doc)) {
+            bson_destroy(&opts);
+            bson_destroy(&filter);
+            return CORM_ERR_NOMEM;
+        }
     }
 
     mongoc_collection_t* coll =
@@ -1098,11 +1179,24 @@ mongo_update_query(corm_t* db, const struct corm_query* q, int* out_affected)
 
     bson_t update, set_doc;
     bson_init(&update);
-    bson_append_document_begin(&update, "$set", -1, &set_doc);
-    for (int i = 0; i < q->set_count; i++) {
-        bson_append_corm_value(&set_doc, q->set_items[i].field, &q->set_items[i].value);
+    if (!bson_append_document_begin(&update, "$set", -1, &set_doc)) {
+        bson_destroy(&update);
+        bson_destroy(&filter);
+        return CORM_ERR_NOMEM;
     }
-    bson_append_document_end(&update, &set_doc);
+    for (int i = 0; i < q->set_count; i++) {
+        if (!bson_append_corm_value(&set_doc, q->set_items[i].field, &q->set_items[i].value)) {
+            bson_append_document_end(&update, &set_doc);
+            bson_destroy(&update);
+            bson_destroy(&filter);
+            return CORM_ERR_NOMEM;
+        }
+    }
+    if (!bson_append_document_end(&update, &set_doc)) {
+        bson_destroy(&update);
+        bson_destroy(&filter);
+        return CORM_ERR_NOMEM;
+    }
 
     bson_t opts;
     bson_init(&opts);
@@ -1290,22 +1384,46 @@ mongo_aggregate_query(corm_t*                  db,
     bson_init(&pipeline);
     {
         bson_t stages, stage0, stage1, grp_doc, agg_op_doc;
-        bson_append_array_begin(&pipeline, "pipeline", -1, &stages);
-
-        bson_append_document_begin(&stages, "0", -1, &stage0);
-        bson_append_document(&stage0, "$match", -1, &filter);
-        bson_append_document_end(&stages, &stage0);
-
-        bson_append_document_begin(&stages, "1", -1, &stage1);
-        bson_append_document_begin(&stage1, "$group", -1, &grp_doc);
-        bson_append_null(&grp_doc, "_id", -1);
-        bson_append_document_begin(&grp_doc, "val", -1, &agg_op_doc);
-        bson_append_utf8(&agg_op_doc, agg_key, -1, field_ref, -1);
-        bson_append_document_end(&grp_doc, &agg_op_doc);
-        bson_append_document_end(&stage1, &grp_doc);
-        bson_append_document_end(&stages, &stage1);
-
-        bson_append_array_end(&pipeline, &stages);
+        bool   ok = true;
+        if (!bson_append_array_begin(&pipeline, "pipeline", -1, &stages)) {
+            ok = false;
+        } else {
+            if (!bson_append_document_begin(&stages, "0", -1, &stage0) ||
+                !bson_append_document(&stage0, "$match", -1, &filter) ||
+                !bson_append_document_end(&stages, &stage0)) {
+                ok = false;
+            }
+            if (ok && bson_append_document_begin(&stages, "1", -1, &stage1)) {
+                if (bson_append_document_begin(&stage1, "$group", -1, &grp_doc)) {
+                    if (!bson_append_null(&grp_doc, "_id", -1) ||
+                        !bson_append_document_begin(&grp_doc, "val", -1, &agg_op_doc) ||
+                        !bson_append_utf8(&agg_op_doc, agg_key, -1, field_ref, -1) ||
+                        !bson_append_document_end(&grp_doc, &agg_op_doc)) {
+                        ok = false;
+                    }
+                    if (!bson_append_document_end(&stage1, &grp_doc)) {
+                        ok = false;
+                    }
+                } else {
+                    ok = false;
+                }
+                if (!bson_append_document_end(&stages, &stage1)) {
+                    ok = false;
+                }
+            } else {
+                ok = false;
+            }
+            if (!bson_append_array_end(&pipeline, &stages)) {
+                ok = false;
+            }
+        }
+        if (!ok) {
+            bson_destroy(&pipeline);
+            bson_destroy(&opts);
+            bson_destroy(&filter);
+            mongoc_collection_destroy(coll);
+            return CORM_ERR_NOMEM;
+        }
     }
 
     mongoc_cursor_t* cursor =
@@ -1375,18 +1493,38 @@ mongo_ensure_model(corm_t* db, const struct corm_model* model)
 
         bson_t cmd, idxs_arr, idx_spec, keys_doc;
         bson_init(&cmd);
-        bson_append_utf8(&cmd, "createIndexes", -1, model->table_name, -1);
-        bson_append_array_begin(&cmd, "indexes", -1, &idxs_arr);
-        bson_append_document_begin(&idxs_arr, "0", -1, &idx_spec);
-        bson_append_document_begin(&idx_spec, "key", -1, &keys_doc);
-        bson_append_int32(&keys_doc, f->name, -1, 1);
-        bson_append_document_end(&idx_spec, &keys_doc);
-        bson_append_utf8(&idx_spec, "name", -1, idx_name, -1);
-        if (is_unique) {
-            bson_append_bool(&idx_spec, "unique", -1, true);
+        bool ok_build = bson_append_utf8(&cmd, "createIndexes", -1, model->table_name, -1) &&
+                        bson_append_array_begin(&cmd, "indexes", -1, &idxs_arr);
+        if (ok_build) {
+            if (bson_append_document_begin(&idxs_arr, "0", -1, &idx_spec)) {
+                if (bson_append_document_begin(&idx_spec, "key", -1, &keys_doc)) {
+                    if (!bson_append_int32(&keys_doc, f->name, -1, 1)) {
+                        ok_build = false;
+                    }
+                    if (!bson_append_document_end(&idx_spec, &keys_doc)) {
+                        ok_build = false;
+                    }
+                } else {
+                    ok_build = false;
+                }
+                if (ok_build && (!bson_append_utf8(&idx_spec, "name", -1, idx_name, -1) ||
+                                 (is_unique && !bson_append_bool(&idx_spec, "unique", -1, true)))) {
+                    ok_build = false;
+                }
+                if (!bson_append_document_end(&idxs_arr, &idx_spec)) {
+                    ok_build = false;
+                }
+            } else {
+                ok_build = false;
+            }
+            if (!bson_append_array_end(&cmd, &idxs_arr)) {
+                ok_build = false;
+            }
         }
-        bson_append_document_end(&idxs_arr, &idx_spec);
-        bson_append_array_end(&cmd, &idxs_arr);
+        if (!ok_build) {
+            bson_destroy(&cmd);
+            return CORM_ERR_NOMEM;
+        }
 
         bson_t       reply;
         bson_error_t merr;

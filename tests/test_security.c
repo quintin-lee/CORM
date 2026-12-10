@@ -2148,6 +2148,50 @@ test_sec62_sqlite_row_oom(void)
     printf("PASS\n");
 }
 
+static corm_err_t
+sec63_ok_begin(corm_t* db)
+{
+    (void)db;
+    return CORM_OK;
+}
+
+static corm_err_t
+sec63_fail_tx(corm_t* db)
+{
+    (void)db;
+    return CORM_ERR_TX;
+}
+
+static void
+test_sec63_tx_error_no_wedge(void)
+{
+    printf("  TEST: [SEC-63] Failed commit/rollback does not wedge tx_depth ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_backend_t saved = *db->backend;
+    db->backend->type = CORM_BACKEND_MONGODB;
+    db->backend->begin = sec63_ok_begin;
+    db->backend->commit = sec63_fail_tx;
+    db->backend->rollback = sec63_fail_tx;
+
+    /* Failed Mongo commit must clear tx_depth instead of leaving db wedged in tx */
+    assert(corm_begin(db) == CORM_OK);
+    assert(db->tx_depth > 0);
+    assert(corm_commit(db) == CORM_ERR_TX);
+    assert(db->tx_depth == 0);
+
+    /* Failed rollback must also clear tx_depth */
+    assert(corm_begin(db) == CORM_OK);
+    assert(db->tx_depth > 0);
+    assert(corm_rollback(db) == CORM_ERR_TX);
+    assert(db->tx_depth == 0);
+
+    *db->backend = saved;
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2196,6 +2240,7 @@ main(void)
     test_sec60_backend_escape_safety();
     test_sec61_mysql_timeout_rounding();
     test_sec62_sqlite_row_oom();
+    test_sec63_tx_error_no_wedge();
 
     printf("All security tests passed!\n");
     return 0;
