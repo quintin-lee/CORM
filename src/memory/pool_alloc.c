@@ -6,11 +6,13 @@
 /* ── Fixed-size object pool allocator (corm_objpool) ── */
 
 struct corm_objpool {
-    size_t obj_size;  /* Size of each object (aligned) */
-    size_t count;     /* Total objects in pool */
-    size_t used;      /* Objects currently allocated */
-    void*  memory;    /* Pre-allocated memory region */
-    void** free_list; /* Free list of object pointers */
+    size_t   obj_size;     /* Size of each object (aligned) */
+    size_t   count;        /* Total objects in pool */
+    size_t   used;         /* Objects currently allocated */
+    size_t   bitmap_bytes; /* Allocated byte count of alloc_bitmap */
+    void*    memory;       /* Pre-allocated memory region */
+    void**   free_list;    /* Free list of object pointers */
+    uint8_t* alloc_bitmap; /* Per-slot allocation bitmask (prevents double-free) */
 };
 
 #define CORM_POOL_ALIGN 8
@@ -64,6 +66,16 @@ corm_objpool_create(size_t obj_size, size_t count, corm_objpool_t** out_pool)
         return -2;
     }
 
+    size_t bitmap_bytes = (count - 1) / 8 + 1;
+    pool->bitmap_bytes = bitmap_bytes;
+    pool->alloc_bitmap = (uint8_t*)calloc(bitmap_bytes, 1);
+    if (!pool->alloc_bitmap) {
+        free(pool->free_list);
+        free(pool->memory);
+        free(pool);
+        return -2;
+    }
+
     for (size_t i = 0; i < count; i++) {
         pool->free_list[i] = (char*)pool->memory + i * aligned_size;
     }
@@ -78,6 +90,7 @@ corm_objpool_destroy(corm_objpool_t* pool)
     if (!pool) {
         return;
     }
+    free(pool->alloc_bitmap);
     free(pool->free_list);
     free(pool->memory);
     free(pool);
@@ -90,7 +103,9 @@ corm_objpool_alloc(corm_objpool_t* pool)
         return NULL;
     }
 
-    void* obj = pool->free_list[pool->used++];
+    void*  obj = pool->free_list[pool->used++];
+    size_t idx = (size_t)(((uintptr_t)obj - (uintptr_t)pool->memory) / pool->obj_size);
+    pool->alloc_bitmap[idx >> 3] |= (uint8_t)(1U << (idx & 7U));
     return obj;
 }
 
@@ -101,10 +116,11 @@ corm_objpool_free(corm_objpool_t* pool, void* ptr)
         return;
     }
 
-    /* Verify ptr is within our memory region */
-    char* base = (char*)pool->memory;
-    char* p = (char*)ptr;
-    if (p < base || p >= base + pool->obj_size * pool->count) {
+    /* Verify ptr is within our memory region using uintptr_t (no UB pointer cmp) */
+    uintptr_t base = (uintptr_t)pool->memory;
+    uintptr_t p = (uintptr_t)ptr;
+    size_t    total = pool->obj_size * pool->count;
+    if (p < base || p - base >= total) {
         return;
     }
 
@@ -114,7 +130,14 @@ corm_objpool_free(corm_objpool_t* pool, void* ptr)
         return;
     }
 
-    /* Push back onto free list — only if not already at max */
+    size_t  idx = offset / pool->obj_size;
+    uint8_t mask = (uint8_t)(1U << (idx & 7U));
+    if ((pool->alloc_bitmap[idx >> 3] & mask) == 0) {
+        return; /* Already free (double-free guard) */
+    }
+    pool->alloc_bitmap[idx >> 3] &= (uint8_t)~mask;
+
+    /* Push back onto free list */
     if (pool->used > 0) {
         pool->free_list[--pool->used] = ptr;
     }
@@ -127,6 +150,12 @@ corm_objpool_reset(corm_objpool_t* pool)
         return;
     }
     pool->used = 0;
+    if (pool->alloc_bitmap && pool->bitmap_bytes > 0) {
+        memset(pool->alloc_bitmap, 0, pool->bitmap_bytes);
+    }
+    for (size_t i = 0; i < pool->count; i++) {
+        pool->free_list[i] = (char*)pool->memory + i * pool->obj_size;
+    }
 }
 
 size_t

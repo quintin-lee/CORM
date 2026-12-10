@@ -218,6 +218,33 @@ test_pool_basic(void)
     assert(corm_objpool_create(8, (SIZE_MAX / sizeof(void*)) + 2, &opool) == -1);
     assert(opool == NULL);
     PASS();
+
+    TEST("[SEC-39] objpool reset aliasing & double-free prevention");
+    assert(corm_objpool_create(16, 4, &opool) == 0);
+    void* p0 = corm_objpool_alloc(opool);
+    void* p1 = corm_objpool_alloc(opool);
+    assert(p0 != NULL && p1 != NULL && p0 != p1);
+    corm_objpool_free(opool, p0);
+    corm_objpool_reset(opool);
+    void* r0 = corm_objpool_alloc(opool);
+    void* r1 = corm_objpool_alloc(opool);
+    void* r2 = corm_objpool_alloc(opool);
+    void* r3 = corm_objpool_alloc(opool);
+    assert(r0 && r1 && r2 && r3);
+    assert(r0 != r1 && r0 != r2 && r0 != r3 && r1 != r2 && r1 != r3 && r2 != r3);
+    assert(corm_objpool_alloc(opool) == NULL);
+
+    /* Double-free must be ignored and never corrupt used count or create aliases */
+    corm_objpool_free(opool, r0);
+    assert(corm_objpool_used(opool) == 3);
+    corm_objpool_free(opool, r0);
+    assert(corm_objpool_used(opool) == 3);
+    void* r4 = corm_objpool_alloc(opool);
+    assert(r4 == r0);
+    assert(corm_objpool_used(opool) == 4);
+    assert(corm_objpool_alloc(opool) == NULL);
+    corm_objpool_destroy(opool);
+    PASS();
 }
 
 /* ═══════════════════════════════════════════════════════════════
