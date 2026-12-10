@@ -346,6 +346,37 @@ main(void)
         printf("PASS\n");
     }
 
+    TEST("[SEC-66] composite UNIQUE(...) constraint & O_NOFOLLOW symlink defense");
+    {
+        const char* u_sql =
+            "CREATE TABLE sec66_t (id INTEGER PRIMARY KEY, a TEXT, b TEXT, UNIQUE (a, b));\n";
+        system("rm -rf /tmp/cg_sec66");
+        ASSERT(run_gen(u_sql, "/tmp/cg_sec66", NULL) == 0,
+               "composite UNIQUE(a, b) generation failed");
+        char* uh = read_file("/tmp/cg_sec66/sec66_t.h");
+        ASSERT(uh != NULL, "sec66_t.h missing");
+        free(uh);
+
+        /* Pre-seeded symlink output path must be refused via O_NOFOLLOW */
+        system("rm -rf /tmp/cg_sec66_sym /tmp/cg_sec66_target");
+        system("mkdir -p /tmp/cg_sec66_sym");
+        FILE* tf = fopen("/tmp/cg_sec66_target", "w");
+        if (tf) {
+            fputs("DO_NOT_OVERWRITE", tf);
+            fclose(tf);
+        }
+        system("ln -s /tmp/cg_sec66_target /tmp/cg_sec66_sym/sec66_t.h");
+        ASSERT(run_gen("CREATE TABLE sec66_t (id INTEGER PRIMARY KEY);\n",
+                       "/tmp/cg_sec66_sym",
+                       NULL) != 0,
+               "symlink output path must fail");
+        char* chk = read_file("/tmp/cg_sec66_target");
+        ASSERT(chk != NULL && strcmp(chk, "DO_NOT_OVERWRITE") == 0,
+               "symlink target was overwritten!");
+        free(chk);
+        printf("PASS\n");
+    }
+
     printf("\n=== %d failure(s) ===\n", failures);
     return failures;
 }

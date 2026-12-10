@@ -24,9 +24,32 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+
+static FILE*
+fopen_nofollow_write(const char* path)
+{
+#ifdef _WIN32
+    return fopen(path, "w");
+#else
+    int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    int fd = open(path, flags, 0644);
+    if (fd < 0) {
+        return NULL;
+    }
+    FILE* f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
+    }
+    return f;
+#endif
+}
 
 #define SQLITE_MAX_COLUMNS 64
 #define SQLITE_MAX_NAME 256
@@ -418,10 +441,13 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
                     skip_whitespace(&p);
                     if (*p == '(') {
                         p++;
-                        while (*p && *p != ')') {
-                            skip_identifier(&p);
-                        }
-                        if (*p) {
+                        int depth = 1;
+                        while (*p && depth > 0) {
+                            if (*p == '(') {
+                                depth++;
+                            } else if (*p == ')') {
+                                depth--;
+                            }
                             p++;
                         }
                     }
@@ -711,7 +737,7 @@ emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
     }
 
     /* Write .h file. */
-    FILE* fh = fopen(hdr_path, "w");
+    FILE* fh = fopen_nofollow_write(hdr_path);
     if (!fh) {
         die_fmt("Cannot write %s", hdr_path);
     }
@@ -906,7 +932,7 @@ emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
     fclose(fh);
 
     /* Write .c file. */
-    FILE* fs = fopen(src_path, "w");
+    FILE* fs = fopen_nofollow_write(src_path);
     if (!fs) {
         die_fmt("Cannot write %s", src_path);
     }
