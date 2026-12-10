@@ -19,17 +19,58 @@ qident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name)
         }                                                                                          \
     } while (0)
 
-/* Find the next unquoted, uncommented '?' placeholder in `text`, skipping over
- * SQL string literals ('' and MySQL backslash escapes), double-quoted
- * identifiers, and SQL line/block comments (-- ... and / * ... * /). */
+static bool
+is_ident_char_or_digit(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+static bool
+is_ident_start_char(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+/* Match a PostgreSQL dollar-quote opening tag ($tag$ or $$) at p.
+ * Returns total tag length including both '$' delimiters, or 0 if not a tag. */
+static size_t
+pg_dollar_tag_len(const char* p)
+{
+    if (*p != '$') {
+        return 0;
+    }
+    const char* t = p + 1;
+    if (*t == '$') {
+        return 2;
+    }
+    if (!is_ident_start_char(*t)) {
+        return 0;
+    }
+    t++;
+    while (is_ident_char_or_digit(*t)) {
+        t++;
+    }
+    if (*t != '$') {
+        return 0;
+    }
+    return (size_t)(t - p + 1);
+}
+
+/* Find the next unquoted, uncommented '?' placeholder in `text`, skipping
+ * dialect-specific string literals, quoted identifiers, dollar-quotes, and
+ * line/block comments (including PostgreSQL nested comments and E'...'). */
 static const char*
 find_next_placeholder(const char* text, corm_backend_type_t bt)
 {
     bool in_single = false;
+    bool single_backslash = false;
     bool in_double = false;
+    bool in_backtick = false;
+    bool in_bracket = false;
+
     for (const char* p = text; *p; p++) {
         if (in_single) {
-            if (bt == CORM_BACKEND_MYSQL && *p == '\\' && *(p + 1) != '\0') {
+            if (single_backslash && *p == '\\' && *(p + 1) != '\0') {
                 p++;
                 continue;
             }
@@ -39,10 +80,15 @@ find_next_placeholder(const char* text, corm_backend_type_t bt)
                     continue;
                 }
                 in_single = false;
+                single_backslash = false;
             }
             continue;
         }
         if (in_double) {
+            if (bt == CORM_BACKEND_MYSQL && *p == '\\' && *(p + 1) != '\0') {
+                p++;
+                continue;
+            }
             if (*p == '"') {
                 if (*(p + 1) == '"') {
                     p++;
@@ -52,8 +98,25 @@ find_next_placeholder(const char* text, corm_backend_type_t bt)
             }
             continue;
         }
-        if (*p == '-' && *(p + 1) == '-') {
-            p += 2;
+        if (in_backtick) {
+            if (*p == '`') {
+                if (*(p + 1) == '`') {
+                    p++;
+                    continue;
+                }
+                in_backtick = false;
+            }
+            continue;
+        }
+        if (in_bracket) {
+            if (*p == ']') {
+                in_bracket = false;
+            }
+            continue;
+        }
+
+        if ((*p == '-' && *(p + 1) == '-') || (bt == CORM_BACKEND_MYSQL && *p == '#')) {
+            p += (*p == '#') ? 1 : 2;
             while (*p && *p != '\n') {
                 p++;
             }
@@ -64,19 +127,69 @@ find_next_placeholder(const char* text, corm_backend_type_t bt)
         }
         if (*p == '/' && *(p + 1) == '*') {
             p += 2;
-            while (*p && !(*p == '*' && *(p + 1) == '/')) {
+            if (bt == CORM_BACKEND_POSTGRES) {
+                int depth = 1;
+                while (*p && depth > 0) {
+                    if (*p == '/' && *(p + 1) == '*') {
+                        depth++;
+                        p += 2;
+                    } else if (*p == '*' && *(p + 1) == '/') {
+                        depth--;
+                        p += 2;
+                    } else {
+                        p++;
+                    }
+                }
+                if (depth > 0) {
+                    return NULL;
+                }
+                p--;
+            } else {
+                while (*p && !(*p == '*' && *(p + 1) == '/')) {
+                    p++;
+                }
+                if (*p == '\0') {
+                    return NULL;
+                }
                 p++;
             }
-            if (*p == '\0') {
-                return NULL;
-            }
-            p++;
             continue;
+        }
+        if (bt == CORM_BACKEND_POSTGRES && (*p == 'E' || *p == 'e') && *(p + 1) == '\'' &&
+            (p == text || !is_ident_char_or_digit(p[-1]))) {
+            in_single = true;
+            single_backslash = true;
+            p++; /* step onto opening quote; loop advances past it */
+            continue;
+        }
+        if (bt == CORM_BACKEND_POSTGRES && *p == '$') {
+            size_t tlen = pg_dollar_tag_len(p);
+            if (tlen > 0) {
+                const char* cur = p + tlen;
+                const char* close = NULL;
+                while (*cur) {
+                    if (*cur == '$' && strncmp(cur, p, tlen) == 0) {
+                        close = cur;
+                        break;
+                    }
+                    cur++;
+                }
+                if (!close) {
+                    return NULL;
+                }
+                p = close + tlen - 1;
+                continue;
+            }
         }
         if (*p == '\'') {
             in_single = true;
+            single_backslash = (bt == CORM_BACKEND_MYSQL);
         } else if (*p == '"') {
             in_double = true;
+        } else if (*p == '`' && (bt == CORM_BACKEND_MYSQL || bt == CORM_BACKEND_SQLITE)) {
+            in_backtick = true;
+        } else if (*p == '[' && bt == CORM_BACKEND_SQLITE) {
+            in_bracket = true;
         } else if (*p == '?') {
             return p;
         }
@@ -85,14 +198,14 @@ find_next_placeholder(const char* text, corm_backend_type_t bt)
 }
 
 /* Append `text` rewriting `?` to dialect-aware placeholders starting at
- * `start_index`. Returns CORM_OK or first strbuf error. */
+ * `*pi_inout` (advancing it for each rewritten placeholder). */
 static corm_err_t
 append_with_placeholders(corm_strbuf_t*      sql,
                          corm_backend_type_t bt,
                          const char*         text,
-                         int                 start_index)
+                         int*                pi_inout)
 {
-    int  pi = start_index;
+    int  pi = pi_inout ? *pi_inout : 0;
     char ph_buf[16];
     while (*text) {
         const char* qm = find_next_placeholder(text, bt);
@@ -105,6 +218,9 @@ append_with_placeholders(corm_strbuf_t*      sql,
             SQL_TRY(corm_strbuf_append(sql, text));
             break;
         }
+    }
+    if (pi_inout) {
+        *pi_inout = pi;
     }
     return CORM_OK;
 }
@@ -162,13 +278,13 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             SQL_TRY(corm_strbuf_appendf(sql, " %s", corm_strbuf_cstr(&q->joins)));
         }
         const corm_field_t* sd = find_soft_delete_field(q);
+        int                 where_pi = 0;
         if (q->expr_where) {
             SQL_TRY(corm_strbuf_append(sql, " WHERE "));
             if (sd) {
                 SQL_TRY(corm_strbuf_append(sql, "("));
             }
-            int pi = 0;
-            SQL_TRY(corm_expr_render(q->expr_where, sql, bt, &pi));
+            SQL_TRY(corm_expr_render(q->expr_where, sql, bt, &where_pi));
             if (sd) {
                 SQL_TRY(corm_strbuf_append(sql, ") AND "));
                 SQL_TRY(qident(sql, bt, sd->name));
@@ -180,7 +296,7 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             if (sd) {
                 SQL_TRY(corm_strbuf_append(sql, "("));
             }
-            SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), 0));
+            SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), &where_pi));
             if (sd) {
                 SQL_TRY(corm_strbuf_append(sql, ") AND "));
                 SQL_TRY(qident(sql, bt, sd->name));
@@ -195,7 +311,8 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             SQL_TRY(corm_strbuf_appendf(sql, " GROUP BY %s", corm_strbuf_cstr(&q->group)));
         }
         if (q->having.len > 0) {
-            SQL_TRY(corm_strbuf_appendf(sql, " HAVING %s", corm_strbuf_cstr(&q->having)));
+            SQL_TRY(corm_strbuf_append(sql, " HAVING "));
+            SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->having), &where_pi));
         }
         if (q->order.len > 0) {
             const char* ord = corm_strbuf_cstr(&q->order);
@@ -346,8 +463,8 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                 SQL_TRY(corm_expr_render(q->expr_where, sql, bt, &pi));
                 SQL_TRY(rebind_expr_where(q));
             } else {
-                SQL_TRY(
-                    append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), where_offset));
+                int pi = where_offset;
+                SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), &pi));
             }
         }
         if (q->returning.len > 0) {
@@ -369,7 +486,8 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             SQL_TRY(rebind_expr_where(q));
         } else if (q->where.len > 0) {
             SQL_TRY(corm_strbuf_append(sql, " WHERE "));
-            SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), 0));
+            int pi = 0;
+            SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), &pi));
         }
         if (q->returning.len > 0) {
             const char* ret = corm_strbuf_cstr(&q->returning);

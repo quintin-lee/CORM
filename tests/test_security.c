@@ -1954,6 +1954,64 @@ test_sec57_expr_bound_count(void)
     printf("PASS\n");
 }
 
+static void
+test_sec58_having_and_dialect_scanner(void)
+{
+    printf("  TEST: [SEC-58] HAVING placeholders & dialect-aware scanner ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_field_t fields[] = {
+        {.name = "id", .type = CORM_INT64, .flags = CORM_FLAG_PRIMARY},
+        {.name = "role", .type = CORM_STRING},
+    };
+    corm_model_t model = {
+        .table_name = "sec58_users",
+        .fields = fields,
+        .field_count = 2,
+        .struct_size = 32,
+    };
+
+    /* PG: E'...', $$...$$, $tag$...$tag$, nested block comments, and HAVING rewrite */
+    corm_query_t* qp = corm_query_new(db, &model);
+    corm_query_where(
+        qp, "a = E'it\\'s ?' AND b = $$raw ?$$ AND c = $t$q ?$t$ /* out /* ? */ ? */ AND d = ?");
+    corm_query_group(qp, "role");
+    corm_query_having(qp, "COUNT(*) > ? AND MAX(id) < ?");
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(qp, &sql, CORM_BACKEND_POSTGRES) == CORM_OK);
+    const char* pgot = corm_strbuf_cstr(&sql);
+    assert(strstr(pgot, "AND d = $1") != NULL);
+    assert(strstr(pgot, "HAVING COUNT(*) > $2 AND MAX(id) < $3") != NULL);
+    corm_strbuf_free(&sql);
+    corm_query_free(qp);
+
+    /* MySQL: `col?`, \"?\", and # comment? */
+    corm_query_t* qm = corm_query_new(db, &model);
+    corm_query_where(qm, "`col?` = \"a\\\"?b\" # skip ?\nAND x = ?");
+    corm_query_having(qm, "COUNT(*) > ?");
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(qm, &sql, CORM_BACKEND_MYSQL) == CORM_OK);
+    const char* mgot = corm_strbuf_cstr(&sql);
+    assert(strstr(mgot, "AND x = ?") != NULL);
+    assert(strstr(mgot, "HAVING COUNT(*) > ?") != NULL);
+    corm_strbuf_free(&sql);
+    corm_query_free(qm);
+
+    /* SQLite: [col?] and `col?` */
+    corm_query_t* qs = corm_query_new(db, &model);
+    corm_query_where(qs, "[col?] = ? AND `k?` = ?");
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(qs, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "WHERE [col?] = ? AND `k?` = ?") != NULL);
+    corm_strbuf_free(&sql);
+    corm_query_free(qs);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1997,6 +2055,7 @@ main(void)
     test_sec53_redis_keyspace_separation();
     test_sec56_negative_limit_offset();
     test_sec57_expr_bound_count();
+    test_sec58_having_and_dialect_scanner();
 
     printf("All security tests passed!\n");
     return 0;
