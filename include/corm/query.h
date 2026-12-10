@@ -74,6 +74,8 @@ struct corm_query {
     int           join_count;       /**< Number of JOIN clauses */
     int           subquery_count;   /**< Number of subqueries detected */
     corm_strbuf_t last_build_sql;   /**< Last successfully built SQL string, for error context */
+    corm_strbuf_t
+        last_exec_sql; /**< Last SQL string sent to backend, for execution error context */
 };
 typedef struct corm_query corm_query_t;
 

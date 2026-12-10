@@ -185,6 +185,9 @@ query_exec(corm_query_t* q, corm_strbuf_t* sql)
         corm_record_op_result(q->db, err, corm_strbuf_cstr(&q->last_build_sql), 0);
         return err;
     }
+    /* Save the built SQL for execution error context */
+    corm_strbuf_clear(&q->last_exec_sql);
+    corm_strbuf_append(&q->last_exec_sql, corm_strbuf_cstr(sql));
     return CORM_OK;
 }
 

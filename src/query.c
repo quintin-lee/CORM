@@ -33,6 +33,7 @@ corm_query_new(corm_t* db, corm_model_t* model)
     corm_strbuf_init(&q->conflict_action);
     corm_strbuf_init(&q->returning);
     corm_strbuf_init(&q->last_build_sql);
+    corm_strbuf_init(&q->last_exec_sql);
     return q;
 }
 
@@ -698,6 +699,7 @@ corm_query_free(corm_query_t* q)
     corm_strbuf_free(&q->conflict_action);
     corm_strbuf_free(&q->returning);
     corm_strbuf_free(&q->last_build_sql);
+    corm_strbuf_free(&q->last_exec_sql);
     corm_expr_free(q->expr_where);
     for (int i = 0; i < q->param_count; i++) {
         corm_param_free(&q->params[i]);
@@ -738,6 +740,7 @@ corm_query_reset(corm_query_t* q)
     corm_strbuf_clear(&q->conflict_action);
     corm_strbuf_clear(&q->returning);
     corm_strbuf_clear(&q->last_build_sql);
+    corm_strbuf_clear(&q->last_exec_sql);
     corm_expr_free(q->expr_where);
     q->expr_where = NULL;
     q->expr_bound_count = 0;
