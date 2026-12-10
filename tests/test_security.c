@@ -2192,6 +2192,43 @@ test_sec63_tx_error_no_wedge(void)
     printf("PASS\n");
 }
 
+static void
+test_sec64_dialect_and_datetime(void)
+{
+    printf("  TEST: [SEC-64] Dialect default branch & strict ISO-8601 datetime ... ");
+
+    /* Invalid field type enum must hit default: TEXT cleanly without uninitialized buffer */
+    char buf[32];
+    memset(buf, 'X', sizeof(buf));
+    corm_dialect_type_name_str(CORM_BACKEND_SQLITE, (corm_field_type_t)999, 0, buf, sizeof(buf));
+    assert(strcmp(buf, "TEXT") == 0);
+    corm_dialect_type_name_str(CORM_BACKEND_MYSQL, (corm_field_type_t)999, 0, buf, sizeof(buf));
+    assert(strcmp(buf, "TEXT") == 0);
+    corm_dialect_type_name_str(CORM_BACKEND_POSTGRES, (corm_field_type_t)999, 0, buf, sizeof(buf));
+    assert(strcmp(buf, "TEXT") == 0);
+
+    /* 1969-12-31T23:59:59Z (time_t == -1) must succeed instead of failing */
+    corm_err_t err = CORM_ERR_GENERIC;
+    assert(corm_datetime_from_iso("1969-12-31T23:59:59Z", &err) == -1);
+    assert(err == CORM_OK);
+
+    /* Valid fractional seconds & timezone offset */
+    assert(corm_datetime_from_iso("2024-02-29T12:00:00.123456+02:00", &err) ==
+           corm_datetime_from_iso("2024-02-29T10:00:00Z", NULL));
+    assert(err == CORM_OK);
+
+    /* Reject bad separator, non-leap Feb 29, Feb 30, trailing garbage, bad fractional */
+    assert(corm_datetime_from_iso("2024-01-01X00:00:00Z", &err) == 0 && err == CORM_ERR_TYPE);
+    assert(corm_datetime_from_iso("2023-02-29T00:00:00Z", &err) == 0 && err == CORM_ERR_TYPE);
+    assert(corm_datetime_from_iso("2024-02-30T00:00:00Z", &err) == 0 && err == CORM_ERR_TYPE);
+    assert(corm_datetime_from_iso("2024-01-01T00:00:00Zgarbage", &err) == 0 &&
+           err == CORM_ERR_TYPE);
+    assert(corm_datetime_from_iso("2024-01-01T00:00:00.abc", &err) == 0 && err == CORM_ERR_TYPE);
+    assert(corm_datetime_from_iso("2024-01-01T00:00:00+25:00", &err) == 0 && err == CORM_ERR_TYPE);
+
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2241,6 +2278,7 @@ main(void)
     test_sec61_mysql_timeout_rounding();
     test_sec62_sqlite_row_oom();
     test_sec63_tx_error_no_wedge();
+    test_sec64_dialect_and_datetime();
 
     printf("All security tests passed!\n");
     return 0;

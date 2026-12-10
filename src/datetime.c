@@ -2,6 +2,20 @@
 #include <string.h>
 #include <time.h>
 
+static bool
+dt_parse_digits(const char* p, int count, int* out)
+{
+    int val = 0;
+    for (int i = 0; i < count; i++) {
+        if (p[i] < '0' || p[i] > '9') {
+            return false;
+        }
+        val = val * 10 + (p[i] - '0');
+    }
+    *out = val;
+    return true;
+}
+
 int64_t
 corm_datetime_from_iso(const char* s, corm_err_t* err)
 {
@@ -11,50 +25,126 @@ corm_datetime_from_iso(const char* s, corm_err_t* err)
         }
         return 0;
     }
+
+    int year = 0, mon = 0, day = 0, hour = 0, min = 0, sec = 0;
+    if (!dt_parse_digits(s, 4, &year) || s[4] != '-' || !dt_parse_digits(s + 5, 2, &mon) ||
+        s[7] != '-' || !dt_parse_digits(s + 8, 2, &day) ||
+        (s[10] != 'T' && s[10] != 't' && s[10] != ' ') || !dt_parse_digits(s + 11, 2, &hour) ||
+        s[13] != ':' || !dt_parse_digits(s + 14, 2, &min) || s[16] != ':' ||
+        !dt_parse_digits(s + 17, 2, &sec)) {
+        if (err) {
+            *err = CORM_ERR_TYPE;
+        }
+        return 0;
+    }
+
+    const char* p = s + 19;
+    if (*p == '.') {
+        p++;
+        int frac_digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            frac_digits++;
+            p++;
+        }
+        if (frac_digits < 1 || frac_digits > 9) {
+            if (err) {
+                *err = CORM_ERR_TYPE;
+            }
+            return 0;
+        }
+    }
+
+    int64_t tz_offset_sec = 0;
+    if (*p == 'Z' || *p == 'z') {
+        p++;
+    } else if (*p == '+' || *p == '-') {
+        int sign = (*p == '+') ? 1 : -1;
+        int tz_h = 0, tz_m = 0;
+        p++;
+        if (!dt_parse_digits(p, 2, &tz_h)) {
+            if (err) {
+                *err = CORM_ERR_TYPE;
+            }
+            return 0;
+        }
+        p += 2;
+        if (*p == ':') {
+            p++;
+        }
+        if (!dt_parse_digits(p, 2, &tz_m)) {
+            if (err) {
+                *err = CORM_ERR_TYPE;
+            }
+            return 0;
+        }
+        p += 2;
+        if (tz_h < 0 || tz_h > 23 || tz_m < 0 || tz_m > 59) {
+            if (err) {
+                *err = CORM_ERR_TYPE;
+            }
+            return 0;
+        }
+        tz_offset_sec = (int64_t)sign * ((int64_t)tz_h * 3600 + (int64_t)tz_m * 60);
+    }
+
+    if (*p != '\0') {
+        if (err) {
+            *err = CORM_ERR_TYPE;
+        }
+        return 0;
+    }
+
+    if (mon < 1 || mon > 12 || hour < 0 || hour > 23 || min < 0 || min > 59 || sec < 0 ||
+        sec > 60) {
+        if (err) {
+            *err = CORM_ERR_TYPE;
+        }
+        return 0;
+    }
+    static const int mdays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    bool             is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    int              max_day = mdays[mon - 1] + ((mon == 2 && is_leap) ? 1 : 0);
+    if (day < 1 || day > max_day) {
+        if (err) {
+            *err = CORM_ERR_TYPE;
+        }
+        return 0;
+    }
+
     struct tm tm = {0};
-    int       n = 0;
-    int       r = sscanf(s,
-                   "%d-%d-%d%*c%d:%d:%d%n",
-                   &tm.tm_year,
-                   &tm.tm_mon,
-                   &tm.tm_mday,
-                   &tm.tm_hour,
-                   &tm.tm_min,
-                   &tm.tm_sec,
-                   &n);
-    if (r < 6) {
-        if (err) {
-            *err = CORM_ERR_TYPE;
-        }
-        return 0;
-    }
-    if (s[n] != '\0' && s[n] != 'Z' && s[n] != '.') {
-        if (err) {
-            *err = CORM_ERR_TYPE;
-        }
-        return 0;
-    }
-    if (tm.tm_mon < 1 || tm.tm_mon > 12 || tm.tm_mday < 1 || tm.tm_mday > 31 || tm.tm_hour < 0 ||
-        tm.tm_hour > 23 || tm.tm_min < 0 || tm.tm_min > 59 || tm.tm_sec < 0 || tm.tm_sec > 60) {
-        if (err) {
-            *err = CORM_ERR_TYPE;
-        }
-        return 0;
-    }
-    tm.tm_year -= 1900;
-    tm.tm_mon -= 1;
+    tm.tm_year = year - 1900;
+    tm.tm_mon = mon - 1;
+    tm.tm_mday = day;
+    tm.tm_hour = hour;
+    tm.tm_min = min;
+    tm.tm_sec = sec;
     tm.tm_isdst = 0;
+
     time_t t = timegm(&tm);
     if (t == (time_t)-1) {
+        struct tm chk;
+        if (!gmtime_r(&t, &chk) || chk.tm_year != tm.tm_year || chk.tm_mon != tm.tm_mon ||
+            chk.tm_mday != tm.tm_mday || chk.tm_hour != tm.tm_hour || chk.tm_min != tm.tm_min ||
+            chk.tm_sec != tm.tm_sec) {
+            if (err) {
+                *err = CORM_ERR_TYPE;
+            }
+            return 0;
+        }
+    }
+
+    int64_t res = (int64_t)t;
+    if ((tz_offset_sec > 0 && res < INT64_MIN + tz_offset_sec) ||
+        (tz_offset_sec < 0 && res > INT64_MAX + tz_offset_sec)) {
         if (err) {
-            *err = CORM_ERR_TYPE;
+            *err = CORM_ERR_BOUNDS;
         }
         return 0;
     }
     if (err) {
         *err = CORM_OK;
     }
-    return (int64_t)t;
+    return res - tz_offset_sec;
 }
 
 char*

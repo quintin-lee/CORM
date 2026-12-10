@@ -63,6 +63,7 @@ corm_dialect_type_name_str(
     if (!buf || bufsz == 0) {
         return;
     }
+    buf[0] = '\0';
     switch (backend) {
     case CORM_BACKEND_SQLITE:
         switch (type) {
@@ -91,6 +92,9 @@ corm_dialect_type_name_str(
             strncpy(buf, "TEXT", bufsz);
             break;
         case CORM_JSONB:
+            strncpy(buf, "TEXT", bufsz);
+            break;
+        default:
             strncpy(buf, "TEXT", bufsz);
             break;
         }
@@ -130,6 +134,9 @@ corm_dialect_type_name_str(
         case CORM_JSONB:
             strncpy(buf, "JSON", bufsz);
             break;
+        default:
+            strncpy(buf, "TEXT", bufsz);
+            break;
         }
         break;
     case CORM_BACKEND_POSTGRES:
@@ -166,6 +173,9 @@ corm_dialect_type_name_str(
             break;
         case CORM_JSONB:
             strncpy(buf, "JSONB", bufsz);
+            break;
+        default:
+            strncpy(buf, "TEXT", bufsz);
             break;
         }
         break;
