@@ -489,6 +489,46 @@ test_sqlite_constraint_error_mapping(void)
     PASS();
 }
 
+static void
+test_sqlite_escape_and_describe_indexes_deterministic(void)
+{
+    TEST("SQLite escape NUL/overflow guards and deterministic describe_indexes");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_backend_t* bt = corm_get_backend(CORM_BACKEND_SQLITE);
+    assert(bt && bt->escape_string && bt->describe_indexes);
+
+    /* Embedded NUL stops before NUL byte; overflow returns 0 */
+    char out[16];
+    memset(out, 'X', sizeof(out));
+    size_t n = bt->escape_string(db, out, "ab\0c'd", 6);
+    assert(n == 2 && strcmp(out, "ab") == 0);
+    assert(bt->escape_string(db, NULL, "a", (size_t)-1) == 1);
+
+    /* Create indexes in unsorted order and verify deterministic ORDER BY name */
+    assert(corm_exec(db, "CREATE TABLE idx_t (id INTEGER PRIMARY KEY, a TEXT, b TEXT, c TEXT)") ==
+           CORM_OK);
+    assert(corm_exec(db, "CREATE INDEX idx_z ON idx_t(a)") == CORM_OK);
+    assert(corm_exec(db, "CREATE UNIQUE INDEX idx_m ON idx_t(b)") == CORM_OK);
+    assert(corm_exec(db, "CREATE INDEX idx_a ON idx_t(c)") == CORM_OK);
+    assert(corm_exec(db, "CREATE INDEX idx_comp ON idx_t(c, a)") == CORM_OK);
+
+    corm_index_info_t* idxs = NULL;
+    int                cnt = 0;
+    assert(bt->describe_indexes(db, "idx_t", &idxs, &cnt) == CORM_OK);
+    assert(cnt == 4);
+    assert(strcmp(idxs[0].name, "idx_a") == 0 && strcmp(idxs[0].column, "c") == 0 &&
+           idxs[0].unique == 0);
+    assert(strcmp(idxs[1].name, "idx_comp") == 0 && strcmp(idxs[1].column, "c") == 0);
+    assert(strcmp(idxs[2].name, "idx_m") == 0 && strcmp(idxs[2].column, "b") == 0 &&
+           idxs[2].unique == 1);
+    assert(strcmp(idxs[3].name, "idx_z") == 0 && strcmp(idxs[3].column, "a") == 0);
+    corm_index_info_free(idxs, cnt);
+
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -503,6 +543,7 @@ main(void)
     test_sqlite_row0_null_and_datetime_and_empty_blob();
     test_sqlite_multi_stmt_reset_uri_and_null_guards();
     test_sqlite_constraint_error_mapping();
+    test_sqlite_escape_and_describe_indexes_deterministic();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

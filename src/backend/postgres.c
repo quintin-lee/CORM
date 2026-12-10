@@ -118,20 +118,33 @@ corm_pg_build_conninfo_ex(const char* dsn,
         *at = '\0';
         char* colon = strchr(buf, ':');
         if (colon) {
-            if (corm_copy_field(user, sizeof(user), buf, (size_t)(colon - buf)) != CORM_OK ||
-                corm_copy_field(pass, sizeof(pass), colon + 1, strlen(colon + 1)) != CORM_OK) {
+            corm_err_t uerr =
+                corm_uri_percent_decode(buf, (size_t)(colon - buf), user, sizeof(user));
+            corm_err_t perr =
+                (uerr == CORM_OK)
+                    ? corm_uri_percent_decode(colon + 1, strlen(colon + 1), pass, sizeof(pass))
+                    : CORM_OK;
+            if (uerr != CORM_OK || perr != CORM_OK) {
+                rc = (uerr != CORM_OK) ? uerr : perr;
                 if (err_buf && err_buf_sz > 0) {
-                    snprintf(err_buf, err_buf_sz, "DSN user/password too long");
+                    snprintf(err_buf,
+                             err_buf_sz,
+                             rc == CORM_ERR_BOUNDS
+                                 ? "DSN user/password too long"
+                                 : "Malformed percent-encoding in DSN user/password");
                 }
-                rc = CORM_ERR_BOUNDS;
                 goto cleanup;
             }
         } else {
-            if (corm_copy_field(user, sizeof(user), buf, strlen(buf)) != CORM_OK) {
+            corm_err_t uerr = corm_uri_percent_decode(buf, strlen(buf), user, sizeof(user));
+            if (uerr != CORM_OK) {
+                rc = uerr;
                 if (err_buf && err_buf_sz > 0) {
-                    snprintf(err_buf, err_buf_sz, "DSN user too long");
+                    snprintf(err_buf,
+                             err_buf_sz,
+                             rc == CORM_ERR_BOUNDS ? "DSN user too long"
+                                                   : "Malformed percent-encoding in DSN user");
                 }
-                rc = CORM_ERR_BOUNDS;
                 goto cleanup;
             }
         }
@@ -141,11 +154,16 @@ corm_pg_build_conninfo_ex(const char* dsn,
     char*  slash = strchr(s, '/');
     size_t host_part_len = slash ? (size_t)(slash - s) : strlen(s);
     if (slash) {
-        if (corm_copy_field(dbname, sizeof(dbname), slash + 1, strlen(slash + 1)) != CORM_OK) {
+        corm_err_t derr =
+            corm_uri_percent_decode(slash + 1, strlen(slash + 1), dbname, sizeof(dbname));
+        if (derr != CORM_OK) {
+            rc = derr;
             if (err_buf && err_buf_sz > 0) {
-                snprintf(err_buf, err_buf_sz, "DSN dbname too long");
+                snprintf(err_buf,
+                         err_buf_sz,
+                         rc == CORM_ERR_BOUNDS ? "DSN dbname too long"
+                                               : "Malformed percent-encoding in DSN dbname");
             }
-            rc = CORM_ERR_BOUNDS;
             goto cleanup;
         }
     }
@@ -160,6 +178,16 @@ corm_pg_build_conninfo_ex(const char* dsn,
             }
             goto cleanup;
         }
+        char       host_dec[sizeof(host)];
+        corm_err_t herr = corm_uri_percent_decode(host, strlen(host), host_dec, sizeof(host_dec));
+        if (herr != CORM_OK) {
+            rc = herr;
+            if (err_buf && err_buf_sz > 0) {
+                snprintf(err_buf, err_buf_sz, "Malformed percent-encoding in DSN host");
+            }
+            goto cleanup;
+        }
+        snprintf(host, sizeof(host), "%s", host_dec);
     }
 
     char*      p = conninfo;
@@ -242,7 +270,22 @@ corm_pg_build_conninfo_ex(const char* dsn,
                 } else if (strcmp(qkey, "tcp_user_timeout") == 0) {
                     has_tcp_user_timeout = true;
                 }
-                kv_err = pg_conninfo_kv(&p, end, qkey, qval);
+                char       qval_dec[512];
+                corm_err_t qerr =
+                    corm_uri_percent_decode(qval, strlen(qval), qval_dec, sizeof(qval_dec));
+                if (qerr != CORM_OK) {
+                    corm_secure_zero(qval_dec, sizeof(qval_dec));
+                    if (err_buf && err_buf_sz > 0) {
+                        snprintf(err_buf,
+                                 err_buf_sz,
+                                 qerr == CORM_ERR_BOUNDS ? "DSN parameter value too long"
+                                                         : "Malformed percent-encoding in DSN");
+                    }
+                    rc = qerr;
+                    goto cleanup;
+                }
+                kv_err = pg_conninfo_kv(&p, end, qkey, qval_dec);
+                corm_secure_zero(qval_dec, sizeof(qval_dec));
                 if (kv_err != CORM_OK) {
                     if (err_buf && err_buf_sz > 0) {
                         snprintf(err_buf, err_buf_sz, "DSN too long");
@@ -1063,8 +1106,16 @@ pg_escape(corm_t* db, char* dst, const char* src, size_t len)
     }
     pg_conn_t* pconn = db ? (pg_conn_t*)db->conn : NULL;
     PGconn*    handle = pconn ? pconn->conn : NULL;
-    if (!handle || !dst) {
+    if (!dst) {
         return (len > (SIZE_MAX - 1) / 2) ? 0 : (len * 2 + 1);
+    }
+    if (!handle) {
+        dst[0] = '\0';
+        return 0;
+    }
+    if (len == 0) {
+        dst[0] = '\0';
+        return 0;
     }
     int    pg_err = 0;
     size_t written = PQescapeStringConn(handle, dst, src, len, &pg_err);
@@ -1202,7 +1253,7 @@ pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out,
                       "WHERE t.relname = $1 "
                       "  AND pg_table_is_visible(t.oid) "
                       "  AND a.attnum > 0 "
-                      "ORDER BY i.relname, a.attnum";
+                      "ORDER BY i.relname ASC, a.attnum ASC";
 
     const char* param_values[1] = {table_name};
     PGresult*   pgres = PQexecParams(handle, sql, 1, NULL, param_values, NULL, NULL, 0);
@@ -1224,9 +1275,17 @@ pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out,
 
     for (int i = 0; i < n; i++) {
         corm_index_info_t* info = &(*out)[i];
-        info->name = corm_strdup(PQgetvalue(pgres, i, 0));
-        info->column = corm_strdup(PQgetvalue(pgres, i, 1));
+        const char*        iname = PQgetvalue(pgres, i, 0);
+        const char*        cname = PQgetvalue(pgres, i, 1);
+        info->name = iname ? corm_strdup(iname) : NULL;
+        info->column = cname ? corm_strdup(cname) : NULL;
         info->unique = (PQgetvalue(pgres, i, 2)[0] == 't') ? 1 : 0;
+        if ((iname && !info->name) || (cname && !info->column)) {
+            corm_index_info_free(*out, i + 1);
+            *out = NULL;
+            PQclear(pgres);
+            return CORM_ERR_NOMEM;
+        }
     }
 
     PQclear(pgres);

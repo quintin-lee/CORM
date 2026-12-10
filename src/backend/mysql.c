@@ -146,22 +146,34 @@ corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size
         *at = '\0';
         char* colon = strchr(buf, ':');
         if (colon) {
-            if (corm_copy_field(out->user, sizeof(out->user), buf, (size_t)(colon - buf)) !=
-                    CORM_OK ||
-                corm_copy_field(out->pass, sizeof(out->pass), colon + 1, strlen(colon + 1)) !=
-                    CORM_OK) {
+            corm_err_t uerr =
+                corm_uri_percent_decode(buf, (size_t)(colon - buf), out->user, sizeof(out->user));
+            corm_err_t perr = (uerr == CORM_OK)
+                                  ? corm_uri_percent_decode(
+                                        colon + 1, strlen(colon + 1), out->pass, sizeof(out->pass))
+                                  : CORM_OK;
+            if (uerr != CORM_OK || perr != CORM_OK) {
+                rc = (uerr != CORM_OK) ? uerr : perr;
                 if (err_buf && err_buf_sz > 0) {
-                    snprintf(err_buf, err_buf_sz, "DSN user/password too long");
+                    snprintf(err_buf,
+                             err_buf_sz,
+                             rc == CORM_ERR_BOUNDS
+                                 ? "DSN user/password too long"
+                                 : "Malformed percent-encoding in DSN user/password");
                 }
-                rc = CORM_ERR_BOUNDS;
                 goto cleanup;
             }
         } else {
-            if (corm_copy_field(out->user, sizeof(out->user), buf, strlen(buf)) != CORM_OK) {
+            corm_err_t uerr =
+                corm_uri_percent_decode(buf, strlen(buf), out->user, sizeof(out->user));
+            if (uerr != CORM_OK) {
+                rc = uerr;
                 if (err_buf && err_buf_sz > 0) {
-                    snprintf(err_buf, err_buf_sz, "DSN user too long");
+                    snprintf(err_buf,
+                             err_buf_sz,
+                             rc == CORM_ERR_BOUNDS ? "DSN user too long"
+                                                   : "Malformed percent-encoding in DSN user");
                 }
-                rc = CORM_ERR_BOUNDS;
                 goto cleanup;
             }
         }
@@ -178,12 +190,16 @@ corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size
     char*  slash = strchr(p, '/');
     size_t host_part_len = slash ? (size_t)(slash - p) : strlen(p);
     if (slash) {
-        if (corm_copy_field(out->dbname, sizeof(out->dbname), slash + 1, strlen(slash + 1)) !=
-            CORM_OK) {
+        corm_err_t derr =
+            corm_uri_percent_decode(slash + 1, strlen(slash + 1), out->dbname, sizeof(out->dbname));
+        if (derr != CORM_OK) {
+            rc = derr;
             if (err_buf && err_buf_sz > 0) {
-                snprintf(err_buf, err_buf_sz, "DSN dbname too long");
+                snprintf(err_buf,
+                         err_buf_sz,
+                         rc == CORM_ERR_BOUNDS ? "DSN dbname too long"
+                                               : "Malformed percent-encoding in DSN dbname");
             }
-            rc = CORM_ERR_BOUNDS;
             goto cleanup;
         }
     }
@@ -198,6 +214,19 @@ corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size
             }
             goto cleanup;
         }
+        char       host_dec[sizeof(out->host)];
+        corm_err_t herr =
+            corm_uri_percent_decode(out->host, strlen(out->host), host_dec, sizeof(host_dec));
+        if (herr != CORM_OK) {
+            corm_secure_zero(host_dec, sizeof(host_dec));
+            rc = herr;
+            if (err_buf && err_buf_sz > 0) {
+                snprintf(err_buf, err_buf_sz, "Malformed percent-encoding in DSN host");
+            }
+            goto cleanup;
+        }
+        snprintf(out->host, sizeof(out->host), "%s", host_dec);
+        corm_secure_zero(host_dec, sizeof(host_dec));
     }
 
     if (query_str && query_str[0]) {
@@ -220,48 +249,71 @@ corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size
                 const char* qkey = cur;
                 const char* qval = eq + 1;
                 if (strcmp(qkey, "ssl-mode") == 0) {
-                    if (mysql_ci_eq(qval, "disabled")) {
+                    char       ssl_dec[64];
+                    corm_err_t serr =
+                        corm_uri_percent_decode(qval, strlen(qval), ssl_dec, sizeof(ssl_dec));
+                    if (serr != CORM_OK) {
+                        rc = serr;
+                        if (err_buf && err_buf_sz > 0) {
+                            snprintf(err_buf, err_buf_sz, "Malformed MySQL ssl-mode encoding");
+                        }
+                        goto cleanup;
+                    }
+                    if (mysql_ci_eq(ssl_dec, "disabled")) {
                         out->ssl_mode = CORM_MYSQL_SSL_DISABLED;
-                    } else if (mysql_ci_eq(qval, "preferred")) {
+                    } else if (mysql_ci_eq(ssl_dec, "preferred")) {
                         out->ssl_mode = CORM_MYSQL_SSL_PREFERRED;
-                    } else if (mysql_ci_eq(qval, "required")) {
+                    } else if (mysql_ci_eq(ssl_dec, "required")) {
                         out->ssl_mode = CORM_MYSQL_SSL_REQUIRED;
-                    } else if (mysql_ci_eq(qval, "verify_ca")) {
+                    } else if (mysql_ci_eq(ssl_dec, "verify_ca")) {
                         out->ssl_mode = CORM_MYSQL_SSL_VERIFY_CA;
-                    } else if (mysql_ci_eq(qval, "verify_identity")) {
+                    } else if (mysql_ci_eq(ssl_dec, "verify_identity")) {
                         out->ssl_mode = CORM_MYSQL_SSL_VERIFY_IDENTITY;
                     } else {
                         if (err_buf && err_buf_sz > 0) {
-                            snprintf(err_buf, err_buf_sz, "Unsupported MySQL ssl-mode: %s", qval);
+                            snprintf(
+                                err_buf, err_buf_sz, "Unsupported MySQL ssl-mode: %s", ssl_dec);
                         }
                         rc = CORM_ERR_TYPE;
                         goto cleanup;
                     }
                 } else if (strcmp(qkey, "ssl-ca") == 0) {
-                    if (corm_copy_field(out->ssl_ca, sizeof(out->ssl_ca), qval, strlen(qval)) !=
-                        CORM_OK) {
+                    corm_err_t perr = corm_uri_percent_decode(
+                        qval, strlen(qval), out->ssl_ca, sizeof(out->ssl_ca));
+                    if (perr != CORM_OK) {
                         if (err_buf && err_buf_sz > 0) {
-                            snprintf(err_buf, err_buf_sz, "MySQL DSN ssl-ca path too long");
+                            snprintf(err_buf,
+                                     err_buf_sz,
+                                     perr == CORM_ERR_BOUNDS ? "MySQL DSN ssl-ca path too long"
+                                                             : "Malformed MySQL DSN ssl-ca");
                         }
-                        rc = CORM_ERR_BOUNDS;
+                        rc = perr;
                         goto cleanup;
                     }
                 } else if (strcmp(qkey, "ssl-cert") == 0) {
-                    if (corm_copy_field(out->ssl_cert, sizeof(out->ssl_cert), qval, strlen(qval)) !=
-                        CORM_OK) {
+                    corm_err_t perr = corm_uri_percent_decode(
+                        qval, strlen(qval), out->ssl_cert, sizeof(out->ssl_cert));
+                    if (perr != CORM_OK) {
                         if (err_buf && err_buf_sz > 0) {
-                            snprintf(err_buf, err_buf_sz, "MySQL DSN ssl-cert path too long");
+                            snprintf(err_buf,
+                                     err_buf_sz,
+                                     perr == CORM_ERR_BOUNDS ? "MySQL DSN ssl-cert path too long"
+                                                             : "Malformed MySQL DSN ssl-cert");
                         }
-                        rc = CORM_ERR_BOUNDS;
+                        rc = perr;
                         goto cleanup;
                     }
                 } else if (strcmp(qkey, "ssl-key") == 0) {
-                    if (corm_copy_field(out->ssl_key, sizeof(out->ssl_key), qval, strlen(qval)) !=
-                        CORM_OK) {
+                    corm_err_t perr = corm_uri_percent_decode(
+                        qval, strlen(qval), out->ssl_key, sizeof(out->ssl_key));
+                    if (perr != CORM_OK) {
                         if (err_buf && err_buf_sz > 0) {
-                            snprintf(err_buf, err_buf_sz, "MySQL DSN ssl-key path too long");
+                            snprintf(err_buf,
+                                     err_buf_sz,
+                                     perr == CORM_ERR_BOUNDS ? "MySQL DSN ssl-key path too long"
+                                                             : "Malformed MySQL DSN ssl-key");
                         }
-                        rc = CORM_ERR_BOUNDS;
+                        rc = perr;
                         goto cleanup;
                     }
                 } else {
@@ -1260,8 +1312,16 @@ mysql_escape(corm_t* db, char* dst, const char* src, size_t len)
         return 0;
     }
     MYSQL* handle = db ? (MYSQL*)db->conn : NULL;
-    if (!handle || !dst) {
+    if (!dst) {
         return (len > (SIZE_MAX - 1) / 2) ? 0 : (len * 2 + 1);
+    }
+    if (!handle) {
+        dst[0] = '\0';
+        return 0;
+    }
+    if (len == 0) {
+        dst[0] = '\0';
+        return 0;
     }
 #if SIZE_MAX > ULONG_MAX
     if (len > (size_t)ULONG_MAX) {
@@ -1407,6 +1467,22 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
     return CORM_OK;
 }
 
+static int
+mysql_cmp_index_info(const void* a, const void* b)
+{
+    const corm_index_info_t* ia = (const corm_index_info_t*)a;
+    const corm_index_info_t* ib = (const corm_index_info_t*)b;
+    const char*              na = ia->name ? ia->name : "";
+    const char*              nb = ib->name ? ib->name : "";
+    int                      c = strcmp(na, nb);
+    if (c != 0) {
+        return c;
+    }
+    const char* ca = ia->column ? ia->column : "";
+    const char* cb = ib->column ? ib->column : "";
+    return strcmp(ca, cb);
+}
+
 static corm_err_t
 mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out, int* count)
 {
@@ -1506,6 +1582,9 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
     }
 
     mysql_free_result(mysql_res);
+    if (n > 1) {
+        qsort(*out, (size_t)n, sizeof(corm_index_info_t), mysql_cmp_index_info);
+    }
     *count = n;
     return CORM_OK;
 }

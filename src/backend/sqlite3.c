@@ -743,9 +743,16 @@ sqlite_escape(corm_t* db, char* dst, const char* src, size_t len)
         }
         return 0;
     }
-    /* SQLite: double single quotes */
+    /* SQLite: double single quotes, stopping before embedded NUL */
     size_t j = 0;
     for (size_t i = 0; i < len && src[i]; i++) {
+        size_t need = (src[i] == '\'') ? 2u : 1u;
+        if (j > SIZE_MAX - 1u - need) {
+            if (dst) {
+                dst[0] = '\0';
+            }
+            return 0;
+        }
         if (src[i] == '\'') {
             if (dst) {
                 dst[j] = '\'';
@@ -841,7 +848,7 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
     /* %q doubles single-quotes: table_name sits inside a string literal,
      * where %w (identifier quoting) would be wrong. */
     char* sql = sqlite3_mprintf("SELECT name, \"unique\" FROM pragma_index_list('%q') "
-                                "WHERE name NOT LIKE 'sqlite_%%'",
+                                "WHERE name NOT LIKE 'sqlite_%%' ORDER BY name ASC",
                                 table_name);
     if (!sql) {
         return CORM_ERR_NOMEM;
@@ -902,18 +909,37 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
         }
         /* Index names come from the db itself; %q keeps a hostile db file
          * from breaking out of the string literal. */
-        char* idx_sql = sqlite3_mprintf("SELECT name FROM pragma_index_info('%q')", (*out)[i].name);
+        char* idx_sql = sqlite3_mprintf(
+            "SELECT name FROM pragma_index_info('%q') ORDER BY seqno ASC", (*out)[i].name);
         if (!idx_sql) {
-            continue;
+            corm_index_info_free(*out, n);
+            *out = NULL;
+            return CORM_ERR_NOMEM;
         }
         if (sqlite3_prepare_v2(handle, idx_sql, -1, &stmt, NULL) != SQLITE_OK) {
             sqlite3_free(idx_sql);
-            continue;
+            corm_index_info_free(*out, n);
+            *out = NULL;
+            return CORM_ERR_BACKEND;
         }
         sqlite3_free(idx_sql);
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
+        int idx_rc = sqlite3_step(stmt);
+        if (idx_rc == SQLITE_ROW) {
             const char* col = (const char*)sqlite3_column_text(stmt, 0);
-            (*out)[i].column = col ? corm_strdup(col) : NULL;
+            if (col) {
+                (*out)[i].column = corm_strdup(col);
+                if (!(*out)[i].column) {
+                    sqlite3_finalize(stmt);
+                    corm_index_info_free(*out, n);
+                    *out = NULL;
+                    return CORM_ERR_NOMEM;
+                }
+            }
+        } else if (idx_rc != SQLITE_DONE) {
+            sqlite3_finalize(stmt);
+            corm_index_info_free(*out, n);
+            *out = NULL;
+            return CORM_ERR_BACKEND;
         }
         sqlite3_finalize(stmt);
     }

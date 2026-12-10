@@ -110,12 +110,57 @@ test_replace_and_capacity(void)
     assert(corm_register_backend(CORM_BACKEND_POSTGRES, orig_pg) == CORM_OK);
 }
 
+static void
+test_dsn_percent_decoding(void)
+{
+    char             err[256];
+    corm_mysql_dsn_t md;
+    assert(corm_mysql_parse_dsn("u%401:p%3As%2Fw%25d@127.0.0.1:3307/my%20db?"
+                                "ssl-ca=%2Ftmp%2Fca%201.pem&ssl-mode=required",
+                                &md,
+                                err,
+                                sizeof(err)) == CORM_OK);
+    assert(strcmp(md.user, "u@1") == 0);
+    assert(strcmp(md.pass, "p:s/w%d") == 0);
+    assert(strcmp(md.host, "127.0.0.1") == 0);
+    assert(md.port == 3307);
+    assert(strcmp(md.dbname, "my db") == 0);
+    assert(strcmp(md.ssl_ca, "/tmp/ca 1.pem") == 0);
+    assert(md.ssl_mode == CORM_MYSQL_SSL_REQUIRED);
+
+    /* Embedded NUL or malformed percent encoding must fail closed */
+    assert(corm_mysql_parse_dsn("u:p%00x@127.0.0.1/db", &md, err, sizeof(err)) == CORM_ERR_TYPE);
+    assert(md.pass[0] == '\0');
+    assert(corm_mysql_parse_dsn("u:p%2@127.0.0.1/db", &md, err, sizeof(err)) == CORM_ERR_TYPE);
+    assert(corm_mysql_parse_dsn("u:p%ZZ@127.0.0.1/db", &md, err, sizeof(err)) == CORM_ERR_TYPE);
+
+    char conninfo[1024];
+    assert(corm_pg_build_conninfo("u%40pg:p%3As%2Fw@127.0.0.1:5433/db%20one?"
+                                  "application_name=my%20app%2Fv1",
+                                  conninfo,
+                                  sizeof(conninfo),
+                                  err,
+                                  sizeof(err)) == CORM_OK);
+    assert(strstr(conninfo, "user='u@pg'") != NULL);
+    assert(strstr(conninfo, "password='p:s/w'") != NULL);
+    assert(strstr(conninfo, "dbname='db one'") != NULL);
+    assert(strstr(conninfo, "application_name='my app/v1'") != NULL);
+
+    assert(corm_pg_build_conninfo(
+               "u:p%00@127.0.0.1/db", conninfo, sizeof(conninfo), err, sizeof(err)) ==
+           CORM_ERR_TYPE);
+    assert(corm_pg_build_conninfo(
+               "u:p%GG@127.0.0.1/db", conninfo, sizeof(conninfo), err, sizeof(err)) ==
+           CORM_ERR_TYPE);
+}
+
 int
 main(void)
 {
     printf("=== Backend Drivers Unit Tests ===\n");
     test_builtin_and_validation();
     test_replace_and_capacity();
+    test_dsn_percent_decoding();
     printf("All backend driver tests PASSED\n");
     return 0;
 }
