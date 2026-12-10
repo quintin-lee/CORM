@@ -273,6 +273,63 @@ corm_err_t corm_pg_build_conninfo(
 
 corm_err_t corm_mongo_like_to_regex(const char* pattern, corm_strbuf_t* out);
 
+/** Deep-copy string/blob ownership into val. On OOM, clears borrowed pointers
+ *  and marks val->is_null = true so cleanup never frees caller-owned memory. */
+static inline bool
+corm_param_deep_copy(corm_value_t* val)
+{
+    if (!val || val->is_null) {
+        return true;
+    }
+    if (val->type == CORM_TEXT || val->type == CORM_STRING || val->type == CORM_JSON ||
+        val->type == CORM_JSONB) {
+        if (val->v.s) {
+            char* copy = corm_strdup(val->v.s);
+            if (!copy) {
+                val->v.s = NULL;
+                val->is_null = true;
+                return false;
+            }
+            val->v.s = copy;
+        }
+    } else if (val->type == CORM_BLOB) {
+        if (val->v.blob.data && val->v.blob.len > 0) {
+            void* copy = corm_malloc(val->v.blob.len);
+            if (!copy) {
+                val->v.blob.data = NULL;
+                val->v.blob.len = 0;
+                val->is_null = true;
+                return false;
+            }
+            memcpy(copy, val->v.blob.data, val->v.blob.len);
+            val->v.blob.data = (uint8_t*)copy;
+        } else {
+            val->v.blob.data = NULL;
+            val->v.blob.len = 0;
+        }
+    }
+    return true;
+}
+
+static inline void
+corm_param_free(corm_value_t* val)
+{
+    if (!val) {
+        return;
+    }
+    if ((val->type == CORM_TEXT || val->type == CORM_STRING || val->type == CORM_JSON ||
+         val->type == CORM_JSONB) &&
+        val->v.s) {
+        corm_free(val->v.s);
+        val->v.s = NULL;
+    }
+    if (val->type == CORM_BLOB && val->v.blob.data) {
+        corm_free(val->v.blob.data);
+        val->v.blob.data = NULL;
+        val->v.blob.len = 0;
+    }
+}
+
 /** Bind parameter values from an expression tree into query params.
  *  Returns number of params bound, or -1 on OOM. */
 int corm_expr_bind_params(corm_expr_t* expr, corm_query_t* q);

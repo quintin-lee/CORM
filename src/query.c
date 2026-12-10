@@ -5,40 +5,6 @@
 
 /* ── Query builder ── */
 
-static void
-corm_param_deep_copy(corm_value_t* val)
-{
-    if (val->type == CORM_TEXT || val->type == CORM_STRING || val->type == CORM_JSON ||
-        val->type == CORM_JSONB) {
-        if (val->v.s) {
-            val->v.s = corm_strdup(val->v.s);
-        }
-    } else if (val->type == CORM_BLOB) {
-        if (val->v.blob.data && val->v.blob.len > 0) {
-            void* copy = corm_malloc(val->v.blob.len);
-            if (copy) {
-                memcpy(copy, val->v.blob.data, val->v.blob.len);
-                val->v.blob.data = copy;
-            }
-        }
-    }
-}
-
-static void
-corm_param_free(corm_value_t* val)
-{
-    if ((val->type == CORM_TEXT || val->type == CORM_STRING || val->type == CORM_JSON ||
-         val->type == CORM_JSONB) &&
-        val->v.s) {
-        corm_free(val->v.s);
-        val->v.s = NULL;
-    }
-    if (val->type == CORM_BLOB && val->v.blob.data) {
-        corm_free(val->v.blob.data);
-        val->v.blob.data = NULL;
-    }
-}
-
 corm_query_t*
 corm_query_new(corm_t* db, corm_model_t* model)
 {

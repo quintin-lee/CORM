@@ -443,6 +443,46 @@ test_sec15_sha256_cache_key_and_bounds(void)
     printf("PASS\n");
 }
 
+static bool g_fail_next_malloc = false;
+
+static void*
+sec19_malloc(size_t sz)
+{
+    if (g_fail_next_malloc) {
+        g_fail_next_malloc = false;
+        return NULL;
+    }
+    return malloc(sz);
+}
+
+static void
+test_sec19_blob_oom_no_invalid_free(void)
+{
+    printf("  TEST: [SEC-19] BLOB deep_copy OOM clears caller pointer ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_query_t* q = corm_query_new(db, NULL);
+    /* Pre-grow params array before inducing OOM on the BLOB payload copy */
+    assert(corm_query_bind(q, (corm_value_t){.type = CORM_INT, .v.i = 1}) != NULL);
+
+    uint8_t stack_buf[16] = {1, 2, 3, 4};
+    corm_set_allocator(sec19_malloc, NULL, NULL, NULL);
+    g_fail_next_malloc = true;
+    corm_query_bind(q,
+                    (corm_value_t){
+                        .type = CORM_BLOB, .v.blob = {stack_buf, sizeof(stack_buf)}
+    });
+    corm_set_allocator(NULL, NULL, NULL, NULL);
+
+    assert(q->param_count == 2);
+    assert(q->params[1].is_null);
+    assert(q->params[1].v.blob.data == NULL);
+
+    corm_query_free(q);
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -460,6 +500,7 @@ main(void)
     test_sec13_sqlite_pragma_table_info();
     test_sec14_mongo_like_redos();
     test_sec15_sha256_cache_key_and_bounds();
+    test_sec19_blob_oom_no_invalid_free();
 
     printf("All security tests passed!\n");
     return 0;
