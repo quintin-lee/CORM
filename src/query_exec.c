@@ -180,6 +180,9 @@ query_exec(corm_query_t* q, corm_strbuf_t* sql)
     corm_backend_type_t bt = q->db ? q->db->backend->type : CORM_BACKEND_SQLITE;
     corm_err_t          err = corm_build_sql(q, sql, bt);
     if (err) {
+        /* Attach last successfully built SQL as error context for debugging,
+         * so developers can see the previous working query when a build fails. */
+        corm_record_op_result(q->db, err, corm_strbuf_cstr(&q->last_build_sql), 0);
         return err;
     }
     return CORM_OK;

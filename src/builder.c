@@ -533,16 +533,27 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
     if (q->build_err != CORM_OK) {
         return q->build_err;
     }
+    corm_err_t err;
     switch (q->op) {
     case CORM_OP_SELECT:
-        return build_select_sql(q, sql, bt);
+        err = build_select_sql(q, sql, bt);
+        break;
     case CORM_OP_INSERT:
-        return build_insert_sql(q, sql, bt);
+        err = build_insert_sql(q, sql, bt);
+        break;
     case CORM_OP_UPDATE:
-        return build_update_sql(q, sql, bt);
+        err = build_update_sql(q, sql, bt);
+        break;
     case CORM_OP_DELETE:
-        return build_delete_sql(q, sql, bt);
+        err = build_delete_sql(q, sql, bt);
+        break;
     default:
-        return CORM_ERR_GENERIC;
+        err = CORM_ERR_GENERIC;
+        break;
     }
+    if (err == CORM_OK) {
+        corm_strbuf_clear(&q->last_build_sql);
+        corm_strbuf_append(&q->last_build_sql, corm_strbuf_cstr(sql));
+    }
+    return err;
 }

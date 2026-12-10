@@ -73,6 +73,7 @@ struct corm_query {
     int           query_depth;      /**< Current WHERE expression nesting depth */
     int           join_count;       /**< Number of JOIN clauses */
     int           subquery_count;   /**< Number of subqueries detected */
+    corm_strbuf_t last_build_sql;   /**< Last successfully built SQL string, for error context */
 };
 typedef struct corm_query corm_query_t;
 
