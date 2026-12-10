@@ -872,7 +872,22 @@ emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
         if (c->has_default) {
             fprintf(
                 fh, "    CORM_FIELD(%s, %s, %s, %s, ", struct_name, c->name, type_str, flags_str);
-            emit_c_escaped_str(fh, c->default_val);
+            if (c->is_str_default) {
+                char   qbuf[sizeof(c->default_val) * 2 + 4];
+                size_t qi = 0;
+                qbuf[qi++] = '\'';
+                for (const char* dp = c->default_val; *dp && qi + 3 < sizeof(qbuf); dp++) {
+                    if (*dp == '\'') {
+                        qbuf[qi++] = '\'';
+                    }
+                    qbuf[qi++] = *dp;
+                }
+                qbuf[qi++] = '\'';
+                qbuf[qi] = '\0';
+                emit_c_escaped_str(fh, qbuf);
+            } else {
+                emit_c_escaped_str(fh, c->default_val);
+            }
             fprintf(fh, "),\n");
         } else {
             fprintf(fh,

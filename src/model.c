@@ -47,6 +47,110 @@ field_required_size(const corm_field_t* f)
     return 0;
 }
 
+static bool
+model_ci_eq(const char* s, size_t len, const char* kw)
+{
+    size_t kwlen = strlen(kw);
+    if (len != kwlen) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        unsigned char a = (unsigned char)s[i];
+        unsigned char b = (unsigned char)kw[i];
+        if (a >= 'A' && a <= 'Z') {
+            a = (unsigned char)(a - 'A' + 'a');
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = (unsigned char)(b - 'A' + 'a');
+        }
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool
+corm_is_valid_fk_ref(const char* ref)
+{
+    if (!ref || !*ref) {
+        return false;
+    }
+    const char* dot = strchr(ref, '.');
+    if (!dot) {
+        return corm_is_simple_identifier(ref);
+    }
+    size_t tlen = (size_t)(dot - ref);
+    if (tlen == 0 || tlen >= 128) {
+        return false;
+    }
+    char tbl[128];
+    memcpy(tbl, ref, tlen);
+    tbl[tlen] = '\0';
+    return corm_is_simple_identifier(tbl) && corm_is_simple_identifier(dot + 1);
+}
+
+bool
+corm_is_valid_default_value(const char* val)
+{
+    if (!val) {
+        return false;
+    }
+    const char* p = val;
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    const char* end = p + strlen(p);
+    while (end > p && (end[-1] == ' ' || end[-1] == '\t')) {
+        end--;
+    }
+    if (end == p) {
+        return false;
+    }
+
+    /* Single-quoted SQL string literal with '' escapes */
+    if (*p == '\'') {
+        p++;
+        while (p < end) {
+            if (*p == '\'') {
+                if (p + 1 < end && p[1] == '\'') {
+                    p += 2;
+                    continue;
+                }
+                return (p + 1 == end);
+            }
+            p++;
+        }
+        return false;
+    }
+
+    /* Signed integer or floating-point number */
+    const char* cur = p;
+    if (*cur == '+' || *cur == '-') {
+        cur++;
+    }
+    if (cur < end && *cur >= '0' && *cur <= '9') {
+        while (cur < end && *cur >= '0' && *cur <= '9') {
+            cur++;
+        }
+        if (cur < end && *cur == '.') {
+            cur++;
+            if (cur >= end || *cur < '0' || *cur > '9') {
+                return false;
+            }
+            while (cur < end && *cur >= '0' && *cur <= '9') {
+                cur++;
+            }
+        }
+        return cur == end;
+    }
+
+    size_t len = (size_t)(end - p);
+    return model_ci_eq(p, len, "null") || model_ci_eq(p, len, "true") ||
+           model_ci_eq(p, len, "false") || model_ci_eq(p, len, "current_timestamp") ||
+           model_ci_eq(p, len, "current_date") || model_ci_eq(p, len, "current_time");
+}
+
 corm_err_t
 corm_validate_model(const corm_model_t* model)
 {
@@ -75,6 +179,14 @@ corm_validate_model(const corm_model_t* model)
         }
         if (f1->size > 0 && f1->size > model->struct_size - f1->offset) {
             return CORM_ERR_BOUNDS;
+        }
+
+        if (f1->default_value && f1->default_value[0] &&
+            !corm_is_valid_default_value(f1->default_value)) {
+            return CORM_ERR_TYPE;
+        }
+        if (f1->fk_ref && !corm_is_valid_fk_ref(f1->fk_ref)) {
+            return CORM_ERR_TYPE;
         }
 
         /* Check for duplicate field names */

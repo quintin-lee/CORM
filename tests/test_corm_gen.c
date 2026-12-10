@@ -148,7 +148,7 @@ main(void)
         char* h = read_file("/tmp/cg_t3/orders.h");
         ASSERT(h != NULL, "orders.h missing");
         if (h != NULL) {
-            ASSERT(strstr(h, "\"pending\"") != NULL, "missing string default");
+            ASSERT(strstr(h, "\"'pending'\"") != NULL, "missing quoted string default");
         }
         free(h);
         printf("PASS\n");

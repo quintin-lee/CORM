@@ -57,6 +57,10 @@ create_table(corm_t* db, corm_backend_type_t backend, corm_model_t* model)
             corm_strbuf_append(&sql, " UNIQUE");
         }
         if (f->default_value && f->default_value[0]) {
+            if (!corm_is_valid_default_value(f->default_value)) {
+                corm_strbuf_free(&sql);
+                return CORM_ERR_TYPE;
+            }
             corm_strbuf_appendf(&sql, " DEFAULT %s", f->default_value);
         }
 
@@ -67,16 +71,26 @@ create_table(corm_t* db, corm_backend_type_t backend, corm_model_t* model)
 
         /* Foreign key reference — format: "referenced_table.referenced_column" */
         if (f->fk_ref) {
+            if (!corm_is_valid_fk_ref(f->fk_ref)) {
+                corm_strbuf_free(&sql);
+                return CORM_ERR_TYPE;
+            }
             corm_strbuf_append(&sql, " REFERENCES ");
             const char* dot = strchr(f->fk_ref, '.');
             if (dot) {
-                corm_strbuf_appendn(&sql, f->fk_ref, (size_t)(dot - f->fk_ref));
+                size_t tlen = (size_t)(dot - f->fk_ref);
+                char   ref_tbl[128];
+                memcpy(ref_tbl, f->fk_ref, tlen);
+                ref_tbl[tlen] = '\0';
+                corm_append_quoted_ident(&sql, backend, ref_tbl);
                 corm_strbuf_append(&sql, "(");
-                corm_strbuf_append(&sql, dot + 1);
+                corm_append_quoted_ident(&sql, backend, dot + 1);
                 corm_strbuf_append(&sql, ")");
             } else {
-                corm_strbuf_append(&sql, f->fk_ref);
-                corm_strbuf_append(&sql, "(id)");
+                corm_append_quoted_ident(&sql, backend, f->fk_ref);
+                corm_strbuf_append(&sql, "(");
+                corm_append_quoted_ident(&sql, backend, "id");
+                corm_strbuf_append(&sql, ")");
             }
         }
     }
@@ -209,6 +223,11 @@ corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
                 corm_strbuf_append(&alter_buf, " UNIQUE");
             }
             if (f->default_value && f->default_value[0]) {
+                if (!corm_is_valid_default_value(f->default_value)) {
+                    corm_strbuf_free(&alter_buf);
+                    corm_column_info_free(existing, existing_count);
+                    return CORM_ERR_TYPE;
+                }
                 corm_strbuf_appendf(&alter_buf, " DEFAULT %s", f->default_value);
             }
 

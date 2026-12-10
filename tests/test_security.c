@@ -1603,6 +1603,59 @@ test_sec47_clause_validation(void)
     printf("PASS\n");
 }
 
+static void
+test_sec48_ddl_default_and_fk_validation(void)
+{
+    printf("  TEST: [SEC-48] DDL default_value and fk_ref validation ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    /* Malicious default_value rejected by model validation and auto_migrate */
+    corm_field_t bad_def_fields[] = {
+        {.name = "id",  .type = CORM_INT64, .flags = CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC},
+        {.name = "val", .type = CORM_INT,   .default_value = "0; DROP TABLE sec48_pwn; --"},
+    };
+    corm_model_t bad_def_model = {
+        .table_name = "sec48_bad_def",
+        .fields = bad_def_fields,
+        .field_count = 2,
+        .struct_size = 32,
+    };
+    assert(corm_validate_model(&bad_def_model) == CORM_ERR_TYPE);
+    corm_model_t* arr1[] = {&bad_def_model};
+    assert(corm_auto_migrate(db, arr1, 1) == CORM_ERR_TYPE);
+
+    /* Malicious fk_ref rejected by model validation and auto_migrate */
+    corm_field_t bad_fk_fields[] = {
+        {.name = "id",  .type = CORM_INT64, .flags = CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC},
+        {.name = "pid", .type = CORM_INT64, .fk_ref = "t(id); DROP TABLE sec48_pwn; --"   },
+    };
+    corm_model_t bad_fk_model = {
+        .table_name = "sec48_bad_fk",
+        .fields = bad_fk_fields,
+        .field_count = 2,
+        .struct_size = 32,
+    };
+    assert(corm_validate_model(&bad_fk_model) == CORM_ERR_TYPE);
+    corm_model_t* arr2[] = {&bad_fk_model};
+    assert(corm_auto_migrate(db, arr2, 1) == CORM_ERR_TYPE);
+
+    /* Valid default literals and fk_ref accepted */
+    assert(corm_is_valid_default_value("'pending'"));
+    assert(corm_is_valid_default_value("'it''s ok'"));
+    assert(corm_is_valid_default_value("-42.5"));
+    assert(corm_is_valid_default_value("CURRENT_TIMESTAMP"));
+    assert(!corm_is_valid_default_value("1) UNION SELECT 1"));
+    assert(!corm_is_valid_default_value("'unclosed"));
+    assert(corm_is_valid_fk_ref("users.id"));
+    assert(corm_is_valid_fk_ref("users"));
+    assert(!corm_is_valid_fk_ref("users.id; DROP"));
+    assert(!corm_is_valid_fk_ref("a.b.c"));
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1639,6 +1692,7 @@ main(void)
     test_sec45_fail_closed_where_builder();
     test_sec46_mongo_fail_closed_filter();
     test_sec47_clause_validation();
+    test_sec48_ddl_default_and_fk_validation();
 
     printf("All security tests passed!\n");
     return 0;
