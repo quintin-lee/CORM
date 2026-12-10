@@ -79,6 +79,7 @@ test_build_select(void)
     corm_strbuf_init(&mock.joins);
     corm_strbuf_init(&mock.select_cols);
     corm_strbuf_init(&mock.set_clause);
+    corm_strbuf_init(&mock.last_build_sql);
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
@@ -93,6 +94,7 @@ test_build_select(void)
     corm_strbuf_free(&mock.joins);
     corm_strbuf_free(&mock.select_cols);
     corm_strbuf_free(&mock.set_clause);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
@@ -111,6 +113,7 @@ test_build_select_with_where(void)
     corm_strbuf_init(&mock.joins);
     corm_strbuf_init(&mock.select_cols);
     corm_strbuf_init(&mock.set_clause);
+    corm_strbuf_init(&mock.last_build_sql);
 
     corm_strbuf_append(&mock.where, "age > ?");
     corm_strbuf_append(&mock.order, "name ASC");
@@ -130,6 +133,7 @@ test_build_select_with_where(void)
     corm_strbuf_free(&mock.joins);
     corm_strbuf_free(&mock.select_cols);
     corm_strbuf_free(&mock.set_clause);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
@@ -147,6 +151,7 @@ test_build_insert(void)
     corm_strbuf_init(&mock.joins);
     corm_strbuf_init(&mock.select_cols);
     corm_strbuf_init(&mock.set_clause);
+    corm_strbuf_init(&mock.last_build_sql);
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
@@ -165,6 +170,7 @@ test_build_insert(void)
     corm_strbuf_free(&mock.joins);
     corm_strbuf_free(&mock.select_cols);
     corm_strbuf_free(&mock.set_clause);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
@@ -182,6 +188,7 @@ test_build_update(void)
     corm_strbuf_init(&mock.joins);
     corm_strbuf_init(&mock.select_cols);
     corm_strbuf_init(&mock.set_clause);
+    corm_strbuf_init(&mock.last_build_sql);
 
     corm_strbuf_append(&mock.set_clause, "name = ?, age = ?");
     corm_strbuf_append(&mock.where, "id = ?");
@@ -201,6 +208,7 @@ test_build_update(void)
     corm_strbuf_free(&mock.joins);
     corm_strbuf_free(&mock.select_cols);
     corm_strbuf_free(&mock.set_clause);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
@@ -218,6 +226,7 @@ test_build_delete(void)
     corm_strbuf_init(&mock.joins);
     corm_strbuf_init(&mock.select_cols);
     corm_strbuf_init(&mock.set_clause);
+    corm_strbuf_init(&mock.last_build_sql);
 
     corm_strbuf_append(&mock.where, "id = ?");
 
@@ -235,6 +244,7 @@ test_build_delete(void)
     corm_strbuf_free(&mock.joins);
     corm_strbuf_free(&mock.select_cols);
     corm_strbuf_free(&mock.set_clause);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
@@ -252,6 +262,7 @@ test_build_insert_pg(void)
     corm_strbuf_init(&mock.joins);
     corm_strbuf_init(&mock.select_cols);
     corm_strbuf_init(&mock.set_clause);
+    corm_strbuf_init(&mock.last_build_sql);
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
@@ -269,6 +280,7 @@ test_build_insert_pg(void)
     corm_strbuf_free(&mock.joins);
     corm_strbuf_free(&mock.select_cols);
     corm_strbuf_free(&mock.set_clause);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
@@ -286,6 +298,7 @@ test_build_update_pg(void)
     corm_strbuf_init(&mock.joins);
     corm_strbuf_init(&mock.select_cols);
     corm_strbuf_init(&mock.set_clause);
+    corm_strbuf_init(&mock.last_build_sql);
 
     corm_strbuf_append(&mock.set_clause, "name = ?, age = ?");
     corm_strbuf_append(&mock.where, "id = ?");
@@ -306,6 +319,7 @@ test_build_update_pg(void)
     corm_strbuf_free(&mock.joins);
     corm_strbuf_free(&mock.select_cols);
     corm_strbuf_free(&mock.set_clause);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
@@ -384,6 +398,7 @@ test_build_distinct(void)
     corm_strbuf_init(&mock.joins);
     corm_strbuf_init(&mock.select_cols);
     corm_strbuf_init(&mock.set_clause);
+    corm_strbuf_init(&mock.last_build_sql);
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
@@ -398,6 +413,7 @@ test_build_distinct(void)
     corm_strbuf_free(&mock.joins);
     corm_strbuf_free(&mock.select_cols);
     corm_strbuf_free(&mock.set_clause);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
