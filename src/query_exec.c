@@ -773,6 +773,107 @@ corm_update(corm_query_t* q, int* affected)
     return corm_update_internal(q, affected, NULL);
 }
 
+/* Apply soft-delete: convert DELETE to UPDATE setting the soft-delete field.
+ * Sets *applied to true if a soft-delete field was found and the UPDATE was
+ * executed. Returns CORM_OK on success, or error code on failure.
+ * On success with *applied == true, *out_affected holds rows affected. */
+static corm_err_t
+apply_soft_delete(corm_query_t* q, void* record, bool* applied, int* out_affected)
+{
+    *applied = false;
+    for (int i = 0; i < q->model->field_count; i++) {
+        if (!(q->model->fields[i].flags & CORM_FLAG_SOFT_DELETE)) {
+            continue;
+        }
+        *applied = true;
+        if (q->model->before_delete) {
+            corm_err_t hook_err = q->model->before_delete(q->db, record);
+            if (hook_err != CORM_OK) {
+                corm_record_op_result(q->db, hook_err, NULL, 0);
+                return hook_err;
+            }
+        }
+
+        corm_value_t sd_val;
+        if (q->model->fields[i].type == CORM_DATETIME) {
+            sd_val =
+                (corm_value_t){.type = CORM_DATETIME, .is_null = false, .v.i = (int64_t)time(NULL)};
+        } else {
+            sd_val = (corm_value_t){.type = CORM_STRING, .is_null = false, .v.s = "deleted"};
+        }
+
+        int prev_params = q->param_count;
+        corm_query_set(q, q->model->fields[i].name, sd_val);
+        /* SET placeholders precede WHERE placeholders in UPDATE SQL */
+        if (prev_params > 0 && q->param_count == prev_params + 1) {
+            corm_value_t set_param = q->params[q->param_count - 1];
+            memmove(&q->params[1], &q->params[0], (size_t)prev_params * sizeof(corm_value_t));
+            q->params[0] = set_param;
+        }
+
+        int got_affected = 0;
+        q->op = CORM_OP_UPDATE;
+        if (q->db->backend->update_query != NULL) {
+            struct corm_affected_op_ctx ctx = {q, &got_affected, false};
+            corm_err_t err = corm_exec_op_recorded(q->db, op_affected_query_cb, &ctx);
+            if (err != CORM_OK) {
+                return err;
+            }
+        } else {
+            corm_strbuf_t sql;
+            corm_strbuf_init(&sql);
+            corm_err_t err = query_exec(q, &sql);
+            if (err) {
+                corm_strbuf_free(&sql);
+                corm_record_op_result(q->db, err, NULL, 0);
+                return err;
+            }
+
+            err = corm_exec_write_recorded(
+                q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, NULL, &got_affected);
+            corm_strbuf_free(&sql);
+            if (err != CORM_OK) {
+                return err;
+            }
+        }
+
+        if (out_affected) {
+            *out_affected = got_affected;
+        }
+        if (q->model->after_delete) {
+            q->model->after_delete(q->db, record);
+        }
+        corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
+        if (inv_err != CORM_OK) {
+            corm_record_op_result(q->db, inv_err, NULL, 0);
+            return inv_err;
+        }
+        return CORM_OK;
+    }
+    return CORM_OK;
+}
+
+/* Finalize a write operation: record affected count, run after_delete hook,
+ * and invalidate cache. Returns CORM_OK on success. */
+static corm_err_t
+finalize_write_op(corm_query_t* q, void* record, int got_affected, int* out_affected)
+{
+    if (out_affected) {
+        *out_affected = got_affected;
+    }
+    if (q && q->model && q->model->after_delete) {
+        q->model->after_delete(q->db, record);
+    }
+    if (q && q->model) {
+        corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
+        if (inv_err != CORM_OK) {
+            corm_record_op_result(q->db, inv_err, NULL, 0);
+            return inv_err;
+        }
+    }
+    return CORM_OK;
+}
+
 corm_err_t
 corm_delete_internal(corm_query_t* q, int* affected, void* record)
 {
@@ -783,76 +884,15 @@ corm_delete_internal(corm_query_t* q, int* affected, void* record)
         corm_record_op_result(q->db, q->build_err, NULL, 0);
         return q->build_err;
     }
+
     if (q->model && !q->unscoped) {
-        for (int i = 0; i < q->model->field_count; i++) {
-            if (q->model->fields[i].flags & CORM_FLAG_SOFT_DELETE) {
-                if (q->model->before_delete) {
-                    corm_err_t hook_err = q->model->before_delete(q->db, record);
-                    if (hook_err != CORM_OK) {
-                        corm_record_op_result(q->db, hook_err, NULL, 0);
-                        return hook_err;
-                    }
-                }
-
-                corm_value_t sd_val;
-                if (q->model->fields[i].type == CORM_DATETIME) {
-                    sd_val = (corm_value_t){
-                        .type = CORM_DATETIME, .is_null = false, .v.i = (int64_t)time(NULL)};
-                } else {
-                    sd_val =
-                        (corm_value_t){.type = CORM_STRING, .is_null = false, .v.s = "deleted"};
-                }
-
-                int prev_params = q->param_count;
-                corm_query_set(q, q->model->fields[i].name, sd_val);
-                /* SET placeholders precede WHERE placeholders in UPDATE SQL */
-                if (prev_params > 0 && q->param_count == prev_params + 1) {
-                    corm_value_t set_param = q->params[q->param_count - 1];
-                    memmove(
-                        &q->params[1], &q->params[0], (size_t)prev_params * sizeof(corm_value_t));
-                    q->params[0] = set_param;
-                }
-
-                corm_err_t err;
-                int        got_affected = 0;
-                q->op = CORM_OP_UPDATE;
-                if (q->db->backend->update_query != NULL) {
-                    struct corm_affected_op_ctx ctx = {q, &got_affected, false};
-                    err = corm_exec_op_recorded(q->db, op_affected_query_cb, &ctx);
-                } else {
-                    corm_strbuf_t sql;
-                    corm_strbuf_init(&sql);
-                    err = query_exec(q, &sql);
-                    if (err) {
-                        corm_strbuf_free(&sql);
-                        corm_record_op_result(q->db, err, NULL, 0);
-                        return err;
-                    }
-
-                    err = corm_exec_write_recorded(q->db,
-                                                   corm_strbuf_cstr(&sql),
-                                                   q->params,
-                                                   q->param_count,
-                                                   NULL,
-                                                   &got_affected);
-                    corm_strbuf_free(&sql);
-                }
-
-                if (err == CORM_OK) {
-                    if (affected) {
-                        *affected = got_affected;
-                    }
-                    if (q->model->after_delete) {
-                        q->model->after_delete(q->db, record);
-                    }
-                    corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
-                    if (inv_err != CORM_OK) {
-                        corm_record_op_result(q->db, inv_err, NULL, 0);
-                        return inv_err;
-                    }
-                }
-                return err;
-            }
+        bool       applied = false;
+        corm_err_t sd_err = apply_soft_delete(q, record, &applied, affected);
+        if (sd_err != CORM_OK) {
+            return sd_err;
+        }
+        if (applied) {
+            return CORM_OK;
         }
     }
 
@@ -885,23 +925,11 @@ corm_delete_internal(corm_query_t* q, int* affected, void* record)
         corm_strbuf_free(&sql);
     }
 
-    if (err == CORM_OK) {
-        if (affected) {
-            *affected = got_affected;
-        }
-        if (q && q->model && q->model->after_delete) {
-            q->model->after_delete(q->db, record);
-        }
-        if (q && q->model) {
-            corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
-            if (inv_err != CORM_OK) {
-                corm_record_op_result(q->db, inv_err, NULL, 0);
-                return inv_err;
-            }
-        }
+    if (err != CORM_OK) {
+        return err;
     }
 
-    return err;
+    return finalize_write_op(q, record, got_affected, affected);
 }
 
 corm_err_t
