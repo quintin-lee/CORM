@@ -12,18 +12,35 @@ struct corm_dt_str_node {
     struct corm_dt_str_node* next;
 };
 
+struct corm_dt_cache {
+    struct corm_dt_str_node* buckets[CORM_DT_CACHE_BUCKETS];
+};
+
+static inline unsigned int
+dt_hash(int row, int col, int64_t ts)
+{
+    unsigned int h = 5381;
+    h = ((h << 5) + h) + (unsigned int)row;
+    h = ((h << 5) + h) + (unsigned int)col;
+    h = ((h << 5) + h) + (unsigned int)(ts ^ (ts >> 32));
+    return h % CORM_DT_CACHE_BUCKETS;
+}
+
 void
 corm_result_free_dt_cache(corm_result_t* r)
 {
-    if (!r) {
+    if (!r || !r->_dt_cache) {
         return;
     }
-    struct corm_dt_str_node* cur = r->_dt_cache;
-    while (cur) {
-        struct corm_dt_str_node* next = cur->next;
-        corm_free(cur);
-        cur = next;
+    for (int b = 0; b < CORM_DT_CACHE_BUCKETS; b++) {
+        struct corm_dt_str_node* cur = r->_dt_cache->buckets[b];
+        while (cur) {
+            struct corm_dt_str_node* next = cur->next;
+            corm_free(cur);
+            cur = next;
+        }
     }
+    corm_free(r->_dt_cache);
     r->_dt_cache = NULL;
 }
 
@@ -295,7 +312,15 @@ corm_result_string(corm_result_t* r, int row, int col)
             return NULL;
         }
         pthread_mutex_lock(&r->refcount_lock);
-        struct corm_dt_str_node* cur = r->_dt_cache;
+        if (!r->_dt_cache) {
+            r->_dt_cache = (struct corm_dt_cache*)corm_calloc(1, sizeof(struct corm_dt_cache));
+            if (!r->_dt_cache) {
+                pthread_mutex_unlock(&r->refcount_lock);
+                return NULL;
+            }
+        }
+        unsigned int             bucket = dt_hash(row, col, v->v.i);
+        struct corm_dt_str_node* cur = r->_dt_cache->buckets[bucket];
         while (cur) {
             if (cur->row == row && cur->col == col && cur->ts == v->v.i) {
                 pthread_mutex_unlock(&r->refcount_lock);
@@ -313,8 +338,8 @@ corm_result_string(corm_result_t* r, int row, int col)
         node->col = col;
         node->ts = v->v.i;
         memcpy(node->str, tmp, sizeof(node->str));
-        node->next = r->_dt_cache;
-        r->_dt_cache = node;
+        node->next = r->_dt_cache->buckets[bucket];
+        r->_dt_cache->buckets[bucket] = node;
         pthread_mutex_unlock(&r->refcount_lock);
         return node->str;
     }

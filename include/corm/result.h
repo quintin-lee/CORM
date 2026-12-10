@@ -9,6 +9,10 @@ extern "C" {
 #include <pthread.h>
 
 struct corm_dt_str_node;
+struct corm_dt_cache;
+
+/** Number of hash buckets for the datetime string cache. */
+#define CORM_DT_CACHE_BUCKETS 32
 
 /** Query result set. Use corm_result_release() when done. */
 struct corm_result {
@@ -23,7 +27,8 @@ struct corm_result {
     struct corm_result** preloaded;     /**< Per-row preloaded relation results (NULL if unused) */
     corm_value_t*        _data_block;   /**< Single block allocation for all row data (internal) */
     bool                 is_arena_backed; /**< Owned by corm_arena_result_t; skip heap frees */
-    struct corm_dt_str_node* _dt_cache;   /**< Internal formatted CORM_DATETIME string cache */
+    struct corm_dt_cache*
+        _dt_cache; /**< Internal formatted CORM_DATETIME string cache (hash buckets) */
 };
 typedef struct corm_result corm_result_t;
 
