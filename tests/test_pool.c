@@ -392,6 +392,96 @@ test_pool_failed_commit_no_poison(void)
     printf("test_pool_failed_commit_no_poison PASSED\n");
 }
 
+typedef struct {
+    corm_pool_t* pool;
+    atomic_int   done;
+} prod20_waiter_t;
+
+static void*
+prod20_waiter_fn(void* arg)
+{
+    prod20_waiter_t* ctx = (prod20_waiter_t*)arg;
+    corm_t*          db = NULL;
+    corm_err_t       err = corm_pool_acquire(ctx->pool, &db);
+    assert(err == CORM_OK && db != NULL);
+    assert(corm_pool_release(ctx->pool, db) == CORM_OK);
+    atomic_store(&ctx->done, 1);
+    return NULL;
+}
+
+static void
+test_prod20_pool_monotonic_waiters_tail_evict_and_long_dsn(void)
+{
+    /* 1. DSN > 512 bytes must be stored dynamically without CORM_ERR_BOUNDS */
+    char long_dsn[640];
+    int  pos = snprintf(long_dsn,
+                       sizeof(long_dsn),
+                       "sqlite3://file:/tmp/corm_prod20_long.db?cache=shared&mode=memory");
+    assert(pos > 0);
+    while ((size_t)pos + 16 < sizeof(long_dsn) && pos < 600) {
+        int n = snprintf(long_dsn + pos, sizeof(long_dsn) - (size_t)pos, "&pad=1234567890");
+        assert(n > 0);
+        pos += n;
+    }
+
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    cfg.max_open_conns = 1;
+    cfg.max_idle_conns = 2;
+    cfg.timeout_ms = 5000;
+    corm_pool_t* pool = NULL;
+    assert(corm_pool_create(long_dsn, cfg, &pool) == CORM_OK);
+    assert(pool->cond_monotonic);
+
+    /* 2. Waiters stat reflects blocked acquirer */
+    corm_t* db1 = NULL;
+    assert(corm_pool_acquire(pool, &db1) == CORM_OK);
+
+    prod20_waiter_t wctx = {.pool = pool, .done = 0};
+    pthread_t       wtid;
+    assert(pthread_create(&wtid, NULL, prod20_waiter_fn, &wctx) == 0);
+
+    int seen_waiter = 0;
+    for (int i = 0; i < 100; i++) {
+        corm_pool_stats_t st;
+        corm_pool_get_stats(pool, &st);
+        if (st.waiters >= 1) {
+            seen_waiter = 1;
+            break;
+        }
+        struct timespec ws = {0, 1000000};
+        nanosleep(&ws, NULL);
+    }
+    assert(seen_waiter == 1);
+    assert(corm_pool_release(pool, db1) == CORM_OK);
+    pthread_join(wtid, NULL);
+    assert(atomic_load(&wctx.done) == 1);
+    assert(corm_pool_destroy(pool) == CORM_OK);
+
+    /* 3. Stale tail node behind a fresh head node is evicted on release */
+    corm_config_t cfg2 = CORM_DEFAULT_CONFIG;
+    cfg2.max_open_conns = 4;
+    cfg2.max_idle_conns = 4;
+    cfg2.idle_timeout_ms = 60;
+    assert(corm_pool_create("sqlite3://:memory:", cfg2, &pool) == CORM_OK);
+
+    corm_t *a = NULL, *b = NULL;
+    assert(corm_pool_acquire(pool, &a) == CORM_OK);
+    assert(corm_pool_acquire(pool, &b) == CORM_OK);
+    assert(corm_pool_release(pool, a) == CORM_OK);
+    struct timespec slp = {0, 80000000}; /* 80ms > idle_timeout_ms(60ms) */
+    nanosleep(&slp, NULL);
+    /* Push fresh 'b' ahead of stale 'a': 'a' at tail must still be swept and evicted */
+    assert(corm_pool_release(pool, b) == CORM_OK);
+
+    corm_pool_stats_t st;
+    corm_pool_get_stats(pool, &st);
+    assert(st.idle == 1);
+    assert(st.total == 1);
+    assert(corm_pool_destroy(pool) == CORM_OK);
+    remove("/tmp/corm_prod20_long.db");
+    printf("test_prod20_pool_monotonic_waiters_tail_evict_and_long_dsn PASSED\n");
+}
+
 int
 main(void)
 {
@@ -406,5 +496,6 @@ main(void)
     test_pool_destroy_waiter_drain();
     test_sec55_release_busy_and_scrub();
     test_pool_failed_commit_no_poison();
+    test_prod20_pool_monotonic_waiters_tail_evict_and_long_dsn();
     return 0;
 }

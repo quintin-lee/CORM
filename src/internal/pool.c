@@ -38,32 +38,73 @@ corm_retry_sleep(long base_ns)
     corm_sleep_ns(ts);
 }
 
+static struct timespec
+pool_deadline_ms(clockid_t clk, int64_t ms)
+{
+    struct timespec ts;
+    clock_gettime(clk, &ts);
+    if (ms <= 0) {
+        return ts;
+    }
+    int64_t add_sec = ms / 1000;
+    int64_t add_nsec = (ms % 1000) * 1000000LL;
+    if (ts.tv_nsec >= 1000000000L - add_nsec) {
+        add_sec += 1;
+        ts.tv_nsec -= (1000000000L - add_nsec);
+    } else {
+        ts.tv_nsec += add_nsec;
+    }
+    /* Clamp deadline cleanly (~100 years max) to prevent time_t signed overflow */
+    const int64_t max_delta_sec = 3153600000LL;
+    if (add_sec > max_delta_sec || (int64_t)ts.tv_sec > INT64_MAX - max_delta_sec) {
+        ts.tv_sec = (time_t)((int64_t)ts.tv_sec <= INT64_MAX - max_delta_sec
+                                 ? (int64_t)ts.tv_sec + max_delta_sec
+                                 : INT64_MAX);
+    } else {
+        ts.tv_sec = (time_t)((int64_t)ts.tv_sec + add_sec);
+    }
+    return ts;
+}
+
+static bool
+pool_deadline_expired(clockid_t clk, const struct timespec* deadline)
+{
+    struct timespec now;
+    clock_gettime(clk, &now);
+    return (now.tv_sec > deadline->tv_sec) ||
+           (now.tv_sec == deadline->tv_sec && now.tv_nsec >= deadline->tv_nsec);
+}
+
 /* ── Health checker thread ──
 
    Periodically scans the idle queue and closes stale connections so that
    subsequent acquire() calls see a fresher pool without having to block.
-   Runs at roughly conn_max_lifetime_ms / 4 intervals. */
+   Runs at roughly min(conn_max_lifetime_ms, idle_timeout_ms) / 4 intervals. */
 static void*
 corm_pool_health_check(void* arg)
 {
     corm_pool_t* pool = (corm_pool_t*)arg;
-    long         interval_ms = 10000;
+    long         min_ttl_ms = 0;
     if (pool->config.conn_max_lifetime_ms > 0) {
-        interval_ms = pool->config.conn_max_lifetime_ms / 4;
-        if (interval_ms < 1000) {
-            interval_ms = 1000;
+        min_ttl_ms = pool->config.conn_max_lifetime_ms;
+    }
+    if (pool->config.idle_timeout_ms > 0 &&
+        (min_ttl_ms == 0 || pool->config.idle_timeout_ms < min_ttl_ms)) {
+        min_ttl_ms = pool->config.idle_timeout_ms;
+    }
+    long interval_ms = 10000;
+    if (min_ttl_ms > 0) {
+        interval_ms = min_ttl_ms / 4;
+        if (interval_ms < 100) {
+            interval_ms = 100;
+        } else if (interval_ms > 10000) {
+            interval_ms = 10000;
         }
     }
+    clockid_t wait_clk = pool->cond_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME;
 
     while (!atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
-        struct timespec deadline;
-        clock_gettime(CLOCK_REALTIME, &deadline);
-        deadline.tv_sec += interval_ms / 1000;
-        deadline.tv_nsec += (interval_ms % 1000) * 1000000L;
-        if (deadline.tv_nsec >= 1000000000L) {
-            deadline.tv_sec += 1;
-            deadline.tv_nsec -= 1000000000L;
-        }
+        struct timespec deadline = pool_deadline_ms(wait_clk, interval_ms);
 
         pthread_mutex_lock(&pool->lock);
         while (!atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
@@ -172,23 +213,36 @@ corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
     if (!dsn || !out_pool) {
         return CORM_ERR_NULL;
     }
-    if (strlen(dsn) >= sizeof(((corm_pool_t*)NULL)->dsn)) {
-        return CORM_ERR_BOUNDS;
-    }
     corm_pool_t* pool = calloc(1, sizeof(corm_pool_t));
     if (!pool) {
         return CORM_ERR_NOMEM;
     }
 
-    snprintf(pool->dsn, sizeof(pool->dsn), "%s", dsn);
+    pool->dsn = corm_strdup(dsn);
+    if (!pool->dsn) {
+        free(pool);
+        return CORM_ERR_NOMEM;
+    }
     pool->config = config;
     atomic_store_explicit(&pool->total_count, 0, memory_order_relaxed);
     atomic_store_explicit(&pool->active_count, 0, memory_order_relaxed);
+    atomic_store_explicit(&pool->waiter_count, 0, memory_order_relaxed);
     atomic_store_explicit(&pool->health_check_seq, 0, memory_order_relaxed);
     atomic_store_explicit(&pool->shutdown, 0, memory_order_relaxed);
     pthread_mutex_init(&pool->lock, NULL);
-    pthread_cond_init(&pool->cond, NULL);
-    pthread_cond_init(&pool->health_cond, NULL);
+
+    pthread_condattr_t cattr;
+    if (pthread_condattr_init(&cattr) == 0 &&
+        pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC) == 0 &&
+        pthread_cond_init(&pool->cond, &cattr) == 0 &&
+        pthread_cond_init(&pool->health_cond, &cattr) == 0) {
+        pool->cond_monotonic = true;
+    } else {
+        pool->cond_monotonic = false;
+        pthread_cond_init(&pool->cond, NULL);
+        pthread_cond_init(&pool->health_cond, NULL);
+    }
+    pthread_condattr_destroy(&cattr);
     pthread_cond_init(&pool->drain_cond, NULL);
     pool->acquiring = 0;
 
@@ -198,6 +252,8 @@ corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
         pthread_cond_destroy(&pool->cond);
         pthread_cond_destroy(&pool->health_cond);
         pthread_cond_destroy(&pool->drain_cond);
+        corm_secure_zero(pool->dsn, strlen(pool->dsn));
+        corm_free(pool->dsn);
         free(pool);
         return CORM_ERR_GENERIC;
     }
@@ -249,7 +305,10 @@ corm_pool_destroy(corm_pool_t* pool)
     pthread_cond_destroy(&pool->cond);
     pthread_cond_destroy(&pool->health_cond);
     pthread_cond_destroy(&pool->drain_cond);
-    corm_secure_zero(pool->dsn, sizeof(pool->dsn));
+    if (pool->dsn) {
+        corm_secure_zero(pool->dsn, strlen(pool->dsn));
+        corm_free(pool->dsn);
+    }
     free(pool);
     return CORM_OK;
 }
@@ -268,7 +327,7 @@ corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_stats)
     }
     out_stats->total = (int)atomic_load_explicit(&pool->total_count, memory_order_relaxed);
     out_stats->active = (int)atomic_load_explicit(&pool->active_count, memory_order_relaxed);
-    out_stats->waiters = 0; /* Real waiter count requires per-waiter flags — omitted for now */
+    out_stats->waiters = (int)atomic_load_explicit(&pool->waiter_count, memory_order_relaxed);
     /* Read idle under lock to match current_open snapshot */
     pthread_mutex_lock((pthread_mutex_t*)&pool->lock);
     out_stats->idle = pool->idle_count;
@@ -301,6 +360,11 @@ corm_pool_acquire(corm_pool_t* pool, corm_t** out_db)
     }
     pool->acquiring++;
 
+    clockid_t       wait_clk = pool->cond_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME;
+    bool            has_deadline = pool->config.timeout_ms > 0;
+    struct timespec deadline =
+        has_deadline ? pool_deadline_ms(wait_clk, pool->config.timeout_ms) : (struct timespec){0};
+
 retry_acquire_locked:
     /* Abort if pool is shutting down */
     if (atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
@@ -309,35 +373,29 @@ retry_acquire_locked:
         return CORM_ERR_GENERIC;
     }
 
+    bool waiting = false;
     while (!pool->idle_head && pool->config.max_open_conns > 0 &&
            pool->current_open >= pool->config.max_open_conns) {
-        if (pool->config.timeout_ms > 0) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            int64_t add_sec = pool->config.timeout_ms / 1000;
-            int64_t add_nsec = (pool->config.timeout_ms % 1000) * 1000000;
-            if (ts.tv_nsec >= 1000000000L - add_nsec) {
-                add_sec += 1;
-                ts.tv_nsec -= (1000000000L - add_nsec);
-            } else {
-                ts.tv_nsec += add_nsec;
+        if (!waiting) {
+            atomic_fetch_add_explicit(&pool->waiter_count, 1, memory_order_relaxed);
+            waiting = true;
+        }
+        if (has_deadline) {
+            if (pool_deadline_expired(wait_clk, &deadline)) {
+                atomic_fetch_sub_explicit(&pool->waiter_count, 1, memory_order_relaxed);
+                pool_acquiring_dec_locked(pool);
+                pthread_mutex_unlock(&pool->lock);
+                return CORM_ERR_TIMEOUT;
             }
-            /* Clamp deadline cleanly (~100 years max) to prevent time_t signed overflow */
-            const int64_t max_delta_sec = 3153600000LL;
-            if (add_sec > max_delta_sec || (int64_t)ts.tv_sec > INT64_MAX - max_delta_sec) {
-                ts.tv_sec = (time_t)((int64_t)ts.tv_sec <= INT64_MAX - max_delta_sec
-                                         ? (int64_t)ts.tv_sec + max_delta_sec
-                                         : INT64_MAX);
-            } else {
-                ts.tv_sec = (time_t)((int64_t)ts.tv_sec + add_sec);
-            }
-            int rc = pthread_cond_timedwait(&pool->cond, &pool->lock, &ts);
+            int rc = pthread_cond_timedwait(&pool->cond, &pool->lock, &deadline);
             if (rc == ETIMEDOUT && !pool->idle_head) {
+                atomic_fetch_sub_explicit(&pool->waiter_count, 1, memory_order_relaxed);
                 pool_acquiring_dec_locked(pool);
                 pthread_mutex_unlock(&pool->lock);
                 return CORM_ERR_TIMEOUT;
             }
             if (rc != 0 && rc != ETIMEDOUT && !pool->idle_head) {
+                atomic_fetch_sub_explicit(&pool->waiter_count, 1, memory_order_relaxed);
                 pool_acquiring_dec_locked(pool);
                 pthread_mutex_unlock(&pool->lock);
                 return CORM_ERR_GENERIC;
@@ -347,10 +405,14 @@ retry_acquire_locked:
         }
         /* Re-check shutdown after waking */
         if (atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
+            atomic_fetch_sub_explicit(&pool->waiter_count, 1, memory_order_relaxed);
             pool_acquiring_dec_locked(pool);
             pthread_mutex_unlock(&pool->lock);
             return CORM_ERR_GENERIC;
         }
+    }
+    if (waiting) {
+        atomic_fetch_sub_explicit(&pool->waiter_count, 1, memory_order_relaxed);
     }
 
     if (pool->idle_head) {
@@ -430,6 +492,10 @@ retry_acquire_locked:
     do {
         err = corm_open_with_config(pool->dsn, pool->config, &db);
         if (err == CORM_OK) {
+            break;
+        }
+        if (has_deadline && pool_deadline_expired(wait_clk, &deadline)) {
+            err = CORM_ERR_TIMEOUT;
             break;
         }
         corm_retry_sleep(50000000);
@@ -550,34 +616,35 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
         return CORM_OK;
     }
 
-    int64_t           now_ms = 0;
-    corm_pool_node_t* stale_list = NULL;
-
-    while (pool->idle_head) {
+    /* Scan the full idle list so stale tail entries are never stranded behind newer head nodes. */
+    int64_t            now_ms = 0;
+    corm_pool_node_t*  stale_list = NULL;
+    corm_pool_node_t** pp = &pool->idle_head;
+    while (*pp && (pool->config.conn_max_lifetime_ms > 0 || pool->config.idle_timeout_ms > 0)) {
         if (now_ms == 0) {
             struct timespec ts;
             clock_gettime(CLOCK_MONOTONIC, &ts);
             now_ms = (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
         }
-        corm_pool_node_t* head = pool->idle_head;
+        corm_pool_node_t* cur = *pp;
         bool              stale = false;
         if (pool->config.conn_max_lifetime_ms > 0 &&
-            now_ms - head->created_at_ms >= pool->config.conn_max_lifetime_ms) {
+            now_ms - cur->created_at_ms >= pool->config.conn_max_lifetime_ms) {
             stale = true;
         }
         if (!stale && pool->config.idle_timeout_ms > 0 &&
-            now_ms - head->last_used_at_ms >= pool->config.idle_timeout_ms) {
+            now_ms - cur->last_used_at_ms >= pool->config.idle_timeout_ms) {
             stale = true;
         }
-        if (!stale) {
-            break;
+        if (stale) {
+            *pp = cur->next;
+            pool->idle_count--;
+            pool->current_open--;
+            cur->next = stale_list;
+            stale_list = cur;
+        } else {
+            pp = &cur->next;
         }
-
-        pool->idle_head = head->next;
-        pool->idle_count--;
-        pool->current_open--;
-        head->next = stale_list;
-        stale_list = head;
     }
 
     /* Enforce max_idle_conns: close excess connections instead of enqueueing */

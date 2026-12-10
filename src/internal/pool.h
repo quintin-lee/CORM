@@ -13,13 +13,14 @@ typedef struct corm_pool_node {
 } corm_pool_node_t;
 
 struct corm_pool {
-    char          dsn[512];
+    char*         dsn;
     corm_config_t config;
 
     /* ── Metrics (thread-safe, lock-free reads) ── */
     atomic_int
         total_count; /**< Total open connections (incremented at open, decremented at close) */
     atomic_int active_count; /**< Connections currently acquired by callers */
+    atomic_int waiter_count; /**< Threads currently blocked waiting for a connection */
 
     /* ── Shared state (protected by lock) ── */
     int               current_open;
@@ -31,6 +32,7 @@ struct corm_pool {
     pthread_cond_t    cond;
     pthread_cond_t    health_cond;
     pthread_cond_t    drain_cond; /**< Signaled when acquiring drops to 0 during destroy */
+    bool              cond_monotonic;
     int               acquiring;  /**< Threads currently inside corm_pool_acquire() */
 
     /* ── Health checker ── */
