@@ -74,6 +74,7 @@ test_build_sqlite_upsert(void)
     corm_strbuf_init(&mock.set_clause);
     corm_strbuf_init(&mock.conflict_cols);
     corm_strbuf_init(&mock.conflict_action);
+    corm_strbuf_init(&mock.last_build_sql);
     corm_strbuf_append(&mock.conflict_cols, "name");
     corm_strbuf_append(&mock.conflict_action, "DO NOTHING");
 
@@ -92,6 +93,7 @@ test_build_sqlite_upsert(void)
     corm_strbuf_free(&mock.set_clause);
     corm_strbuf_free(&mock.conflict_cols);
     corm_strbuf_free(&mock.conflict_action);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
@@ -112,6 +114,7 @@ test_build_sqlite_upsert_update(void)
     corm_strbuf_init(&mock.set_clause);
     corm_strbuf_init(&mock.conflict_cols);
     corm_strbuf_init(&mock.conflict_action);
+    corm_strbuf_init(&mock.last_build_sql);
     corm_strbuf_append(&mock.conflict_cols, "name");
     corm_strbuf_append(&mock.conflict_action,
                        "DO UPDATE SET age=excluded.age, score=excluded.score");
@@ -132,6 +135,7 @@ test_build_sqlite_upsert_update(void)
     corm_strbuf_free(&mock.set_clause);
     corm_strbuf_free(&mock.conflict_cols);
     corm_strbuf_free(&mock.conflict_action);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
@@ -152,6 +156,7 @@ test_build_pg_upsert(void)
     corm_strbuf_init(&mock.set_clause);
     corm_strbuf_init(&mock.conflict_cols);
     corm_strbuf_init(&mock.conflict_action);
+    corm_strbuf_init(&mock.last_build_sql);
     corm_strbuf_append(&mock.conflict_cols, "name");
     corm_strbuf_append(&mock.conflict_action,
                        "DO UPDATE SET age=excluded.age, score=excluded.score");
@@ -175,6 +180,7 @@ test_build_pg_upsert(void)
     corm_strbuf_free(&mock.set_clause);
     corm_strbuf_free(&mock.conflict_cols);
     corm_strbuf_free(&mock.conflict_action);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
@@ -195,6 +201,7 @@ test_build_mysql_upsert(void)
     corm_strbuf_init(&mock.set_clause);
     corm_strbuf_init(&mock.conflict_cols);
     corm_strbuf_init(&mock.conflict_action);
+    corm_strbuf_init(&mock.last_build_sql);
     corm_strbuf_append(&mock.conflict_cols, "name");
     corm_strbuf_append(&mock.conflict_action, "age=VALUES(age), score=VALUES(score)");
 
@@ -216,6 +223,7 @@ test_build_mysql_upsert(void)
     corm_strbuf_free(&mock.set_clause);
     corm_strbuf_free(&mock.conflict_cols);
     corm_strbuf_free(&mock.conflict_action);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
@@ -236,6 +244,7 @@ test_build_no_upsert(void)
     corm_strbuf_init(&mock.set_clause);
     corm_strbuf_init(&mock.conflict_cols);
     corm_strbuf_init(&mock.conflict_action);
+    corm_strbuf_init(&mock.last_build_sql);
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
@@ -253,6 +262,7 @@ test_build_no_upsert(void)
     corm_strbuf_free(&mock.set_clause);
     corm_strbuf_free(&mock.conflict_cols);
     corm_strbuf_free(&mock.conflict_action);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
@@ -377,6 +387,7 @@ test_upsert_clear(void)
     memset(&mock, 0, sizeof(mock));
     corm_strbuf_init(&mock.conflict_cols);
     corm_strbuf_init(&mock.conflict_action);
+    corm_strbuf_init(&mock.last_build_sql);
     corm_strbuf_append(&mock.conflict_cols, "name");
     corm_strbuf_append(&mock.conflict_action, "DO NOTHING");
 
@@ -386,6 +397,7 @@ test_upsert_clear(void)
 
     corm_strbuf_free(&mock.conflict_cols);
     corm_strbuf_free(&mock.conflict_action);
+    corm_strbuf_free(&mock.last_build_sql);
     PASS();
 }
 
