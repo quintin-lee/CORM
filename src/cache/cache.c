@@ -20,6 +20,18 @@ cache_now_ms(void)
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 
+static inline int64_t
+cache_add_ttl_ms(int64_t now, int64_t ttl_ms)
+{
+    if (ttl_ms <= 0) {
+        return 0;
+    }
+    if (now > 0 && ttl_ms > INT64_MAX - now) {
+        return INT64_MAX;
+    }
+    return now + ttl_ms;
+}
+
 /* ── Lock token generator (128-bit CSPRNG hex, fail-closed) ── */
 
 static bool
@@ -261,7 +273,7 @@ mem_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_m
     }
 
     int64_t now = cache_now_ms();
-    int64_t exp = ttl_ms > 0 ? now + ttl_ms : 0;
+    int64_t exp = cache_add_ttl_ms(now, ttl_ms);
 
     pthread_mutex_lock(&mc->mu);
     mem_prune_expired_kv_tail(mc, now);
@@ -426,7 +438,7 @@ mem_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
     }
     nl->key = kcopy;
     snprintf(nl->token, sizeof(nl->token), "%s", token);
-    nl->expires_at_ms = now + ttl_ms;
+    nl->expires_at_ms = cache_add_ttl_ms(now, ttl_ms);
     nl->next = mc->lock_head;
     mc->lock_head = nl;
     pthread_mutex_unlock(&mc->mu);
@@ -473,7 +485,7 @@ mem_lock_renew(void* impl, const char* key, const char* token, int64_t ttl_ms)
                 pthread_mutex_unlock(&mc->mu);
                 return CORM_ERR_LOCK;
             }
-            l->expires_at_ms = now + ttl_ms;
+            l->expires_at_ms = cache_add_ttl_ms(now, ttl_ms);
             pthread_mutex_unlock(&mc->mu);
             return CORM_OK;
         }

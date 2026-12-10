@@ -508,6 +508,33 @@ test_sec52_mem_incr_bounds(void)
     printf("PASS\n");
 }
 
+static void
+test_sec54_ttl_saturating_add(void)
+{
+    printf("  TEST: [SEC-54] cache & lock TTL saturating int64 add ... ");
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+
+    /* Huge TTL must saturate instead of wrapping negative (instant expiry / UB) */
+    assert(corm_cache_set(cache, "ttl_max", "alive", 5, INT64_MAX) == CORM_OK);
+    void*  v = NULL;
+    size_t l = 0;
+    assert(corm_cache_get(cache, "ttl_max", &v, &l) == CORM_OK);
+    assert(l == 5 && memcmp(v, "alive", 5) == 0);
+    corm_free(v);
+
+    corm_lock_token_t tok = {0};
+    assert(corm_lock_acquire(cache, "lock:max", INT64_MAX, &tok) == CORM_OK);
+    assert(corm_lock_renew(cache, &tok, INT64_MAX) == CORM_OK);
+    /* Still locked (did not expire immediately) */
+    corm_lock_token_t tok2 = {0};
+    assert(corm_lock_acquire(cache, "lock:max", 1000, &tok2) == CORM_ERR_LOCK);
+    assert(corm_lock_release(cache, &tok) == CORM_OK);
+
+    corm_cache_close(cache);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -518,6 +545,7 @@ main(void)
     test_memory_lru_eviction();
     test_cache_sec43_concurrency();
     test_sec52_mem_incr_bounds();
+    test_sec54_ttl_saturating_add();
     printf("\nAll cache & lock tests passed!\n");
     return 0;
 }
