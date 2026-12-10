@@ -42,11 +42,15 @@ typedef struct {
     bool sanitize_errors;      /**< Redact string literals in error SQL messages
                                 * when true (prevents leaking sensitive data via
                                 * corm_get_error()) */
+    int  max_query_complexity; /**< Max query complexity (0 = default 64).
+                                * Limits WHERE expression depth, JOIN count,
+                                * subquery nesting to prevent DoS. */
 } corm_config_t;
 
 /** Default config: max_open=0, max_idle=2, lifetime=0, idle_timeout=0,
- * timeout=30000ms, verbose=false, sanitize_errors=false */
-#define CORM_DEFAULT_CONFIG {0, 2, 0, 0, 30000, false, 0, false}
+ * timeout=30000ms, verbose=false, sanitize_errors=false,
+ * max_query_complexity=64 */
+#define CORM_DEFAULT_CONFIG {0, 2, 0, 0, 30000, false, 0, false, 64}
 
 #ifdef __cplusplus
 }

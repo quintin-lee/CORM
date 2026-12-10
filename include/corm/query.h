@@ -70,6 +70,9 @@ struct corm_query {
                               none. Supported: SQLite 3.35+, PostgreSQL. */
     corm_err_t    build_err;        /**< Sticky builder error (fail-closed in corm_build_sql) */
     int           expr_bound_count; /**< Tail params bound by expr_where on last build */
+    int           query_depth;      /**< Current WHERE expression nesting depth */
+    int           join_count;       /**< Number of JOIN clauses */
+    int           subquery_count;   /**< Number of subqueries detected */
 };
 typedef struct corm_query corm_query_t;
 

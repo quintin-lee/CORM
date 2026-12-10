@@ -739,6 +739,9 @@ corm_query_reset(corm_query_t* q)
     q->expr_where = NULL;
     q->expr_bound_count = 0;
     q->build_err = CORM_OK;
+    q->query_depth = 0;
+    q->join_count = 0;
+    q->subquery_count = 0;
 }
 
 corm_query_t*
@@ -801,6 +804,32 @@ corm_query_or_where(corm_query_t* q, const char* condition)
     return q;
 }
 
+/* Recursively compute the maximum nesting depth of an expression tree.
+ * Returns 1 for a leaf node, 1 + max(child depths) for internal nodes. */
+static int
+expr_depth(const corm_expr_t* e)
+{
+    if (!e) {
+        return 0;
+    }
+    int d = 1;
+    switch (e->type) {
+    case CORM_EXPR_BINOP:
+        d = 1 + (expr_depth(e->data.bin.left) > expr_depth(e->data.bin.right)
+                     ? expr_depth(e->data.bin.left)
+                     : expr_depth(e->data.bin.right));
+        break;
+    case CORM_EXPR_UNOP:
+    case CORM_EXPR_NOT:
+        d = 1 + expr_depth(e->data.unop.operand);
+        break;
+    default:
+        /* Leaf: COLUMN, LITERAL, PARAM, etc. */
+        break;
+    }
+    return d;
+}
+
 corm_query_t*
 corm_query_where_expr(corm_query_t* q, corm_expr_t* expr)
 {
@@ -812,6 +841,14 @@ corm_query_where_expr(corm_query_t* q, corm_expr_t* expr)
         query_set_err(q, CORM_ERR_NULL);
         return q;
     }
+    int max_depth = q->db->config.max_query_complexity > 0 ?
+                    q->db->config.max_query_complexity : 64;
+    if (expr_depth(expr) > max_depth) {
+        corm_expr_free(expr);
+        query_set_err(q, CORM_ERR_BOUNDS);
+        return q;
+    }
+    q->query_depth = expr_depth(expr);
     corm_query_drop_expr_params(q);
     corm_expr_free(q->expr_where);
     q->expr_where = expr;
@@ -829,6 +866,18 @@ corm_query_or_where_expr(corm_query_t* q, corm_expr_t* expr)
     }
     if (!expr) {
         query_set_err(q, CORM_ERR_NULL);
+        return q;
+    }
+    int max_depth = q->db->config.max_query_complexity > 0 ?
+                    q->db->config.max_query_complexity : 64;
+    int new_depth = q->expr_where
+                        ? (1 + (expr_depth(q->expr_where) > expr_depth(expr)
+                                   ? expr_depth(q->expr_where)
+                                   : expr_depth(expr)))
+                        : expr_depth(expr);
+    if (new_depth > max_depth) {
+        corm_expr_free(expr);
+        query_set_err(q, CORM_ERR_BOUNDS);
         return q;
     }
     corm_query_drop_expr_params(q);
@@ -1123,6 +1172,13 @@ corm_query_join(corm_query_t* q, const char* join_clause)
         query_set_err(q, CORM_ERR_TYPE);
         return q;
     }
+    int max_join = q->db->config.max_query_complexity > 0 ?
+                   q->db->config.max_query_complexity : 64;
+    if (q->join_count >= max_join) {
+        query_set_err(q, CORM_ERR_BOUNDS);
+        return q;
+    }
+    q->join_count++;
     if (q->joins.len > 0 && !query_append_str(q, &q->joins, " ")) {
         return q;
     }
