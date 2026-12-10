@@ -803,6 +803,7 @@ corm_query_where_expr(corm_query_t* q, corm_expr_t* expr)
         query_set_err(q, CORM_ERR_NULL);
         return q;
     }
+    corm_query_drop_expr_params(q);
     corm_expr_free(q->expr_where);
     q->expr_where = expr;
     corm_strbuf_clear(&q->where);
@@ -820,6 +821,7 @@ corm_query_or_where_expr(corm_query_t* q, corm_expr_t* expr)
         query_set_err(q, CORM_ERR_NULL);
         return q;
     }
+    corm_query_drop_expr_params(q);
     if (q->expr_where) {
         corm_expr_t* combined = corm_expr_or(q->expr_where, expr);
         /* corm_expr_or adopts both inputs (frees them on alloc failure),

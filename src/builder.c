@@ -109,65 +109,17 @@ append_with_placeholders(corm_strbuf_t*      sql,
     return CORM_OK;
 }
 
-/* Count placeholders an expression tree will bind (must match
- * corm_expr_bind_params: one param per non-null TEXT/STRING/JSON/JSONB/BLOB). */
-static int
-count_expr_params(const corm_expr_t* e, int depth)
+/* Re-bind expression-tree WHERE tail params without disturbing earlier non-expr params. */
+static corm_err_t
+rebind_expr_where(corm_query_t* q)
 {
-    if (!e) {
-        return 0;
+    corm_query_drop_expr_params(q);
+    int bound = corm_expr_bind_params(q->expr_where, q);
+    if (bound < 0) {
+        return CORM_ERR_NOMEM;
     }
-    if (depth > CORM_EXPR_MAX_DEPTH) {
-        return -1;
-    }
-    switch (e->type) {
-    case CORM_EXPR_COLUMN:
-        return 0;
-    case CORM_EXPR_LITERAL: {
-        const corm_value_t* v = &e->data.lit.value;
-        if (v->is_null) {
-            return 0;
-        }
-        return (v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
-                v->type == CORM_JSONB || v->type == CORM_BLOB)
-                   ? 1
-                   : 0;
-    }
-    case CORM_EXPR_LIST: {
-        int total = 0;
-        for (int i = 0; i < e->data.list.count; i++) {
-            const corm_value_t* v = &e->data.list.items[i];
-            if (!v->is_null &&
-                (v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
-                 v->type == CORM_JSONB || v->type == CORM_BLOB)) {
-                total++;
-            }
-        }
-        return total;
-    }
-    case CORM_EXPR_BINOP: {
-        int lc = count_expr_params(e->data.bin.left, depth + 1);
-        int rc = count_expr_params(e->data.bin.right, depth + 1);
-        if (lc < 0 || rc < 0) {
-            return -1;
-        }
-        return lc + rc;
-    }
-    case CORM_EXPR_UNOP:
-    case CORM_EXPR_NOT:
-        return count_expr_params(e->data.unop.operand, depth + 1);
-    }
-    return 0;
-}
-
-static void
-drop_tail_params(corm_query_t* q, int n)
-{
-    while (n > 0 && q->param_count > 0) {
-        corm_value_t* v = &q->params[--q->param_count];
-        corm_param_free(v);
-        n--;
-    }
+    q->expr_bound_count = bound;
+    return CORM_OK;
 }
 
 static const corm_field_t*
@@ -222,14 +174,7 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                 SQL_TRY(qident(sql, bt, sd->name));
                 SQL_TRY(corm_strbuf_append(sql, " IS NULL"));
             }
-            int expr_params = count_expr_params(q->expr_where, 0);
-            if (expr_params < 0) {
-                return CORM_ERR_BOUNDS;
-            }
-            drop_tail_params(q, expr_params);
-            if (corm_expr_bind_params(q->expr_where, q) < 0) {
-                return CORM_ERR_NOMEM;
-            }
+            SQL_TRY(rebind_expr_where(q));
         } else if (q->where.len > 0) {
             SQL_TRY(corm_strbuf_append(sql, " WHERE "));
             if (sd) {
@@ -399,16 +344,7 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             if (q->expr_where) {
                 int pi = where_offset;
                 SQL_TRY(corm_expr_render(q->expr_where, sql, bt, &pi));
-                int expr_params = count_expr_params(q->expr_where, 0);
-                if (expr_params < 0) {
-                    return CORM_ERR_BOUNDS;
-                }
-                if (expr_params > 0 && q->param_count >= where_offset + expr_params) {
-                    drop_tail_params(q, expr_params);
-                }
-                if (corm_expr_bind_params(q->expr_where, q) < 0) {
-                    return CORM_ERR_NOMEM;
-                }
+                SQL_TRY(rebind_expr_where(q));
             } else {
                 SQL_TRY(
                     append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), where_offset));
@@ -430,14 +366,7 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             SQL_TRY(corm_strbuf_append(sql, " WHERE "));
             int pi = 0;
             SQL_TRY(corm_expr_render(q->expr_where, sql, bt, &pi));
-            int expr_params = count_expr_params(q->expr_where, 0);
-            if (expr_params < 0) {
-                return CORM_ERR_BOUNDS;
-            }
-            drop_tail_params(q, expr_params);
-            if (corm_expr_bind_params(q->expr_where, q) < 0) {
-                return CORM_ERR_NOMEM;
-            }
+            SQL_TRY(rebind_expr_where(q));
         } else if (q->where.len > 0) {
             SQL_TRY(corm_strbuf_append(sql, " WHERE "));
             SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), 0));

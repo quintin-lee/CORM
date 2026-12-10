@@ -1884,6 +1884,76 @@ test_sec56_negative_limit_offset(void)
     printf("PASS\n");
 }
 
+static void
+test_sec57_expr_bound_count(void)
+{
+    printf("  TEST: [SEC-57] Track expr_bound_count across rebuild & reuse ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_field_t fields[] = {
+        {.name = "id", .type = CORM_INT64, .flags = CORM_FLAG_PRIMARY},
+        {.name = "name", .type = CORM_STRING},
+        {.name = "role", .type = CORM_STRING},
+    };
+    corm_model_t model = {
+        .table_name = "sec57_users",
+        .fields = fields,
+        .field_count = 3,
+        .struct_size = 64,
+    };
+
+    /* UPDATE: SET param + expr_where must preserve SET param across repeated builds */
+    corm_query_t* q = corm_query_new(db, &model);
+    q->op = CORM_OP_UPDATE;
+    corm_query_set(q, "name", (corm_value_t){.type = CORM_STRING, .v.s = "alice"});
+    corm_query_where_expr(q, corm_expr_eq(corm_expr_column("role"), corm_expr_text("admin")));
+    assert(q->param_count == 1 && q->expr_bound_count == 0);
+
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    corm_strbuf_free(&sql);
+    assert(q->param_count == 2 && q->expr_bound_count == 1);
+    assert(strcmp(q->params[0].v.s, "alice") == 0);
+    assert(strcmp(q->params[1].v.s, "admin") == 0);
+
+    /* Second build must not duplicate or eat SET param */
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    corm_strbuf_free(&sql);
+    assert(q->param_count == 2 && q->expr_bound_count == 1);
+    assert(strcmp(q->params[0].v.s, "alice") == 0);
+    assert(strcmp(q->params[1].v.s, "admin") == 0);
+
+    /* Replacing where_expr drops only the previous expr_where tail param */
+    corm_query_where_expr(q, corm_expr_eq(corm_expr_column("role"), corm_expr_text("user")));
+    assert(q->param_count == 1 && q->expr_bound_count == 0);
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    corm_strbuf_free(&sql);
+    assert(q->param_count == 2 && q->expr_bound_count == 1);
+    assert(strcmp(q->params[0].v.s, "alice") == 0);
+    assert(strcmp(q->params[1].v.s, "user") == 0);
+
+    corm_query_free(q);
+
+    /* SELECT with manual preceding bind + expr_where must not drop manual param on first build */
+    corm_query_t* qs = corm_query_new(db, &model);
+    corm_query_bind(qs, (corm_value_t){.type = CORM_STRING, .v.s = "manual_tag"});
+    corm_query_where_expr(qs, corm_expr_eq(corm_expr_column("role"), corm_expr_text("guest")));
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(qs, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    corm_strbuf_free(&sql);
+    assert(qs->param_count == 2 && qs->expr_bound_count == 1);
+    assert(strcmp(qs->params[0].v.s, "manual_tag") == 0);
+    assert(strcmp(qs->params[1].v.s, "guest") == 0);
+    corm_query_free(qs);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1926,6 +1996,7 @@ main(void)
     test_sec51_mysql_tls_dsn();
     test_sec53_redis_keyspace_separation();
     test_sec56_negative_limit_offset();
+    test_sec57_expr_bound_count();
 
     printf("All security tests passed!\n");
     return 0;

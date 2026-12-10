@@ -382,6 +382,21 @@ corm_param_free(corm_value_t* val)
     }
 }
 
+/** Drop previously bound expression-tree tail parameters tracked on q. */
+static inline void
+corm_query_drop_expr_params(corm_query_t* q)
+{
+    if (!q) {
+        return;
+    }
+    while (q->expr_bound_count > 0 && q->param_count > 0) {
+        corm_value_t* v = &q->params[--q->param_count];
+        corm_param_free(v);
+        q->expr_bound_count--;
+    }
+    q->expr_bound_count = 0;
+}
+
 /** Validate string/blob parameter lengths and NULL data pointers against
  *  backend-specific integer narrowing bounds before driver binding. */
 static inline corm_err_t

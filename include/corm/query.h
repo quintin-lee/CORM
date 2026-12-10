@@ -66,9 +66,10 @@ struct corm_query {
                           "ON DUPLICATE KEY UPDATE ..." (dialect-raw) */
 
     /* ── RETURNING clause ── */
-    corm_strbuf_t returning; /**< RETURNING columns (e.g. "id", "*"). Empty =
+    corm_strbuf_t returning;        /**< RETURNING columns (e.g. "id", "*"). Empty =
                               none. Supported: SQLite 3.35+, PostgreSQL. */
-    corm_err_t    build_err; /**< Sticky builder error (fail-closed in corm_build_sql) */
+    corm_err_t    build_err;        /**< Sticky builder error (fail-closed in corm_build_sql) */
+    int           expr_bound_count; /**< Tail params bound by expr_where on last build */
 };
 typedef struct corm_query corm_query_t;
 
