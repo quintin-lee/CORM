@@ -524,6 +524,17 @@ corm_future_cancel(corm_future_t* future)
         return CORM_OK; /* already done, nothing to cancel */
     }
     future->canceled = 1;
+    /* If a query is in flight, ask the backend to interrupt it */
+    if (future->query_copy && future->query_copy->db && future->query_copy->db->backend &&
+        future->query_copy->db->backend->interrupt) {
+        corm_t* db = future->query_copy->db;
+        /* Unlock future->lock before calling backend interrupt to avoid
+         * potential deadlock if the backend callback tries to acquire
+         * db->backend_lock which may be held by the worker thread. */
+        pthread_mutex_unlock(&future->lock);
+        db->backend->interrupt(db);
+        pthread_mutex_lock(&future->lock);
+    }
     pthread_cond_broadcast(&future->cond);
     pthread_mutex_unlock(&future->lock);
     return CORM_OK;

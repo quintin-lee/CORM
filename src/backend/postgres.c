@@ -1425,6 +1425,7 @@ static corm_backend_t postgres_backend = {
     .exec2 = pg_exec2,
     .create_index = pg_create_index,
     .drop_index = pg_drop_index,
+    .interrupt = NULL,
 };
 
 __attribute__((constructor)) static void

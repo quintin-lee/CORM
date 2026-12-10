@@ -136,6 +136,14 @@ typedef struct corm_backend {
                                unsigned int flags); /**< Implemented by all in-tree backends;
                                                      * NULL falls back to SQL builder in core. */
     corm_err_t (*drop_index)(struct corm* db, const char* table, const char* name);
+
+    /* ── Optional async cancel support ── */
+    /** Interrupt a currently executing query on this backend. Called from
+     * corm_future_cancel() when a query is in flight. Must be thread-safe and
+     * non-blocking. May be NULL if the backend does not support cancellation.
+     * Invoked with db->backend_lock NOT held; the implementation must acquire
+     * any backend-specific locks it needs. */
+    void (*interrupt)(struct corm* db);
 } corm_backend_t;
 
 #ifdef __cplusplus

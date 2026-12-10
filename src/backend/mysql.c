@@ -1931,6 +1931,7 @@ static corm_backend_t mysql_backend = {
     .exec2 = mysql_exec2,
     .create_index = mysql_create_index,
     .drop_index = mysql_drop_index,
+    .interrupt = NULL,
 };
 
 __attribute__((constructor)) static void

@@ -299,6 +299,16 @@ sqlite_close(corm_t* db)
     return CORM_OK;
 }
 
+/* Interrupt a currently executing SQLite query. Thread-safe and non-blocking. */
+static void
+sqlite_interrupt(corm_t* db)
+{
+    if (!db || !db->conn) {
+        return;
+    }
+    sqlite3_interrupt((sqlite3*)db->conn);
+}
+
 static corm_err_t
 sqlite_ping(corm_t* db)
 {
@@ -1136,6 +1146,7 @@ static corm_backend_t sqlite3_backend = {
     .exec2 = sqlite_exec2,
     .create_index = sqlite_create_index,
     .drop_index = sqlite_drop_index,
+    .interrupt = sqlite_interrupt,
 };
 
 /* Constructor — auto-register on load */
