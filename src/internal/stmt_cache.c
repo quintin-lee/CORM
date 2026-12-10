@@ -254,6 +254,32 @@ corm_stmt_cache_remove(corm_stmt_cache_t* cache, const char* sql)
 }
 
 void
+corm_stmt_cache_clear(corm_stmt_cache_t* cache)
+{
+    if (!cache) {
+        return;
+    }
+    pthread_mutex_lock(&cache->lock);
+    corm_stmt_entry_t* curr = cache->head;
+    void (*destroy_fn)(void*) = cache->entry_destroy_fn;
+    cache->head = NULL;
+    cache->tail = NULL;
+    cache->size = 0;
+    memset(cache->buckets, 0, sizeof(cache->buckets));
+    pthread_mutex_unlock(&cache->lock);
+
+    while (curr) {
+        corm_stmt_entry_t* next = curr->next;
+        if (destroy_fn && curr->stmt) {
+            destroy_fn(curr->stmt);
+        }
+        free(curr->sql);
+        free(curr);
+        curr = next;
+    }
+}
+
+void
 corm_stmt_cache_destroy(corm_stmt_cache_t* cache)
 {
     if (!cache) {

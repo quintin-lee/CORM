@@ -31,6 +31,7 @@ void       corm_stmt_cache_set_destroy_fn(corm_stmt_cache_t* cache, void (*fn)(v
 void*      corm_stmt_cache_get(corm_stmt_cache_t* cache, const char* sql);
 corm_err_t corm_stmt_cache_put(corm_stmt_cache_t* cache, const char* sql, void* stmt);
 void*      corm_stmt_cache_remove(corm_stmt_cache_t* cache, const char* sql);
+void       corm_stmt_cache_clear(corm_stmt_cache_t* cache);
 void       corm_stmt_cache_destroy(corm_stmt_cache_t* cache);
 
 #endif /* CORM_STMT_CACHE_H */

@@ -338,22 +338,92 @@ corm_pg_oid_to_corm_type(unsigned int pgtype)
 
 typedef struct {
     PGconn* conn;
-    char*   name;
+    char**  pending_dealloc;
+    int     pending_count;
+    int     pending_cap;
+} pg_conn_t;
+
+typedef struct {
+    pg_conn_t* pconn;
+    char*      name;
 } pg_cached_stmt_t;
 
 static _Atomic uint64_t g_pg_stmt_seq = 0;
 
 static void
-pg_deallocate_stmt_name(PGconn* conn, const char* name)
+pg_queue_pending_dealloc(pg_conn_t* pconn, const char* name)
 {
-    if (conn && name && PQstatus(conn) == CONNECTION_OK &&
-        PQtransactionStatus(conn) != PQTRANS_INERROR) {
+    if (!pconn || !name || pconn->pending_count >= 1024) {
+        return;
+    }
+    if (pconn->pending_count >= pconn->pending_cap) {
+        int    ncap = pconn->pending_cap > 0 ? pconn->pending_cap * 2 : 16;
+        char** tmp = (char**)corm_realloc(pconn->pending_dealloc, (size_t)ncap * sizeof(char*));
+        if (!tmp) {
+            return;
+        }
+        pconn->pending_dealloc = tmp;
+        pconn->pending_cap = ncap;
+    }
+    char* copy = corm_strdup(name);
+    if (!copy) {
+        return;
+    }
+    pconn->pending_dealloc[pconn->pending_count++] = copy;
+}
+
+static void
+pg_flush_pending_dealloc(pg_conn_t* pconn)
+{
+    if (!pconn || !pconn->conn || pconn->pending_count == 0) {
+        return;
+    }
+    if (PQstatus(pconn->conn) != CONNECTION_OK ||
+        PQtransactionStatus(pconn->conn) == PQTRANS_INERROR) {
+        return;
+    }
+    for (int i = 0; i < pconn->pending_count; i++) {
         char dealloc[96];
-        snprintf(dealloc, sizeof(dealloc), "DEALLOCATE %s", name);
-        PGresult* dr = PQexec(conn, dealloc);
+        snprintf(dealloc, sizeof(dealloc), "DEALLOCATE %s", pconn->pending_dealloc[i]);
+        PGresult* dr = PQexec(pconn->conn, dealloc);
         if (dr) {
             PQclear(dr);
         }
+        corm_free(pconn->pending_dealloc[i]);
+    }
+    pconn->pending_count = 0;
+}
+
+static void
+pg_free_pending_dealloc(pg_conn_t* pconn)
+{
+    if (!pconn) {
+        return;
+    }
+    for (int i = 0; i < pconn->pending_count; i++) {
+        corm_free(pconn->pending_dealloc[i]);
+    }
+    corm_free(pconn->pending_dealloc);
+    pconn->pending_dealloc = NULL;
+    pconn->pending_count = 0;
+    pconn->pending_cap = 0;
+}
+
+static void
+pg_deallocate_stmt_name(pg_conn_t* pconn, const char* name)
+{
+    if (!pconn || !pconn->conn || !name || PQstatus(pconn->conn) != CONNECTION_OK) {
+        return;
+    }
+    if (PQtransactionStatus(pconn->conn) == PQTRANS_INERROR) {
+        pg_queue_pending_dealloc(pconn, name);
+        return;
+    }
+    char dealloc[96];
+    snprintf(dealloc, sizeof(dealloc), "DEALLOCATE %s", name);
+    PGresult* dr = PQexec(pconn->conn, dealloc);
+    if (dr) {
+        PQclear(dr);
     }
 }
 
@@ -364,21 +434,46 @@ pg_destroy_cached_stmt(void* p)
     if (!entry) {
         return;
     }
-    pg_deallocate_stmt_name(entry->conn, entry->name);
+    pg_deallocate_stmt_name(entry->pconn, entry->name);
     corm_free(entry->name);
     corm_free(entry);
 }
 
+static void
+pg_handle_exec_failure(corm_t* db, pg_conn_t* pconn, PGresult* pgres, const char* sql)
+{
+    const char* sqlstate = pgres ? PQresultErrorField(pgres, PG_DIAG_SQLSTATE) : NULL;
+    if (PQstatus(pconn->conn) != CONNECTION_OK || (sqlstate && strncmp(sqlstate, "08", 2) == 0)) {
+        corm_stmt_cache_clear(db->stmt_cache);
+        return;
+    }
+    if (sql) {
+        void* evicted = corm_stmt_cache_remove(db->stmt_cache, sql);
+        if (evicted) {
+            pg_cached_stmt_t* entry = (pg_cached_stmt_t*)evicted;
+            if (sqlstate && strcmp(sqlstate, "26000") == 0) {
+                /* Server reports prepared statement does not exist; skip DEALLOCATE */
+                corm_free(entry->name);
+                corm_free(entry);
+            } else {
+                pg_destroy_cached_stmt(entry);
+            }
+        }
+    }
+}
+
 static corm_err_t
 pg_get_or_prepare_stmt(
-    corm_t* db, PGconn* handle, const char* sql, int param_count, const char** out_name)
+    corm_t* db, pg_conn_t* pconn, const char* sql, int param_count, const char** out_name)
 {
+    pg_flush_pending_dealloc(pconn);
     pg_cached_stmt_t* cached = (pg_cached_stmt_t*)corm_stmt_cache_get(db->stmt_cache, sql);
     if (cached) {
         *out_name = cached->name;
         return CORM_OK;
     }
 
+    PGconn*  handle = pconn->conn;
     uint64_t seq = atomic_fetch_add_explicit(&g_pg_stmt_seq, 1, memory_order_relaxed) + 1;
     char     stmt_name[64];
     snprintf(stmt_name, sizeof(stmt_name), "corm_s_%" PRIu64, seq);
@@ -395,14 +490,14 @@ pg_get_or_prepare_stmt(
 
     pg_cached_stmt_t* entry = (pg_cached_stmt_t*)corm_malloc(sizeof(pg_cached_stmt_t));
     if (!entry) {
-        pg_deallocate_stmt_name(handle, stmt_name);
+        pg_deallocate_stmt_name(pconn, stmt_name);
         return CORM_ERR_NOMEM;
     }
-    entry->conn = handle;
+    entry->pconn = pconn;
     entry->name = corm_strdup(stmt_name);
     if (!entry->name) {
         corm_free(entry);
-        pg_deallocate_stmt_name(handle, stmt_name);
+        pg_deallocate_stmt_name(pconn, stmt_name);
         return CORM_ERR_NOMEM;
     }
 
@@ -459,7 +554,13 @@ pg_open(corm_t* db, const char* dsn)
         PQclear(tr);
     }
 
-    db->conn = handle;
+    pg_conn_t* pconn = (pg_conn_t*)corm_calloc(1, sizeof(pg_conn_t));
+    if (!pconn) {
+        PQfinish(handle);
+        return CORM_ERR_NOMEM;
+    }
+    pconn->conn = handle;
+    db->conn = pconn;
     /* Wire up statement cache: on eviction, DEALLOCATE and free entry */
     if (db->stmt_cache) {
         corm_stmt_cache_set_destroy_fn(db->stmt_cache, pg_destroy_cached_stmt);
@@ -473,9 +574,14 @@ pg_close(corm_t* db)
     if (!db) {
         return CORM_ERR_NULL;
     }
-    PGconn* handle = (PGconn*)db->conn;
-    if (handle) {
-        PQfinish(handle);
+    pg_conn_t* pconn = (pg_conn_t*)db->conn;
+    if (pconn) {
+        pg_free_pending_dealloc(pconn);
+        if (pconn->conn) {
+            PQfinish(pconn->conn);
+            pconn->conn = NULL;
+        }
+        corm_free(pconn);
         db->conn = NULL;
     }
     return CORM_OK;
@@ -487,7 +593,8 @@ pg_ping(corm_t* db)
     if (!db) {
         return CORM_ERR_NULL;
     }
-    PGconn* handle = (PGconn*)db->conn;
+    pg_conn_t* pconn = (pg_conn_t*)db->conn;
+    PGconn*    handle = pconn ? pconn->conn : NULL;
     if (!handle || PQstatus(handle) != CONNECTION_OK) {
         return CORM_ERR_BACKEND;
     }
@@ -643,7 +750,8 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
     if (param_count < 0) {
         return CORM_ERR_BOUNDS;
     }
-    PGconn* handle = (PGconn*)db->conn;
+    pg_conn_t* pconn = (pg_conn_t*)db->conn;
+    PGconn*    handle = pconn ? pconn->conn : NULL;
     if (!handle) {
         return CORM_ERR_BACKEND;
     }
@@ -661,7 +769,7 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
         }
 
         const char* stmt_name = NULL;
-        corm_err_t  perr = pg_get_or_prepare_stmt(db, handle, sql, param_count, &stmt_name);
+        corm_err_t  perr = pg_get_or_prepare_stmt(db, pconn, sql, param_count, &stmt_name);
         if (perr != CORM_OK) {
             pg_free_params(&p);
             return perr;
@@ -675,6 +783,7 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
         ExecStatusType status = PQresultStatus(pgres);
         if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) {
             corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+            pg_handle_exec_failure(db, pconn, pgres, sql);
             PQclear(pgres);
             return CORM_ERR_BACKEND;
         }
@@ -725,7 +834,8 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
     if (param_count < 0) {
         return CORM_ERR_BOUNDS;
     }
-    PGconn* handle = (PGconn*)db->conn;
+    pg_conn_t* pconn = (pg_conn_t*)db->conn;
+    PGconn*    handle = pconn ? pconn->conn : NULL;
     if (!handle) {
         return CORM_ERR_BACKEND;
     }
@@ -742,7 +852,7 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
         }
 
         const char* stmt_name = NULL;
-        corm_err_t  perr = pg_get_or_prepare_stmt(db, handle, sql, param_count, &stmt_name);
+        corm_err_t  perr = pg_get_or_prepare_stmt(db, pconn, sql, param_count, &stmt_name);
         if (perr != CORM_OK) {
             pg_free_params(&p);
             return perr;
@@ -758,6 +868,9 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
     if (!pgres ||
         (PQresultStatus(pgres) != PGRES_TUPLES_OK && PQresultStatus(pgres) != PGRES_COMMAND_OK)) {
         corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+        if (param_count > 0) {
+            pg_handle_exec_failure(db, pconn, pgres, sql);
+        }
         PQclear(pgres);
         return CORM_ERR_BACKEND;
     }
@@ -872,13 +985,21 @@ pg_begin(corm_t* db)
 static corm_err_t
 pg_commit(corm_t* db)
 {
-    return pg_exec(db, "COMMIT", NULL, 0);
+    corm_err_t err = pg_exec(db, "COMMIT", NULL, 0);
+    if (db && db->conn) {
+        pg_flush_pending_dealloc((pg_conn_t*)db->conn);
+    }
+    return err;
 }
 
 static corm_err_t
 pg_rollback(corm_t* db)
 {
-    return pg_exec(db, "ROLLBACK", NULL, 0);
+    corm_err_t err = pg_exec(db, "ROLLBACK", NULL, 0);
+    if (db && db->conn) {
+        pg_flush_pending_dealloc((pg_conn_t*)db->conn);
+    }
+    return err;
 }
 
 static size_t
@@ -890,7 +1011,8 @@ pg_escape(corm_t* db, char* dst, const char* src, size_t len)
         }
         return 0;
     }
-    PGconn* handle = db ? (PGconn*)db->conn : NULL;
+    pg_conn_t* pconn = db ? (pg_conn_t*)db->conn : NULL;
+    PGconn*    handle = pconn ? pconn->conn : NULL;
     if (!handle || !dst) {
         return (len > (SIZE_MAX - 1) / 2) ? 0 : (len * 2 + 1);
     }
@@ -940,7 +1062,8 @@ pg_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, 
     if (!db || !table_name || !out || !count) {
         return CORM_ERR_NULL;
     }
-    PGconn* handle = (PGconn*)db->conn;
+    pg_conn_t* pconn = (pg_conn_t*)db->conn;
+    PGconn*    handle = pconn ? pconn->conn : NULL;
     if (!handle) {
         return CORM_ERR_BACKEND;
     }
@@ -1011,7 +1134,8 @@ pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out,
     if (!db || !table_name || !out || !count) {
         return CORM_ERR_NULL;
     }
-    PGconn* handle = (PGconn*)db->conn;
+    pg_conn_t* pconn = (pg_conn_t*)db->conn;
+    PGconn*    handle = pconn ? pconn->conn : NULL;
     if (!handle) {
         return CORM_ERR_BACKEND;
     }

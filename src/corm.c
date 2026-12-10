@@ -341,7 +341,13 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     /* Init statement cache (configurable size, default 64) */
     db->stmt_cache = NULL;
     size_t cache_size = (size_t)(db->config.stmt_cache_size > 0 ? db->config.stmt_cache_size : 64);
-    corm_stmt_cache_create(cache_size, &db->stmt_cache);
+    err = corm_stmt_cache_create(cache_size, &db->stmt_cache);
+    if (err != CORM_OK || !db->stmt_cache) {
+        corm_model_registry_free(&db->registry);
+        pthread_mutex_destroy(&db->backend_lock);
+        corm_free(db);
+        return err != CORM_OK ? err : CORM_ERR_NOMEM;
+    }
 
     /* Parse DSN and get backend */
     const char*         dsn_body;

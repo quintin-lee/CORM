@@ -584,6 +584,21 @@ mysql_get_or_prepare_stmt(corm_t* db, MYSQL* handle, const char* sql, MYSQL_STMT
     return CORM_OK;
 }
 
+static void
+mysql_evict_or_clear_stmt(corm_t* db, MYSQL_STMT* stmt, const char* sql)
+{
+    unsigned int myerr = stmt ? mysql_stmt_errno(stmt) : 0;
+    if (myerr == 2006 || myerr == 2013) {
+        /* CR_SERVER_GONE_ERROR / CR_SERVER_LOST: clear stale statements across session */
+        corm_stmt_cache_clear(db->stmt_cache);
+    } else {
+        void* evicted = corm_stmt_cache_remove(db->stmt_cache, sql);
+        if (evicted) {
+            mysql_stmt_close((MYSQL_STMT*)evicted);
+        }
+    }
+}
+
 static corm_err_t
 mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 {
@@ -645,13 +660,14 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
     if (mysql_stmt_bind_param(stmt, bind) != 0) {
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
         mysql_free_bind(bind, params, param_count);
+        mysql_evict_or_clear_stmt(db, stmt, sql);
         return CORM_ERR_BACKEND;
     }
 
     if (mysql_stmt_execute(stmt) != 0) {
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
         mysql_free_bind(bind, params, param_count);
-        mysql_stmt_reset(stmt);
+        mysql_evict_or_clear_stmt(db, stmt, sql);
         return CORM_ERR_BACKEND;
     }
 
@@ -820,6 +836,7 @@ mysql_stmt_query(corm_t*         db,
         if (mysql_stmt_bind_param(stmt, bind) != 0) {
             corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
             mysql_free_bind(bind, params, param_count);
+            mysql_evict_or_clear_stmt(db, stmt, sql);
             return CORM_ERR_BACKEND;
         }
     }
@@ -830,7 +847,7 @@ mysql_stmt_query(corm_t*         db,
     }
     if (exec_rc != 0) {
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-        mysql_stmt_reset(stmt);
+        mysql_evict_or_clear_stmt(db, stmt, sql);
         return CORM_ERR_BACKEND;
     }
 
@@ -847,7 +864,7 @@ mysql_stmt_query(corm_t*         db,
 
     if (mysql_stmt_store_result(stmt) != 0) {
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-        mysql_stmt_reset(stmt);
+        mysql_evict_or_clear_stmt(db, stmt, sql);
         return CORM_ERR_BACKEND;
     }
 

@@ -73,10 +73,47 @@ test_sec69_duplicate_put_and_guards(void)
     printf("test_sec69_duplicate_put_and_guards PASSED\n");
 }
 
+void
+test_prod10_remove_and_clear(void)
+{
+    corm_stmt_cache_t* cache = NULL;
+    assert(corm_stmt_cache_create(4, &cache) == CORM_OK);
+    g_destroy_calls = 0;
+    g_last_destroyed = NULL;
+    corm_stmt_cache_set_destroy_fn(cache, test_destroy_cb);
+
+    void* s1 = (void*)0x2001;
+    void* s2 = (void*)0x2002;
+    void* s3 = (void*)0x2003;
+    assert(corm_stmt_cache_put(cache, "Q1", s1) == CORM_OK);
+    assert(corm_stmt_cache_put(cache, "Q2", s2) == CORM_OK);
+    assert(corm_stmt_cache_put(cache, "Q3", s3) == CORM_OK);
+
+    /* Remove returns stmt without invoking destroy_fn */
+    assert(corm_stmt_cache_remove(cache, "Q2") == s2);
+    assert(g_destroy_calls == 0);
+    assert(corm_stmt_cache_get(cache, "Q2") == NULL);
+
+    /* Clear destroys all remaining entries while leaving cache reusable */
+    corm_stmt_cache_clear(cache);
+    assert(g_destroy_calls == 2);
+    assert(corm_stmt_cache_get(cache, "Q1") == NULL);
+    assert(corm_stmt_cache_get(cache, "Q3") == NULL);
+
+    void* s4 = (void*)0x2004;
+    assert(corm_stmt_cache_put(cache, "Q4", s4) == CORM_OK);
+    assert(corm_stmt_cache_get(cache, "Q4") == s4);
+
+    corm_stmt_cache_destroy(cache);
+    assert(g_destroy_calls == 3);
+    printf("test_prod10_remove_and_clear PASSED\n");
+}
+
 int
 main(void)
 {
     test_statement_cache();
     test_sec69_duplicate_put_and_guards();
+    test_prod10_remove_and_clear();
     return 0;
 }
