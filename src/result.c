@@ -39,7 +39,7 @@ corm_result_new(int column_count, int row_count)
         return NULL;
     }
 
-    if (row_count > 0) {
+    if (row_count > 0 && column_count > 0) {
         r->rows = (corm_value_t**)corm_calloc((size_t)row_count, sizeof(corm_value_t*));
         if (!r->rows) {
             corm_free(r->column_types);

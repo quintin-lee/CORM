@@ -839,6 +839,58 @@ test_sec29_placeholder_scanner(void)
     printf("PASS\n");
 }
 
+static void
+test_sec30_result_decode_zero_cols(void)
+{
+    printf("  TEST: [SEC-30] cache result_decode cols=0 rows>0 multi-free & DoS rejection ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    static corm_field_t f30[] = {
+        {.name = "id",
+         .type = CORM_INT,
+         .offset = 0,
+         .size = sizeof(int),
+         .flags = CORM_FLAG_PRIMARY},
+    };
+    static corm_model_t m30 = {
+        .table_name = "sec30_tbl",
+        .struct_size = sizeof(int),
+        .fields = f30,
+        .field_count = 1,
+        .primary_key = &f30[0],
+    };
+
+    /* 1. Crafted 16B payload: magic="CRMC", ver=1, cols=0, rows=2 (previously multi-free P) */
+    const uint8_t        zc2[16] = {'C', 'R', 'M', 'C', 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0};
+    mock_payload_cache_t impl = {.payload = zc2, .len = sizeof(zc2)};
+    corm_cache_t         mc = {.name = "mock30", .ops = &g_mock_payload_ops, .impl = &impl};
+    corm_cache_config_t  cfg = {.default_ttl_ms = 60000, .key_prefix = "sec30", .fail_open = false};
+    assert(corm_attach_cache(db, &mc, cfg) == CORM_OK);
+
+    corm_query_t*  q = corm_query_new(db, &m30);
+    corm_result_t* res = NULL;
+    assert(corm_find(q, &res) == CORM_ERR_BOUNDS);
+    assert(res == NULL);
+
+    /* 2. Crafted 16B payload: magic="CRMC", ver=1, cols=0, rows=1000000 (amplification DoS) */
+    const uint8_t zcbig[16] = {'C', 'R', 'M', 'C', 1, 0, 0, 0, 0, 0, 0, 0, 0x40, 0x42, 0x0F, 0};
+    impl.payload = zcbig;
+    impl.len = sizeof(zcbig);
+    assert(corm_find(q, &res) == CORM_ERR_BOUNDS);
+    assert(res == NULL);
+
+    corm_query_free(q);
+    corm_detach_cache(db);
+    corm_close(db);
+
+    /* 3. Direct corm_result_new(0, 5) + release under ASan */
+    corm_result_t* r0 = corm_result_new(0, 5);
+    assert(r0 != NULL);
+    corm_result_release(r0);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -863,6 +915,7 @@ main(void)
     test_sec27_sqlite_bind_checks();
     test_sec28_nonfinite_float_rejection();
     test_sec29_placeholder_scanner();
+    test_sec30_result_decode_zero_cols();
 
     printf("All security tests passed!\n");
     return 0;

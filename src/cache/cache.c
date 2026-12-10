@@ -878,6 +878,10 @@ result_decode(const uint8_t* data, size_t len, corm_result_t** out)
         return CORM_ERR_BOUNDS;
     }
 
+    if (cols == 0 && rows > 0) {
+        return CORM_ERR_BOUNDS;
+    }
+
     /* Prevent OOM DoS: cap total cells and verify remaining payload can hold at least
      * 1 byte (is_null) per cell plus column headers before allocating result buffers. */
     uint64_t cells = (uint64_t)cols * (uint64_t)rows;
