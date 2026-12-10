@@ -93,6 +93,9 @@ struct corm {
 /** Set db->last_err with a formatted message and optional SQL.
  *  Stores the SQL pointer directly (caller must keep it valid).
  *  Also sets os_errno if err_code > 0. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 3, 4)))
+#endif
 static inline void
 corm_set_error(corm_t* db, corm_err_t err_code, const char* fmt, ...)
 {
@@ -113,6 +116,9 @@ corm_set_error(corm_t* db, corm_err_t err_code, const char* fmt, ...)
 }
 
 /** Same as corm_set_error but stores a SQL string pointer. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 4, 5)))
+#endif
 static inline void
 corm_set_error_sql(corm_t* db, corm_err_t err_code, const char* sql, const char* fmt, ...)
 {
@@ -152,6 +158,9 @@ corm_set_errno(corm_t* db, int err)
 
 /** Set db->err_msg with truncation marker ("...") if the formatted message
  * overflows the buffer. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 2, 3)))
+#endif
 static inline void
 corm_set_err_msg(corm_t* db, const char* fmt, ...)
 {
