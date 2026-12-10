@@ -13,6 +13,11 @@
   make -j$(nproc)
   ctest --output-on-failure
   ```
+- **构建时强制格式检查**（每次 `make` 都会先运行 `clang-format --dry-run -Werror`，不通过则构建失败）:
+  ```bash
+  cmake .. -DCORM_ENFORCE_FORMAT_ON_BUILD=ON
+  ```
+  不开启时，仅可手动运行 `make check-format` 或 `cmake --build build --target check-format`。
 - ** sanitizer 构建**（不可组合 ASan+TSan/UBSan+TSan）:
   ```bash
   cmake .. -DCORM_ENABLE_ASAN=ON   # AddressSanitizer

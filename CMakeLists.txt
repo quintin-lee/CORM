@@ -328,6 +328,13 @@ if(NOT CLANG_FORMAT)
     )
 endif()
 
+# ── Enforce format on build ──
+option(CORM_ENFORCE_FORMAT_ON_BUILD "Run clang-format check during build" OFF)
+if(CORM_ENFORCE_FORMAT_ON_BUILD AND CLANG_FORMAT)
+    add_dependencies(corm check-format)
+    message(STATUS "Format enforcement on build: ENABLED")
+endif()
+
 # ── Tests ──
 if(CORM_BUILD_TESTS)
     enable_testing()
