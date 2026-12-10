@@ -128,15 +128,17 @@ read_schema_from_db(const char* path, tbl_t** out_tables, int* out_count)
 
     /* For each table, read column info via pragma_table_info. */
     for (int i = 0; i < count; i++) {
-        char* qname = sqlite3_mprintf("%w", tables[i].name);
-        char  sql[512];
-        snprintf(sql, sizeof(sql), "PRAGMA table_info(%s)", qname);
-        sqlite3_free(qname);
+        char* sql = sqlite3_mprintf("PRAGMA table_info(\"%w\")", tables[i].name);
+        if (!sql) {
+            die_fmt("Out of memory");
+        }
 
         sqlite3_stmt* cs = NULL;
         if (sqlite3_prepare_v2(db, sql, -1, &cs, NULL) != SQLITE_OK) {
+            sqlite3_free(sql);
             die_fmt("SQL error: %s", sqlite3_errmsg(db));
         }
+        sqlite3_free(sql);
 
         while ((rc = sqlite3_step(cs)) == SQLITE_ROW) {
             if (tables[i].col_count >= SQLITE_MAX_COLUMNS) {
@@ -618,13 +620,74 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
 
 /* ── Code generators ──────────────────────────────────────────────── */
 
+static int
+is_safe_c_ident(const char* s)
+{
+    if (!s || !s[0]) {
+        return 0;
+    }
+    if (!isalpha((unsigned char)s[0]) && s[0] != '_') {
+        return 0;
+    }
+    size_t len = 1;
+    for (const char* p = s + 1; *p; p++, len++) {
+        if (len >= 128) {
+            return 0;
+        }
+        if (!isalnum((unsigned char)*p) && *p != '_') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void
+emit_c_escaped_str(FILE* f, const char* s)
+{
+    fputc('"', f);
+    for (const unsigned char* p = (const unsigned char*)s; p && *p; p++) {
+        unsigned char ch = *p;
+        if (ch == '\\') {
+            fputs("\\\\", f);
+        } else if (ch == '"') {
+            fputs("\\\"", f);
+        } else if (ch == '\n') {
+            fputs("\\n", f);
+        } else if (ch == '\r') {
+            fputs("\\r", f);
+        } else if (ch == '\t') {
+            fputs("\\t", f);
+        } else if (ch < 0x20 || ch == 0x7f) {
+            fprintf(f, "\\x%02x", ch);
+        } else {
+            fputc((int)ch, f);
+        }
+    }
+    fputc('"', f);
+}
+
 static void
 emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
 {
     const char* pfx = prefix ? prefix : "";
-    char        hdr_path[1024], src_path[1024];
-    snprintf(hdr_path, sizeof(hdr_path), "%s/%s%s.h", output_dir, pfx, tbl->name);
-    snprintf(src_path, sizeof(src_path), "%s/%s%s.c", output_dir, pfx, tbl->name);
+    if (!is_safe_c_ident(tbl->name)) {
+        die_fmt("Unsafe table identifier: %s", tbl->name);
+    }
+    if (pfx[0] != '\0' && !is_safe_c_ident(pfx)) {
+        die_fmt("Unsafe prefix identifier: %s", pfx);
+    }
+    for (int i = 0; i < tbl->col_count; i++) {
+        if (!is_safe_c_ident(tbl->cols[i].name)) {
+            die_fmt("Unsafe column identifier: %s", tbl->cols[i].name);
+        }
+    }
+
+    char hdr_path[1024], src_path[1024];
+    int  hn = snprintf(hdr_path, sizeof(hdr_path), "%s/%s%s.h", output_dir, pfx, tbl->name);
+    int  sn = snprintf(src_path, sizeof(src_path), "%s/%s%s.c", output_dir, pfx, tbl->name);
+    if (hn < 0 || (size_t)hn >= sizeof(hdr_path) || sn < 0 || (size_t)sn >= sizeof(src_path)) {
+        die_fmt("Output file path too long: %s%s", pfx, tbl->name);
+    }
 
     /* Build the C struct type name (fail closed on overflow). */
     char struct_name[512];
@@ -807,13 +870,10 @@ emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
             strcpy(flags_str, "0");
         }
         if (c->has_default) {
-            fprintf(fh,
-                    "    CORM_FIELD(%s, %s, %s, %s, \"%s\"),\n",
-                    struct_name,
-                    c->name,
-                    type_str,
-                    flags_str,
-                    c->default_val);
+            fprintf(
+                fh, "    CORM_FIELD(%s, %s, %s, %s, ", struct_name, c->name, type_str, flags_str);
+            emit_c_escaped_str(fh, c->default_val);
+            fprintf(fh, "),\n");
         } else {
             fprintf(fh,
                     "    CORM_FIELD(%s, %s, %s, %s, NULL),\n",

@@ -304,6 +304,48 @@ main(void)
         printf("PASS\n");
     }
 
+    TEST("SEC-25: reject unsafe table/column/prefix and escape defaults");
+    {
+        system("rm -rf /tmp/cg_sec25");
+        ASSERT(run_gen("CREATE TABLE \"../evil\" (id INTEGER PRIMARY KEY);\n",
+                       "/tmp/cg_sec25",
+                       NULL) != 0,
+               "table path traversal should fail");
+        ASSERT(!file_exists("/tmp/evil.h"), "path traversal wrote /tmp/evil.h");
+
+        ASSERT(run_gen("CREATE TABLE badcol (\"a;b\" INTEGER PRIMARY KEY);\n",
+                       "/tmp/cg_sec25",
+                       NULL) != 0,
+               "unsafe column ident should fail");
+
+        ASSERT(run_gen("CREATE TABLE good (id INTEGER PRIMARY KEY);\n", "/tmp/cg_sec25", "../p_") !=
+                   0,
+               "unsafe prefix should fail");
+
+        const char* esc_sql = "CREATE TABLE sec25_t ("
+                              "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                              "note TEXT NOT NULL DEFAULT '\"); int hacked=1; \"'"
+                              ");\n";
+        ASSERT(run_gen(esc_sql, "/tmp/cg_sec25", NULL) == 0, "escaped default gen failed");
+        char* h = read_file("/tmp/cg_sec25/sec25_t.h");
+        ASSERT(h != NULL, "sec25_t.h missing");
+        if (h != NULL) {
+            ASSERT(strstr(h, "\\\"); int hacked=1; \\\"") != NULL,
+                   "quotes inside default_val were not C-escaped");
+        }
+        free(h);
+#ifdef CORM_SOURCE_DIR
+        char ccmd[2048];
+        snprintf(ccmd,
+                 sizeof(ccmd),
+                 "cc -Wall -Wextra -Werror -I%s/include -I/tmp/cg_sec25 -c "
+                 "/tmp/cg_sec25/sec25_t.c -o /tmp/cg_sec25/sec25_t.o",
+                 CORM_SOURCE_DIR);
+        ASSERT(system(ccmd) == 0, "generated escaped default failed to compile");
+#endif
+        printf("PASS\n");
+    }
+
     printf("\n=== %d failure(s) ===\n", failures);
     return failures;
 }
