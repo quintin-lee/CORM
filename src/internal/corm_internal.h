@@ -459,51 +459,6 @@ bool corm_is_valid_having_clause(const char* s);
  * placeholders (?). Rejects dangerous characters and keywords. */
 bool corm_is_valid_set_expr(const char* s);
 
-/* ── SQL fragment validation for raw-clause APIs ── */
-
-/* Validate a raw JOIN clause. Allows JOIN keywords, identifiers, comments,
- * string literals, operators. Rejects semicolons and DDL/DML keywords. */
-bool corm_is_valid_join_clause(const char* s);
-
-/* Validate a raw GROUP BY clause. */
-bool corm_is_valid_group_clause(const char* s);
-
-/* Validate a raw HAVING clause. */
-bool corm_is_valid_having_clause(const char* s);
-
-/* Validate a raw SET expression (right-hand side of field = expr). */
-bool corm_is_valid_set_expr(const char* s);
-
-/* ── SQL fragment validation for raw-clause APIs ── */
-
-/* Validate a raw JOIN clause. Allows JOIN keywords, identifiers, comments,
- * string literals, operators. Rejects semicolons and DDL/DML keywords. */
-bool corm_is_valid_join_clause(const char* s);
-
-/* Validate a raw GROUP BY clause. */
-bool corm_is_valid_group_clause(const char* s);
-
-/* Validate a raw HAVING clause. */
-bool corm_is_valid_having_clause(const char* s);
-
-/* Validate a raw SET expression (right-hand side of field = expr). */
-bool corm_is_valid_set_expr(const char* s);
-
-/* ── SQL fragment validation for raw-clause APIs ── */
-
-/* Validate a raw JOIN clause. Allows JOIN keywords, identifiers, comments,
- * string literals, operators. Rejects semicolons and DDL/DML keywords. */
-bool corm_is_valid_join_clause(const char* s);
-
-/* Validate a raw GROUP BY clause. */
-bool corm_is_valid_group_clause(const char* s);
-
-/* Validate a raw HAVING clause. */
-bool corm_is_valid_having_clause(const char* s);
-
-/* Validate a raw SET expression (right-hand side of field = expr). */
-bool corm_is_valid_set_expr(const char* s);
-
 corm_err_t  corm_update_internal(corm_query_t* q, int* affected, void* record);
 corm_err_t  corm_delete_internal(corm_query_t* q, int* affected, void* record);
 void        corm_query_free_structured_fields(corm_query_t* q);

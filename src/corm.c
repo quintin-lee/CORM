@@ -425,7 +425,13 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
         return CORM_ERR_NULL;
     }
 
-    corm_t* db = (corm_t*)corm_calloc(1, sizeof(corm_t));
+    corm_t*          db   = NULL;
+    corm_err_t       err  = CORM_OK;
+    bool             lock_init = false;
+    bool             reg_init  = false;
+    bool             cache_created = false;
+
+    db = (corm_t*)corm_calloc(1, sizeof(corm_t));
     if (!db) {
         return CORM_ERR_NOMEM;
     }
@@ -433,8 +439,12 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     pthread_mutexattr_t attr;
     pthread_mutexattr_init(&attr);
     pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
-    pthread_mutex_init(&db->backend_lock, &attr);
+    if (pthread_mutex_init(&db->backend_lock, &attr) != 0) {
+        corm_free(db);
+        return CORM_ERR_NOMEM;
+    }
     pthread_mutexattr_destroy(&attr);
+    lock_init = true;
 
     db->config = config;
     db->abi_version = CORM_ABI_VERSION;
@@ -456,35 +466,30 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     corm_sha256_bytes(dsn, strlen(dsn), db->dsn_hash);
 
     /* Init model registry */
-    corm_err_t err = corm_model_registry_init(&db->registry);
-    if (err) {
-        pthread_mutex_destroy(&db->backend_lock);
-        corm_free(db);
-        return err;
+    err = corm_model_registry_init(&db->registry);
+    if (err != CORM_OK) {
+        goto cleanup;
     }
+    reg_init = true;
 
     /* Init statement cache (configurable size, default 64) */
     db->stmt_cache = NULL;
     size_t cache_size = (size_t)(db->config.stmt_cache_size > 0 ? db->config.stmt_cache_size : 64);
     err = corm_stmt_cache_create(cache_size, &db->stmt_cache);
     if (err != CORM_OK || !db->stmt_cache) {
-        corm_model_registry_free(&db->registry);
-        pthread_mutex_destroy(&db->backend_lock);
-        corm_free(db);
-        return err != CORM_OK ? err : CORM_ERR_NOMEM;
+        err = (err != CORM_OK) ? err : CORM_ERR_NOMEM;
+        goto cleanup;
     }
+    cache_created = true;
 
     /* Parse DSN and get backend */
     const char*         dsn_body;
     corm_backend_type_t backend_type;
     err = corm_dsn_parse(dsn, &backend_type, &dsn_body);
-    if (err) {
-        corm_model_registry_free(&db->registry);
-        corm_stmt_cache_destroy(db->stmt_cache);
-        pthread_mutex_destroy(&db->backend_lock);
-        corm_free(db);
-        return err;
+    if (err != CORM_OK) {
+        goto cleanup;
     }
+
     db->backend = corm_get_backend(backend_type);
     if (!db->backend) {
         corm_set_err_msg(db,
@@ -493,11 +498,8 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
                          : backend_type == CORM_BACKEND_POSTGRES ? "postgres"
                          : backend_type == CORM_BACKEND_MONGODB  ? "mongodb"
                                                                  : "sqlite3");
-        corm_model_registry_free(&db->registry);
-        corm_stmt_cache_destroy(db->stmt_cache);
-        pthread_mutex_destroy(&db->backend_lock);
-        corm_free(db);
-        return CORM_ERR_NOTFOUND;
+        err = CORM_ERR_NOTFOUND;
+        goto cleanup;
     }
 
     /* Per-handle ops copy: exec/query run under backend_lock so async
@@ -537,21 +539,14 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     db->backend = &db->backend_ops;
 
     if (!db->backend->open) {
-        corm_model_registry_free(&db->registry);
-        corm_stmt_cache_destroy(db->stmt_cache);
-        pthread_mutex_destroy(&db->backend_lock);
-        corm_free(db);
-        return CORM_ERR_NOBACKEND;
+        err = CORM_ERR_NOBACKEND;
+        goto cleanup;
     }
 
     /* Open connection */
     err = db->backend->open(db, dsn_body);
-    if (err) {
-        corm_model_registry_free(&db->registry);
-        corm_stmt_cache_destroy(db->stmt_cache);
-        pthread_mutex_destroy(&db->backend_lock);
-        corm_free(db);
-        return err;
+    if (err != CORM_OK) {
+        goto cleanup;
     }
 
     /* Record creation time for conn_max_lifetime_ms enforcement */
@@ -561,6 +556,19 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
 
     *out = db;
     return CORM_OK;
+
+cleanup:
+    if (cache_created && db->stmt_cache) {
+        corm_stmt_cache_destroy(db->stmt_cache);
+    }
+    if (reg_init) {
+        corm_model_registry_free(&db->registry);
+    }
+    if (lock_init) {
+        pthread_mutex_destroy(&db->backend_lock);
+    }
+    corm_free(db);
+    return err;
 }
 
 corm_err_t

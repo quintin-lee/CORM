@@ -44,7 +44,7 @@ corm/
 ├── include/corm/               # Modular public headers
 │   ├── corm.h                  # Aggregate header (includes all below)
 │   ├── types.h                 # Error codes (hex 0xXYZZ), corm_value_t, corm_error_t
-│   ├── model.h                 # Model/field definitions, CORM_FIELD macro, JSON/proto/OpenAPI
+│   ├── model.h                 # Model/field definitions, CORM_FIELD macro
 │   ├── query.h                 # Query builder API + expression tree WHERE
 │   ├── result.h                # Result set iteration & typed accessors
 │   ├── config.h                # Connection configuration struct
@@ -52,9 +52,16 @@ corm/
 │   ├── pool.h                  # Connection pool API + Prometheus stats
 │   ├── expr.h                  # Expression tree AST (corm_expr_t)
 │   ├── future.h                # Async query future API (corm_future_t)
-│   ├── arena.h                 # Arena, objpool, and slab allocators
-│   ├── arena_query.h           # Arena-backed query wrapper
-│   └── arena_result.h          # Arena-backed result wrapper
+│   ├── cache.h                 # Pluggable cache interface (in-memory & Redis)
+│   ├── migrator.h              # Schema migration API (advisory-locked)
+│   ├── model_schema.h          # JSON/proto/OpenAPI model serialization
+│   ├── corm_pub.h              # Legacy thin forwarding header (deprecated include path)
+│   ├── arena.h                 # Arena, objpool, and slab allocators (experimental)
+│   ├── arena_query.h           # Arena-backed query wrapper (experimental)
+│   ├── arena_result.h          # Arena-backed result wrapper (experimental)
+│   ├── pool_alloc.h            # Fixed-size object pool (corm_objpool, experimental)
+│   ├── slab.h                  # Multi-size-class slab allocator (experimental)
+│   └── strbuf.h                # Dynamic string buffer (internal, exposed for extensions)
 ├── src/                        # Implementation
 │   ├── corm.c                  # Core: DSN parsing, open/close/tx/exec/raw/raw_params
 │   ├── model.c                 # Model registry & field value helpers
