@@ -478,9 +478,12 @@ test_sec19_blob_oom_no_invalid_free(void)
     });
     corm_set_allocator(NULL, NULL, NULL, NULL);
 
-    assert(q->param_count == 2);
-    assert(q->params[1].is_null);
-    assert(q->params[1].v.blob.data == NULL);
+    assert(q->param_count == 1);
+    assert(q->build_err == CORM_ERR_NOMEM);
+
+    corm_result_t* r = NULL;
+    assert(corm_find(q, &r) == CORM_ERR_NOMEM);
+    assert(r == NULL);
 
     corm_query_free(q);
     corm_close(db);
@@ -1353,6 +1356,134 @@ test_sec44_backend_blob_bounds(void)
     printf("PASS\n");
 }
 
+static int g_sec45_oom_countdown = -1;
+
+static void*
+sec45_malloc(size_t sz)
+{
+    if (g_sec45_oom_countdown == 0) {
+        return NULL;
+    }
+    if (g_sec45_oom_countdown > 0) {
+        g_sec45_oom_countdown--;
+    }
+    return malloc(sz);
+}
+
+static void*
+sec45_realloc(void* p, size_t sz)
+{
+    if (g_sec45_oom_countdown == 0) {
+        return NULL;
+    }
+    if (g_sec45_oom_countdown > 0) {
+        g_sec45_oom_countdown--;
+    }
+    return realloc(p, sz);
+}
+
+static void
+sec45_free(void* p)
+{
+    free(p);
+}
+
+static char*
+sec45_strdup(const char* s)
+{
+    return s ? strdup(s) : NULL;
+}
+
+static void
+test_sec45_fail_closed_where_builder(void)
+{
+    printf(
+        "  TEST: [SEC-45] fail-closed WHERE predicates (no silent drop on 0-in/invalid/OOM) ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE sec45_users (id INTEGER PRIMARY KEY, tenant INT)") ==
+           CORM_OK);
+    assert(corm_exec(db, "INSERT INTO sec45_users (id, tenant) VALUES (1, 10), (2, 20)") ==
+           CORM_OK);
+
+    typedef struct {
+        int id;
+        int tenant;
+    } u45_t;
+    static corm_field_t f45[] = {
+        {.name = "id",
+         .type = CORM_INT,
+         .offset = 0,
+         .size = sizeof(int),
+         .flags = CORM_FLAG_PRIMARY},
+        {.name = "tenant",
+         .type = CORM_INT,
+         .offset = offsetof(u45_t, tenant),
+         .size = sizeof(int)       },
+    };
+    static corm_model_t m45 = {
+        .table_name = "sec45_users",
+        .struct_size = sizeof(u45_t),
+        .fields = f45,
+        .field_count = 2,
+        .primary_key = &f45[0],
+    };
+
+    /* 1. Empty IN list (count=0) must return 0 rows and delete 0 rows */
+    corm_query_t* q = corm_query_new(db, &m45);
+    corm_value_t  dummy_v = {.type = CORM_INT, .v.i = 1};
+    corm_query_where_in(q, "tenant", &dummy_v, 0);
+    corm_result_t* res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(res != NULL && res->row_count == 0);
+    corm_result_release(res);
+    int aff = 99;
+    assert(corm_delete(q, &aff) == CORM_OK);
+    assert(aff == 0);
+    corm_query_free(q);
+
+    /* 2. Negative IN count, invalid field name, or NULL expr must fail closed */
+    q = corm_query_new(db, &m45);
+    corm_query_where_in(q, "tenant", &dummy_v, -1);
+    assert(corm_find(q, &res) == CORM_ERR_BOUNDS);
+    assert(corm_delete(q, &aff) == CORM_ERR_BOUNDS);
+    corm_query_free(q);
+
+    q = corm_query_new(db, &m45);
+    corm_query_where_null(q, "bad;field");
+    assert(corm_delete(q, &aff) == CORM_ERR_TYPE);
+    corm_query_free(q);
+
+    q = corm_query_new(db, &m45);
+    corm_query_where_expr(q, NULL);
+    assert(corm_find(q, &res) == CORM_ERR_NULL);
+    corm_query_free(q);
+
+    /* 3. OOM during corm_strbuf_append in corm_build_sql fails closed (never emits DELETE without WHERE) */
+    q = corm_query_new(db, &m45);
+    corm_query_op(q, CORM_OP_DELETE);
+    corm_query_where(q,
+                     "tenant = 10 AND tenant = 10 AND tenant = 10 AND tenant = 10 AND tenant = 10");
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    corm_set_allocator(sec45_malloc, sec45_realloc, sec45_free, sec45_strdup);
+    g_sec45_oom_countdown = 1; /* allow initial "DELETE FROM sec45_users" alloc, fail on grow */
+    corm_err_t oom_rc = corm_build_sql(q, &sql, CORM_BACKEND_SQLITE);
+    g_sec45_oom_countdown = -1;
+    corm_set_allocator(NULL, NULL, NULL, NULL);
+    assert(oom_rc == CORM_ERR_NOMEM);
+    corm_strbuf_free(&sql);
+    corm_query_free(q);
+
+    /* Verify rows remain intact */
+    assert(corm_raw(db, "SELECT COUNT(*) FROM sec45_users", &res) == CORM_OK);
+    assert(corm_result_int(res, 0, 0) == 2);
+    corm_result_release(res);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1386,6 +1517,7 @@ main(void)
     test_sec37_result_release_pointer_ub();
     test_sec42_shared_handle_concurrency();
     test_sec44_backend_blob_bounds();
+    test_sec45_fail_closed_where_builder();
 
     printf("All security tests passed!\n");
     return 0;

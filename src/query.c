@@ -21,6 +21,7 @@ corm_query_new(corm_t* db, corm_model_t* model)
     q->param_cap = 0;
     q->params = NULL;
     q->expr_where = NULL;
+    q->build_err = CORM_OK;
     corm_strbuf_init(&q->select_cols);
     corm_strbuf_init(&q->where);
     corm_strbuf_init(&q->order);
@@ -62,6 +63,25 @@ query_clear_select_fields(corm_query_t* q)
     q->select_field_count = 0;
 }
 
+static inline void
+query_set_err(corm_query_t* q, corm_err_t err)
+{
+    if (q && q->build_err == CORM_OK && err != CORM_OK) {
+        q->build_err = err;
+    }
+}
+
+static inline bool
+query_append_str(corm_query_t* q, corm_strbuf_t* sb, const char* s)
+{
+    corm_err_t err = corm_strbuf_append(sb, s);
+    if (err != CORM_OK) {
+        query_set_err(q, err);
+        return false;
+    }
+    return true;
+}
+
 static void
 query_append_set_item(corm_query_t* q, const char* field, corm_value_t val)
 {
@@ -70,6 +90,7 @@ query_append_set_item(corm_query_t* q, const char* field, corm_value_t val)
         corm_set_item_t* next =
             (corm_set_item_t*)corm_realloc(q->set_items, (size_t)new_cap * sizeof(corm_set_item_t));
         if (!next) {
+            query_set_err(q, CORM_ERR_NOMEM);
             return;
         }
         q->set_items = next;
@@ -77,10 +98,15 @@ query_append_set_item(corm_query_t* q, const char* field, corm_value_t val)
     }
     char* field_copy = corm_strdup(field);
     if (!field_copy) {
+        query_set_err(q, CORM_ERR_NOMEM);
         return;
     }
     corm_value_t val_copy = val;
-    corm_param_deep_copy(&val_copy);
+    if (!corm_param_deep_copy(&val_copy)) {
+        corm_free(field_copy);
+        query_set_err(q, CORM_ERR_NOMEM);
+        return;
+    }
     q->set_items[q->set_count].field = field_copy;
     q->set_items[q->set_count].value = val_copy;
     q->set_count++;
@@ -286,6 +312,7 @@ corm_query_reset(corm_query_t* q)
     corm_strbuf_clear(&q->returning);
     corm_expr_free(q->expr_where);
     q->expr_where = NULL;
+    q->build_err = CORM_OK;
 }
 
 corm_query_t*
@@ -310,27 +337,45 @@ corm_query_select(corm_query_t* q, const char* columns)
 corm_query_t*
 corm_query_where(corm_query_t* q, const char* condition)
 {
-    if (q->where.len > 0) {
-        corm_strbuf_append(&q->where, " AND ");
+    if (!q) {
+        return NULL;
     }
-    corm_strbuf_append(&q->where, condition);
+    if (!condition) {
+        query_set_err(q, CORM_ERR_NULL);
+        return q;
+    }
+    if (q->where.len > 0 && !query_append_str(q, &q->where, " AND ")) {
+        return q;
+    }
+    query_append_str(q, &q->where, condition);
     return q;
 }
 
 corm_query_t*
 corm_query_or_where(corm_query_t* q, const char* condition)
 {
-    if (q->where.len > 0) {
-        corm_strbuf_append(&q->where, " OR ");
+    if (!q) {
+        return NULL;
     }
-    corm_strbuf_append(&q->where, condition);
+    if (!condition) {
+        query_set_err(q, CORM_ERR_NULL);
+        return q;
+    }
+    if (q->where.len > 0 && !query_append_str(q, &q->where, " OR ")) {
+        return q;
+    }
+    query_append_str(q, &q->where, condition);
     return q;
 }
 
 corm_query_t*
 corm_query_where_expr(corm_query_t* q, corm_expr_t* expr)
 {
-    if (!q || !expr) {
+    if (!q) {
+        return NULL;
+    }
+    if (!expr) {
+        query_set_err(q, CORM_ERR_NULL);
         return q;
     }
     corm_expr_free(q->expr_where);
@@ -343,7 +388,11 @@ corm_query_t*
 corm_query_or_where_expr(corm_query_t* q, corm_expr_t* expr)
 {
     /* For OR with expressions, we combine with existing expr or start fresh */
-    if (!q || !expr) {
+    if (!q) {
+        return NULL;
+    }
+    if (!expr) {
+        query_set_err(q, CORM_ERR_NULL);
         return q;
     }
     if (q->expr_where) {
@@ -351,6 +400,10 @@ corm_query_or_where_expr(corm_query_t* q, corm_expr_t* expr)
         /* corm_expr_or adopts both inputs (frees them on alloc failure),
          * so expr must NOT be freed here; it is owned by combined. */
         q->expr_where = combined;
+        if (!combined) {
+            query_set_err(q, CORM_ERR_NOMEM);
+            return q;
+        }
     } else {
         q->expr_where = expr;
     }
@@ -361,28 +414,48 @@ corm_query_or_where_expr(corm_query_t* q, corm_expr_t* expr)
 corm_query_t*
 corm_query_where_null(corm_query_t* q, const char* field)
 {
-    if (!q || !field || !corm_is_valid_identifier(field)) {
+    if (!q) {
+        return NULL;
+    }
+    if (!field) {
+        query_set_err(q, CORM_ERR_NULL);
         return q;
     }
-    if (q->where.len > 0) {
-        corm_strbuf_append(&q->where, " AND ");
+    if (!corm_is_valid_identifier(field)) {
+        query_set_err(q, CORM_ERR_TYPE);
+        return q;
     }
-    corm_strbuf_append(&q->where, field);
-    corm_strbuf_append(&q->where, " IS NULL");
+    if (q->where.len > 0 && !query_append_str(q, &q->where, " AND ")) {
+        return q;
+    }
+    if (!query_append_str(q, &q->where, field)) {
+        return q;
+    }
+    query_append_str(q, &q->where, " IS NULL");
     return q;
 }
 
 corm_query_t*
 corm_query_where_not_null(corm_query_t* q, const char* field)
 {
-    if (!q || !field || !corm_is_valid_identifier(field)) {
+    if (!q) {
+        return NULL;
+    }
+    if (!field) {
+        query_set_err(q, CORM_ERR_NULL);
         return q;
     }
-    if (q->where.len > 0) {
-        corm_strbuf_append(&q->where, " AND ");
+    if (!corm_is_valid_identifier(field)) {
+        query_set_err(q, CORM_ERR_TYPE);
+        return q;
     }
-    corm_strbuf_append(&q->where, field);
-    corm_strbuf_append(&q->where, " IS NOT NULL");
+    if (q->where.len > 0 && !query_append_str(q, &q->where, " AND ")) {
+        return q;
+    }
+    if (!query_append_str(q, &q->where, field)) {
+        return q;
+    }
+    query_append_str(q, &q->where, " IS NOT NULL");
     return q;
 }
 
@@ -394,23 +467,56 @@ where_in_with_conj(corm_query_t* q,
                    int           count,
                    bool          not_in)
 {
-    if (!q || !field || !vals || count <= 0 || !corm_is_valid_identifier(field)) {
+    if (!q) {
+        return NULL;
+    }
+    if (!field) {
+        query_set_err(q, CORM_ERR_NULL);
         return q;
     }
-    if (q->where.len > 0) {
-        corm_strbuf_append(&q->where, conj);
+    if (!corm_is_valid_identifier(field)) {
+        query_set_err(q, CORM_ERR_TYPE);
+        return q;
     }
-    corm_strbuf_append(&q->where, field);
-    corm_strbuf_append(&q->where, not_in ? " NOT IN (" : " IN (");
+    if (count < 0) {
+        query_set_err(q, CORM_ERR_BOUNDS);
+        return q;
+    }
+    if (count == 0) {
+        /* Empty IN () must match 0 rows fail-closed instead of dropping WHERE;
+         * empty NOT IN () is a safe tautological no-op (never widens OR). */
+        if (!not_in) {
+            if (q->where.len > 0 && !query_append_str(q, &q->where, conj)) {
+                return q;
+            }
+            query_append_str(q, &q->where, "(1 = 0)");
+        }
+        return q;
+    }
+    if (!vals) {
+        query_set_err(q, CORM_ERR_NULL);
+        return q;
+    }
+    if (q->where.len > 0 && !query_append_str(q, &q->where, conj)) {
+        return q;
+    }
+    if (!query_append_str(q, &q->where, field)) {
+        return q;
+    }
+    if (!query_append_str(q, &q->where, not_in ? " NOT IN (" : " IN (")) {
+        return q;
+    }
 
     for (int i = 0; i < count; i++) {
-        if (i > 0) {
-            corm_strbuf_append(&q->where, ", ");
+        if (i > 0 && !query_append_str(q, &q->where, ", ")) {
+            return q;
         }
-        corm_strbuf_append(&q->where, "?");
+        if (!query_append_str(q, &q->where, "?")) {
+            return q;
+        }
         corm_query_bind(q, vals[i]);
     }
-    corm_strbuf_append(&q->where, ")");
+    query_append_str(q, &q->where, ")");
     return q;
 }
 
@@ -445,14 +551,26 @@ where_between_with_conj(corm_query_t* q,
                         corm_value_t  min_val,
                         corm_value_t  max_val)
 {
-    if (!q || !field || !corm_is_valid_identifier(field)) {
+    if (!q) {
+        return NULL;
+    }
+    if (!field) {
+        query_set_err(q, CORM_ERR_NULL);
         return q;
     }
-    if (q->where.len > 0) {
-        corm_strbuf_append(&q->where, conj);
+    if (!corm_is_valid_identifier(field)) {
+        query_set_err(q, CORM_ERR_TYPE);
+        return q;
     }
-    corm_strbuf_append(&q->where, field);
-    corm_strbuf_append(&q->where, " BETWEEN ? AND ?");
+    if (q->where.len > 0 && !query_append_str(q, &q->where, conj)) {
+        return q;
+    }
+    if (!query_append_str(q, &q->where, field)) {
+        return q;
+    }
+    if (!query_append_str(q, &q->where, " BETWEEN ? AND ?")) {
+        return q;
+    }
     corm_query_bind(q, min_val);
     corm_query_bind(q, max_val);
     return q;
@@ -479,28 +597,48 @@ corm_query_or_where_between(corm_query_t* q,
 corm_query_t*
 corm_query_or_where_null(corm_query_t* q, const char* field)
 {
-    if (!q || !field || !corm_is_valid_identifier(field)) {
+    if (!q) {
+        return NULL;
+    }
+    if (!field) {
+        query_set_err(q, CORM_ERR_NULL);
         return q;
     }
-    if (q->where.len > 0) {
-        corm_strbuf_append(&q->where, " OR ");
+    if (!corm_is_valid_identifier(field)) {
+        query_set_err(q, CORM_ERR_TYPE);
+        return q;
     }
-    corm_strbuf_append(&q->where, field);
-    corm_strbuf_append(&q->where, " IS NULL");
+    if (q->where.len > 0 && !query_append_str(q, &q->where, " OR ")) {
+        return q;
+    }
+    if (!query_append_str(q, &q->where, field)) {
+        return q;
+    }
+    query_append_str(q, &q->where, " IS NULL");
     return q;
 }
 
 corm_query_t*
 corm_query_or_where_not_null(corm_query_t* q, const char* field)
 {
-    if (!q || !field || !corm_is_valid_identifier(field)) {
+    if (!q) {
+        return NULL;
+    }
+    if (!field) {
+        query_set_err(q, CORM_ERR_NULL);
         return q;
     }
-    if (q->where.len > 0) {
-        corm_strbuf_append(&q->where, " OR ");
+    if (!corm_is_valid_identifier(field)) {
+        query_set_err(q, CORM_ERR_TYPE);
+        return q;
     }
-    corm_strbuf_append(&q->where, field);
-    corm_strbuf_append(&q->where, " IS NOT NULL");
+    if (q->where.len > 0 && !query_append_str(q, &q->where, " OR ")) {
+        return q;
+    }
+    if (!query_append_str(q, &q->where, field)) {
+        return q;
+    }
+    query_append_str(q, &q->where, " IS NOT NULL");
     return q;
 }
 
@@ -589,16 +727,23 @@ corm_query_offset(corm_query_t* q, int offset)
 corm_query_t*
 corm_query_bind(corm_query_t* q, corm_value_t val)
 {
+    if (!q) {
+        return NULL;
+    }
     if (q->param_count >= q->param_cap) {
         int           new_cap = q->param_cap == 0 ? 8 : q->param_cap * 2;
         corm_value_t* new_params = corm_realloc(q->params, (size_t)new_cap * sizeof(corm_value_t));
         if (!new_params) {
+            query_set_err(q, CORM_ERR_NOMEM);
             return q;
         }
         q->params = new_params;
         q->param_cap = new_cap;
     }
-    corm_param_deep_copy(&val);
+    if (!corm_param_deep_copy(&val)) {
+        query_set_err(q, CORM_ERR_NOMEM);
+        return q;
+    }
     q->params[q->param_count++] = val;
     return q;
 }
@@ -606,14 +751,26 @@ corm_query_bind(corm_query_t* q, corm_value_t val)
 corm_query_t*
 corm_query_set(corm_query_t* q, const char* field, corm_value_t val)
 {
-    if (!q || !field || !corm_is_valid_identifier(field)) {
+    if (!q) {
+        return NULL;
+    }
+    if (!field) {
+        query_set_err(q, CORM_ERR_NULL);
         return q;
     }
-    if (q->set_clause.len > 0) {
-        corm_strbuf_append(&q->set_clause, ", ");
+    if (!corm_is_valid_identifier(field)) {
+        query_set_err(q, CORM_ERR_TYPE);
+        return q;
     }
-    corm_strbuf_append(&q->set_clause, field);
-    corm_strbuf_append(&q->set_clause, " = ?");
+    if (q->set_clause.len > 0 && !query_append_str(q, &q->set_clause, ", ")) {
+        return q;
+    }
+    if (!query_append_str(q, &q->set_clause, field)) {
+        return q;
+    }
+    if (!query_append_str(q, &q->set_clause, " = ?")) {
+        return q;
+    }
     corm_query_bind(q, val);
     query_append_set_item(q, field, val);
     return q;

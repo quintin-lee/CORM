@@ -115,6 +115,9 @@ corm_find(corm_query_t* q, corm_result_t** out)
     if (!q || !q->db || !q->db->backend || !out) {
         return CORM_ERR_NULL;
     }
+    if (q->build_err != CORM_OK) {
+        return q->build_err;
+    }
     q->op = CORM_OP_SELECT;
     pthread_mutex_lock(&q->db->backend_lock);
     bool use_cache = (q->db->cache != NULL && q->model != NULL && !q->no_cache &&
@@ -386,8 +389,11 @@ corm_first(corm_query_t* q, void* record)
 corm_err_t
 corm_create(corm_query_t* q, void* record, int64_t* insert_id)
 {
-    if (!q || !q->model || !record) {
+    if (!q || !q->db || !q->db->backend || !q->model || !record) {
         return CORM_ERR_NULL;
+    }
+    if (q->build_err != CORM_OK) {
+        return q->build_err;
     }
 
     if (q->model->before_create) {
@@ -465,7 +471,13 @@ corm_create(corm_query_t* q, void* record, int64_t* insert_id)
 corm_err_t
 corm_update_internal(corm_query_t* q, int* affected, void* record)
 {
-    if (q && q->model && q->model->before_update) {
+    if (!q || !q->db || !q->db->backend) {
+        return CORM_ERR_NULL;
+    }
+    if (q->build_err != CORM_OK) {
+        return q->build_err;
+    }
+    if (q->model && q->model->before_update) {
         corm_err_t hook_err = q->model->before_update(q->db, record);
         if (hook_err != CORM_OK) {
             return hook_err;
@@ -524,7 +536,13 @@ corm_update(corm_query_t* q, int* affected)
 corm_err_t
 corm_delete_internal(corm_query_t* q, int* affected, void* record)
 {
-    if (q && q->model && !q->unscoped) {
+    if (!q || !q->db || !q->db->backend) {
+        return CORM_ERR_NULL;
+    }
+    if (q->build_err != CORM_OK) {
+        return q->build_err;
+    }
+    if (q->model && !q->unscoped) {
         for (int i = 0; i < q->model->field_count; i++) {
             if (q->model->fields[i].flags & CORM_FLAG_SOFT_DELETE) {
                 if (q->model->before_delete) {
@@ -814,6 +832,9 @@ corm_query_count(corm_query_t* q, int64_t* out_count)
 {
     if (!q || !out_count) {
         return CORM_ERR_NULL;
+    }
+    if (q->build_err != CORM_OK) {
+        return q->build_err;
     }
     if (q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
         corm_value_t val = {0};

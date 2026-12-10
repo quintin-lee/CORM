@@ -5,11 +5,19 @@
 /* ── SQL builder: builds SQL strings from query state ── */
 
 /* Append a dialect-quoted identifier */
-static void
+static corm_err_t
 qident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name)
 {
-    corm_append_quoted_ident(sql, bt, name);
+    return corm_append_quoted_ident(sql, bt, name);
 }
+
+#define SQL_TRY(expr)                                                                              \
+    do {                                                                                           \
+        corm_err_t _sb_err = (expr);                                                               \
+        if (_sb_err != CORM_OK) {                                                                  \
+            return _sb_err;                                                                        \
+        }                                                                                          \
+    } while (0)
 
 /* Find the next unquoted, uncommented '?' placeholder in `text`, skipping over
  * SQL string literals ('' and MySQL backslash escapes), double-quoted
@@ -77,8 +85,8 @@ find_next_placeholder(const char* text, corm_backend_type_t bt)
 }
 
 /* Append `text` rewriting `?` to dialect-aware placeholders starting at
- * `start_index`. Returns the number of placeholders consumed. */
-static int
+ * `start_index`. Returns CORM_OK or first strbuf error. */
+static corm_err_t
 append_with_placeholders(corm_strbuf_t*      sql,
                          corm_backend_type_t bt,
                          const char*         text,
@@ -89,16 +97,16 @@ append_with_placeholders(corm_strbuf_t*      sql,
     while (*text) {
         const char* qm = find_next_placeholder(text, bt);
         if (qm) {
-            corm_strbuf_appendn(sql, text, (size_t)(qm - text));
+            SQL_TRY(corm_strbuf_appendn(sql, text, (size_t)(qm - text)));
             corm_dialect_placeholder_str(bt, pi++, ph_buf, sizeof(ph_buf));
-            corm_strbuf_append(sql, ph_buf);
+            SQL_TRY(corm_strbuf_append(sql, ph_buf));
             text = qm + 1;
         } else {
-            corm_strbuf_append(sql, text);
+            SQL_TRY(corm_strbuf_append(sql, text));
             break;
         }
     }
-    return pi - start_index;
+    return CORM_OK;
 }
 
 /* Count placeholders an expression tree will bind (must match
@@ -179,40 +187,40 @@ find_soft_delete_field(const corm_query_t* q)
 corm_err_t
 corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 {
-    if (!q || !q->model) {
+    if (!q || !q->model || !sql) {
         return CORM_ERR_NULL;
+    }
+    if (q->build_err != CORM_OK) {
+        return q->build_err;
     }
     switch (q->op) {
     case CORM_OP_SELECT: {
-        corm_strbuf_append(sql, "SELECT ");
+        SQL_TRY(corm_strbuf_append(sql, "SELECT "));
         if (q->distinct) {
-            corm_strbuf_append(sql, "DISTINCT ");
+            SQL_TRY(corm_strbuf_append(sql, "DISTINCT "));
         }
         if (q->select_cols.len > 0) {
-            corm_strbuf_append(sql, corm_strbuf_cstr(&q->select_cols));
+            SQL_TRY(corm_strbuf_append(sql, corm_strbuf_cstr(&q->select_cols)));
         } else {
-            corm_strbuf_append(sql, "*");
+            SQL_TRY(corm_strbuf_append(sql, "*"));
         }
-        corm_strbuf_append(sql, " FROM ");
-        qident(sql, bt, q->model->table_name);
+        SQL_TRY(corm_strbuf_append(sql, " FROM "));
+        SQL_TRY(qident(sql, bt, q->model->table_name));
         if (q->joins.len > 0) {
-            corm_strbuf_appendf(sql, " %s", corm_strbuf_cstr(&q->joins));
+            SQL_TRY(corm_strbuf_appendf(sql, " %s", corm_strbuf_cstr(&q->joins)));
         }
         const corm_field_t* sd = find_soft_delete_field(q);
         if (q->expr_where) {
-            corm_strbuf_append(sql, " WHERE ");
+            SQL_TRY(corm_strbuf_append(sql, " WHERE "));
             if (sd) {
-                corm_strbuf_append(sql, "(");
+                SQL_TRY(corm_strbuf_append(sql, "("));
             }
-            int        pi = 0;
-            corm_err_t rerr = corm_expr_render(q->expr_where, sql, bt, &pi);
-            if (rerr != CORM_OK) {
-                return rerr;
-            }
+            int pi = 0;
+            SQL_TRY(corm_expr_render(q->expr_where, sql, bt, &pi));
             if (sd) {
-                corm_strbuf_append(sql, ") AND ");
-                qident(sql, bt, sd->name);
-                corm_strbuf_append(sql, " IS NULL");
+                SQL_TRY(corm_strbuf_append(sql, ") AND "));
+                SQL_TRY(qident(sql, bt, sd->name));
+                SQL_TRY(corm_strbuf_append(sql, " IS NULL"));
             }
             int expr_params = count_expr_params(q->expr_where, 0);
             if (expr_params < 0) {
@@ -223,44 +231,44 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                 return CORM_ERR_NOMEM;
             }
         } else if (q->where.len > 0) {
-            corm_strbuf_append(sql, " WHERE ");
+            SQL_TRY(corm_strbuf_append(sql, " WHERE "));
             if (sd) {
-                corm_strbuf_append(sql, "(");
+                SQL_TRY(corm_strbuf_append(sql, "("));
             }
-            append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), 0);
+            SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), 0));
             if (sd) {
-                corm_strbuf_append(sql, ") AND ");
-                qident(sql, bt, sd->name);
-                corm_strbuf_append(sql, " IS NULL");
+                SQL_TRY(corm_strbuf_append(sql, ") AND "));
+                SQL_TRY(qident(sql, bt, sd->name));
+                SQL_TRY(corm_strbuf_append(sql, " IS NULL"));
             }
         } else if (sd) {
-            corm_strbuf_append(sql, " WHERE ");
-            qident(sql, bt, sd->name);
-            corm_strbuf_append(sql, " IS NULL");
+            SQL_TRY(corm_strbuf_append(sql, " WHERE "));
+            SQL_TRY(qident(sql, bt, sd->name));
+            SQL_TRY(corm_strbuf_append(sql, " IS NULL"));
         }
         if (q->group.len > 0) {
-            corm_strbuf_appendf(sql, " GROUP BY %s", corm_strbuf_cstr(&q->group));
+            SQL_TRY(corm_strbuf_appendf(sql, " GROUP BY %s", corm_strbuf_cstr(&q->group)));
         }
         if (q->having.len > 0) {
-            corm_strbuf_appendf(sql, " HAVING %s", corm_strbuf_cstr(&q->having));
+            SQL_TRY(corm_strbuf_appendf(sql, " HAVING %s", corm_strbuf_cstr(&q->having)));
         }
         if (q->order.len > 0) {
-            corm_strbuf_appendf(sql, " ORDER BY %s", corm_strbuf_cstr(&q->order));
+            SQL_TRY(corm_strbuf_appendf(sql, " ORDER BY %s", corm_strbuf_cstr(&q->order)));
         }
         if (q->limit > 0 || q->offset > 0) {
             /* All backends: inline literal numbers — LIMIT/OFFSET are always
        * integers, no injection risk, avoids PG $N placeholder complexity */
-            corm_strbuf_appendf(sql, " LIMIT %d", q->limit);
+            SQL_TRY(corm_strbuf_appendf(sql, " LIMIT %d", q->limit));
             if (q->offset > 0) {
-                corm_strbuf_appendf(sql, " OFFSET %d", q->offset);
+                SQL_TRY(corm_strbuf_appendf(sql, " OFFSET %d", q->offset));
             }
         }
         return CORM_OK;
     }
     case CORM_OP_INSERT: {
-        corm_strbuf_append(sql, "INSERT INTO ");
-        qident(sql, bt, q->model->table_name);
-        corm_strbuf_append(sql, " (");
+        SQL_TRY(corm_strbuf_append(sql, "INSERT INTO "));
+        SQL_TRY(qident(sql, bt, q->model->table_name));
+        SQL_TRY(corm_strbuf_append(sql, " ("));
         int count = 0;
         for (int i = 0; i < q->model->field_count; i++) {
             corm_field_t* f = &q->model->fields[i];
@@ -268,12 +276,12 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                 continue;
             }
             if (count > 0) {
-                corm_strbuf_append(sql, ", ");
+                SQL_TRY(corm_strbuf_append(sql, ", "));
             }
-            qident(sql, bt, f->name);
+            SQL_TRY(qident(sql, bt, f->name));
             count++;
         }
-        corm_strbuf_append(sql, ") VALUES (");
+        SQL_TRY(corm_strbuf_append(sql, ") VALUES ("));
         char ph_buf[16];
         for (int i = 0, j = 0; i < q->model->field_count; i++) {
             corm_field_t* f = &q->model->fields[i];
@@ -281,13 +289,13 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                 continue;
             }
             if (j > 0) {
-                corm_strbuf_append(sql, ", ");
+                SQL_TRY(corm_strbuf_append(sql, ", "));
             }
             corm_dialect_placeholder_str(bt, j, ph_buf, sizeof(ph_buf));
-            corm_strbuf_append(sql, ph_buf);
+            SQL_TRY(corm_strbuf_append(sql, ph_buf));
             j++;
         }
-        corm_strbuf_append(sql, ")");
+        SQL_TRY(corm_strbuf_append(sql, ")"));
 
         /* ── Upsert / ON CONFLICT ── */
         if (q->conflict_cols.len > 0 && q->conflict_action.len > 0) {
@@ -296,44 +304,44 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             if (bt == CORM_BACKEND_MYSQL) {
                 /* MySQL uses ON DUPLICATE KEY UPDATE (no conflict cols, no excluded.)
          */
-                corm_strbuf_append(sql, " ON DUPLICATE KEY UPDATE ");
-                corm_strbuf_append(sql, action);
+                SQL_TRY(corm_strbuf_append(sql, " ON DUPLICATE KEY UPDATE "));
+                SQL_TRY(corm_strbuf_append(sql, action));
             } else {
                 /* SQLite / PostgreSQL: ON CONFLICT(cols) action */
-                corm_strbuf_append(sql, " ON CONFLICT(");
-                corm_strbuf_append(sql, cols);
-                corm_strbuf_append(sql, ") ");
-                corm_strbuf_append(sql, action);
+                SQL_TRY(corm_strbuf_append(sql, " ON CONFLICT("));
+                SQL_TRY(corm_strbuf_append(sql, cols));
+                SQL_TRY(corm_strbuf_append(sql, ") "));
+                SQL_TRY(corm_strbuf_append(sql, action));
             }
         }
 
         /* RETURNING clause — user-specified takes priority over PG auto */
         if (q->returning.len > 0) {
-            corm_strbuf_appendf(sql, " RETURNING %s", corm_strbuf_cstr(&q->returning));
+            SQL_TRY(corm_strbuf_appendf(sql, " RETURNING %s", corm_strbuf_cstr(&q->returning)));
         } else if (bt == CORM_BACKEND_POSTGRES) {
             /* Auto-add RETURNING pk so last_insert_id works */
             const corm_model_t* m = q->model;
             if (m->primary_key_count > 0) {
-                corm_strbuf_append(sql, " RETURNING ");
+                SQL_TRY(corm_strbuf_append(sql, " RETURNING "));
                 for (int i = 0; i < m->primary_key_count; i++) {
                     if (i > 0) {
-                        corm_strbuf_append(sql, ", ");
+                        SQL_TRY(corm_strbuf_append(sql, ", "));
                     }
-                    qident(sql, bt, m->primary_keys[i]->name);
+                    SQL_TRY(qident(sql, bt, m->primary_keys[i]->name));
                 }
             } else if (m->primary_key) {
-                corm_strbuf_append(sql, " RETURNING ");
-                qident(sql, bt, m->primary_key->name);
+                SQL_TRY(corm_strbuf_append(sql, " RETURNING "));
+                SQL_TRY(qident(sql, bt, m->primary_key->name));
             }
         }
         return CORM_OK;
     }
     case CORM_OP_UPDATE: {
-        corm_strbuf_append(sql, "UPDATE ");
-        qident(sql, bt, q->model->table_name);
-        corm_strbuf_append(sql, " SET ");
+        SQL_TRY(corm_strbuf_append(sql, "UPDATE "));
+        SQL_TRY(qident(sql, bt, q->model->table_name));
+        SQL_TRY(corm_strbuf_append(sql, " SET "));
         if (q->set_clause.len > 0) {
-            append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->set_clause), 0);
+            SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->set_clause), 0));
         } else {
             /* SET all non-PK fields */
             int  count = 0;
@@ -344,12 +352,12 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                     continue;
                 }
                 if (count > 0) {
-                    corm_strbuf_append(sql, ", ");
+                    SQL_TRY(corm_strbuf_append(sql, ", "));
                 }
-                qident(sql, bt, f->name);
-                corm_strbuf_append(sql, " = ");
+                SQL_TRY(qident(sql, bt, f->name));
+                SQL_TRY(corm_strbuf_append(sql, " = "));
                 corm_dialect_placeholder_str(bt, count, ph_buf, sizeof(ph_buf));
-                corm_strbuf_append(sql, ph_buf);
+                SQL_TRY(corm_strbuf_append(sql, ph_buf));
                 count++;
             }
         }
@@ -373,13 +381,10 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                 }
                 where_offset = n;
             }
-            corm_strbuf_append(sql, " WHERE ");
+            SQL_TRY(corm_strbuf_append(sql, " WHERE "));
             if (q->expr_where) {
-                int        pi = where_offset;
-                corm_err_t rerr = corm_expr_render(q->expr_where, sql, bt, &pi);
-                if (rerr != CORM_OK) {
-                    return rerr;
-                }
+                int pi = where_offset;
+                SQL_TRY(corm_expr_render(q->expr_where, sql, bt, &pi));
                 int expr_params = count_expr_params(q->expr_where, 0);
                 if (expr_params < 0) {
                     return CORM_ERR_BOUNDS;
@@ -391,24 +396,22 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                     return CORM_ERR_NOMEM;
                 }
             } else {
-                append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), where_offset);
+                SQL_TRY(
+                    append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), where_offset));
             }
         }
         if (q->returning.len > 0) {
-            corm_strbuf_appendf(sql, " RETURNING %s", corm_strbuf_cstr(&q->returning));
+            SQL_TRY(corm_strbuf_appendf(sql, " RETURNING %s", corm_strbuf_cstr(&q->returning)));
         }
         return CORM_OK;
     }
     case CORM_OP_DELETE: {
-        corm_strbuf_append(sql, "DELETE FROM ");
-        qident(sql, bt, q->model->table_name);
+        SQL_TRY(corm_strbuf_append(sql, "DELETE FROM "));
+        SQL_TRY(qident(sql, bt, q->model->table_name));
         if (q->expr_where) {
-            corm_strbuf_append(sql, " WHERE ");
-            int        pi = 0;
-            corm_err_t rerr = corm_expr_render(q->expr_where, sql, bt, &pi);
-            if (rerr != CORM_OK) {
-                return rerr;
-            }
+            SQL_TRY(corm_strbuf_append(sql, " WHERE "));
+            int pi = 0;
+            SQL_TRY(corm_expr_render(q->expr_where, sql, bt, &pi));
             int expr_params = count_expr_params(q->expr_where, 0);
             if (expr_params < 0) {
                 return CORM_ERR_BOUNDS;
@@ -418,11 +421,11 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                 return CORM_ERR_NOMEM;
             }
         } else if (q->where.len > 0) {
-            corm_strbuf_append(sql, " WHERE ");
-            append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), 0);
+            SQL_TRY(corm_strbuf_append(sql, " WHERE "));
+            SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), 0));
         }
         if (q->returning.len > 0) {
-            corm_strbuf_appendf(sql, " RETURNING %s", corm_strbuf_cstr(&q->returning));
+            SQL_TRY(corm_strbuf_appendf(sql, " RETURNING %s", corm_strbuf_cstr(&q->returning)));
         }
         return CORM_OK;
     }

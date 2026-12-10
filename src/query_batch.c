@@ -417,17 +417,45 @@ corm_batch_op_common(corm_t*       db,
                 corm_value_t pk_val = corm_field_get_value(rec, &model->fields[pk_fields[k]]);
                 corm_expr_t* eq = corm_expr_eq(corm_expr_column(model->fields[pk_fields[k]].name),
                                                batch_expr_from_value(&pk_val));
-                where_expr = where_expr ? corm_expr_and(where_expr, eq) : eq;
+                if (!eq) {
+                    corm_expr_free(where_expr);
+                    where_expr = NULL;
+                    break;
+                }
+                corm_expr_t* next_expr = where_expr ? corm_expr_and(where_expr, eq) : eq;
+                if (!next_expr) {
+                    where_expr = NULL;
+                    break;
+                }
+                where_expr = next_expr;
+            }
+            if (!where_expr) {
+                corm_query_free(q);
+                global_err = CORM_ERR_NOMEM;
+                break;
             }
             corm_query_where_expr(q, where_expr);
         } else {
             corm_strbuf_t where;
             corm_strbuf_init(&where);
+            corm_err_t werr = CORM_OK;
             for (int k = 0; k < pk_count; k++) {
                 if (k > 0) {
-                    corm_strbuf_append(&where, " AND ");
+                    werr = corm_strbuf_append(&where, " AND ");
+                    if (werr != CORM_OK) {
+                        break;
+                    }
                 }
-                corm_strbuf_appendf(&where, "%s = ?", model->fields[pk_fields[k]].name);
+                werr = corm_strbuf_appendf(&where, "%s = ?", model->fields[pk_fields[k]].name);
+                if (werr != CORM_OK) {
+                    break;
+                }
+            }
+            if (werr != CORM_OK || where.len == 0) {
+                corm_strbuf_free(&where);
+                corm_query_free(q);
+                global_err = (werr != CORM_OK) ? werr : CORM_ERR_NOMEM;
+                break;
             }
             corm_query_where(q, corm_strbuf_cstr(&where));
             corm_strbuf_free(&where);
@@ -436,6 +464,12 @@ corm_batch_op_common(corm_t*       db,
                 corm_value_t pk_val = corm_field_get_value(rec, &model->fields[pk_fields[k]]);
                 corm_query_bind(q, pk_val);
             }
+        }
+        if (q->build_err != CORM_OK) {
+            corm_err_t berr = q->build_err;
+            corm_query_free(q);
+            global_err = berr;
+            break;
         }
 
         int        aff = 0;

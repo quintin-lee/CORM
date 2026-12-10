@@ -68,6 +68,7 @@ struct corm_query {
     /* ── RETURNING clause ── */
     corm_strbuf_t returning; /**< RETURNING columns (e.g. "id", "*"). Empty =
                               none. Supported: SQLite 3.35+, PostgreSQL. */
+    corm_err_t    build_err; /**< Sticky builder error (fail-closed in corm_build_sql) */
 };
 typedef struct corm_query corm_query_t;
 

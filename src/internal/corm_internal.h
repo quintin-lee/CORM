@@ -232,26 +232,34 @@ corm_is_valid_identifier(const char* name)
 
 /** Append an identifier wrapped in dialect quotes, doubling any embedded quote
  *  characters so identifier names cannot break out of quoting. */
-static inline void
+static inline corm_err_t
 corm_append_quoted_ident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name)
 {
     if (!sql || !name) {
-        return;
+        return CORM_ERR_NULL;
     }
     const char* q = corm_dialect_quote(bt, name);
     if (!q || !q[0]) {
-        corm_strbuf_append(sql, name);
-        return;
+        return corm_strbuf_append(sql, name);
     }
-    char qch = q[0];
-    corm_strbuf_appendn(sql, &qch, 1);
+    char       qch = q[0];
+    corm_err_t err = corm_strbuf_appendn(sql, &qch, 1);
+    if (err != CORM_OK) {
+        return err;
+    }
     for (const char* p = name; *p; p++) {
         if (*p == qch) {
-            corm_strbuf_appendn(sql, &qch, 1);
+            err = corm_strbuf_appendn(sql, &qch, 1);
+            if (err != CORM_OK) {
+                return err;
+            }
         }
-        corm_strbuf_appendn(sql, p, 1);
+        err = corm_strbuf_appendn(sql, p, 1);
+        if (err != CORM_OK) {
+            return err;
+        }
     }
-    corm_strbuf_appendn(sql, &qch, 1);
+    return corm_strbuf_appendn(sql, &qch, 1);
 }
 
 corm_err_t corm_update_internal(corm_query_t* q, int* affected, void* record);
