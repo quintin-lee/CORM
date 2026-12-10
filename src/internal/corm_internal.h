@@ -341,4 +341,35 @@ void       corm_cache_on_table_write(corm_t* db, const char* table_name);
 void       corm_cache_on_tx_commit(corm_t* db);
 void       corm_cache_on_tx_rollback(corm_t* db);
 
+/** Scrub sensitive memory (e.g. DSNs/passwords) using volatile writes so the
+ *  compiler cannot optimize away the zeroing before stack/heap release. */
+static inline void
+corm_secure_zero(void* ptr, size_t len)
+{
+    if (!ptr || len == 0) {
+        return;
+    }
+    volatile unsigned char* p = (volatile unsigned char*)ptr;
+    while (len--) {
+        *p++ = 0;
+    }
+}
+
+/** Find the last '@' strictly before limit (or end of string if limit is NULL). */
+static inline char*
+corm_find_last_at_before(char* start, const char* limit)
+{
+    if (!start) {
+        return NULL;
+    }
+    const char* end = limit ? limit : start + strlen(start);
+    for (char* p = (char*)end; p > start;) {
+        p--;
+        if (*p == '@') {
+            return p;
+        }
+    }
+    return NULL;
+}
+
 #endif

@@ -242,6 +242,7 @@ corm_pool_destroy(corm_pool_t* pool)
     pthread_mutex_destroy(&pool->lock);
     pthread_cond_destroy(&pool->cond);
     pthread_cond_destroy(&pool->health_cond);
+    corm_secure_zero(pool->dsn, sizeof(pool->dsn));
     free(pool);
     return CORM_OK;
 }

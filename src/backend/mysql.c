@@ -66,10 +66,12 @@ mysql_open(corm_t* db, const char* dsn)
         corm_set_err_msg(db, "DSN too long (%zu bytes)", dsn_len);
         return CORM_ERR_BOUNDS;
     }
+    corm_err_t rc = CORM_OK;
     memcpy(buf, dsn, dsn_len + 1);
 
-    /* Check for user@host or user:pass@host */
-    char* at = strchr(buf, '@');
+    /* Check for user@host or user:pass@host using last '@' before '/' path */
+    char* slash0 = strchr(buf, '/');
+    char* at = corm_find_last_at_before(buf, slash0);
     if (at) {
         *at = '\0';
         char* colon = strchr(buf, ':');
@@ -77,12 +79,14 @@ mysql_open(corm_t* db, const char* dsn)
             if (corm_copy_field(user, sizeof(user), buf, (size_t)(colon - buf)) != CORM_OK ||
                 corm_copy_field(pass, sizeof(pass), colon + 1, strlen(colon + 1)) != CORM_OK) {
                 corm_set_err_msg(db, "DSN user/password too long");
-                return CORM_ERR_BOUNDS;
+                rc = CORM_ERR_BOUNDS;
+                goto cleanup;
             }
         } else {
             if (corm_copy_field(user, sizeof(user), buf, strlen(buf)) != CORM_OK) {
                 corm_set_err_msg(db, "DSN user too long");
-                return CORM_ERR_BOUNDS;
+                rc = CORM_ERR_BOUNDS;
+                goto cleanup;
             }
         }
         p = at + 1;
@@ -95,13 +99,15 @@ mysql_open(corm_t* db, const char* dsn)
     if (slash) {
         if (corm_copy_field(dbname, sizeof(dbname), slash + 1, strlen(slash + 1)) != CORM_OK) {
             corm_set_err_msg(db, "DSN dbname too long");
-            return CORM_ERR_BOUNDS;
+            rc = CORM_ERR_BOUNDS;
+            goto cleanup;
         }
         size_t hostlen = (size_t)(slash - p);
         if (hostlen > 0) {
             if (corm_copy_field(host, sizeof(host), p, hostlen) != CORM_OK) {
                 corm_set_err_msg(db, "DSN host too long");
-                return CORM_ERR_BOUNDS;
+                rc = CORM_ERR_BOUNDS;
+                goto cleanup;
             }
         }
         /* Check for host:port */
@@ -117,13 +123,15 @@ mysql_open(corm_t* db, const char* dsn)
             size_t hostlen = (size_t)(hcolon - p);
             if (corm_copy_field(host, sizeof(host), p, hostlen) != CORM_OK) {
                 corm_set_err_msg(db, "DSN host too long");
-                return CORM_ERR_BOUNDS;
+                rc = CORM_ERR_BOUNDS;
+                goto cleanup;
             }
             port = atoi(hcolon + 1);
         } else {
             if (corm_copy_field(host, sizeof(host), p, strlen(p)) != CORM_OK) {
                 corm_set_err_msg(db, "DSN host too long");
-                return CORM_ERR_BOUNDS;
+                rc = CORM_ERR_BOUNDS;
+                goto cleanup;
             }
         }
     }
@@ -131,7 +139,8 @@ mysql_open(corm_t* db, const char* dsn)
     MYSQL* handle = mysql_init(NULL);
     if (!handle) {
         corm_set_err_msg(db, "mysql_init failed");
-        return CORM_ERR_NOMEM;
+        rc = CORM_ERR_NOMEM;
+        goto cleanup;
     }
 
     unsigned int conn_timeout =
@@ -142,7 +151,8 @@ mysql_open(corm_t* db, const char* dsn)
             handle, host, user, pass, dbname[0] ? dbname : NULL, (unsigned int)port, NULL, 0)) {
         corm_set_err_msg(db, "%s", mysql_error(handle));
         mysql_close(handle);
-        return CORM_ERR_BACKEND;
+        rc = CORM_ERR_BACKEND;
+        goto cleanup;
     }
 
     db->conn = handle;
@@ -150,7 +160,11 @@ mysql_open(corm_t* db, const char* dsn)
     /* Set up statement cache destroy function */
     corm_stmt_cache_set_destroy_fn(db->stmt_cache, mysql_stmt_close_void);
 
-    return CORM_OK;
+cleanup:
+    corm_secure_zero(buf, sizeof(buf));
+    corm_secure_zero(pass, sizeof(pass));
+    corm_secure_zero(user, sizeof(user));
+    return rc;
 }
 
 static corm_err_t

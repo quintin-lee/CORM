@@ -90,6 +90,7 @@ corm_pg_build_conninfo(
         }
         return CORM_ERR_BOUNDS;
     }
+    corm_err_t rc = CORM_OK;
     memcpy(buf, dsn, dsn_len + 1);
 
     /* Strip optional ?query before parsing /dbname so ?sslmode=... is not folded into dbname. */
@@ -100,7 +101,8 @@ corm_pg_build_conninfo(
     }
 
     const char* s = buf;
-    char*       at = strchr(buf, '@');
+    char*       slash0 = strchr(buf, '/');
+    char*       at = corm_find_last_at_before(buf, slash0);
     if (at) {
         *at = '\0';
         char* colon = strchr(buf, ':');
@@ -110,14 +112,16 @@ corm_pg_build_conninfo(
                 if (err_buf && err_buf_sz > 0) {
                     snprintf(err_buf, err_buf_sz, "DSN user/password too long");
                 }
-                return CORM_ERR_BOUNDS;
+                rc = CORM_ERR_BOUNDS;
+                goto cleanup;
             }
         } else {
             if (corm_copy_field(user, sizeof(user), buf, strlen(buf)) != CORM_OK) {
                 if (err_buf && err_buf_sz > 0) {
                     snprintf(err_buf, err_buf_sz, "DSN user too long");
                 }
-                return CORM_ERR_BOUNDS;
+                rc = CORM_ERR_BOUNDS;
+                goto cleanup;
             }
         }
         s = at + 1;
@@ -129,7 +133,8 @@ corm_pg_build_conninfo(
             if (err_buf && err_buf_sz > 0) {
                 snprintf(err_buf, err_buf_sz, "DSN dbname too long");
             }
-            return CORM_ERR_BOUNDS;
+            rc = CORM_ERR_BOUNDS;
+            goto cleanup;
         }
         size_t hostlen = (size_t)(slash - s);
         if (hostlen > 0) {
@@ -137,7 +142,8 @@ corm_pg_build_conninfo(
                 if (err_buf && err_buf_sz > 0) {
                     snprintf(err_buf, err_buf_sz, "DSN host too long");
                 }
-                return CORM_ERR_BOUNDS;
+                rc = CORM_ERR_BOUNDS;
+                goto cleanup;
             }
         }
         char* hcolon = strchr(host, ':');
@@ -153,7 +159,8 @@ corm_pg_build_conninfo(
                 if (err_buf && err_buf_sz > 0) {
                     snprintf(err_buf, err_buf_sz, "DSN host too long");
                 }
-                return CORM_ERR_BOUNDS;
+                rc = CORM_ERR_BOUNDS;
+                goto cleanup;
             }
             port = atoi(hcolon + 1);
         } else {
@@ -161,7 +168,8 @@ corm_pg_build_conninfo(
                 if (err_buf && err_buf_sz > 0) {
                     snprintf(err_buf, err_buf_sz, "DSN host too long");
                 }
-                return CORM_ERR_BOUNDS;
+                rc = CORM_ERR_BOUNDS;
+                goto cleanup;
             }
         }
     }
@@ -193,7 +201,8 @@ corm_pg_build_conninfo(
         if (err_buf && err_buf_sz > 0) {
             snprintf(err_buf, err_buf_sz, "DSN too long");
         }
-        return kv_err;
+        rc = kv_err;
+        goto cleanup;
     }
 
     if (query_str && query_str[0]) {
@@ -209,7 +218,8 @@ corm_pg_build_conninfo(
                     if (err_buf && err_buf_sz > 0) {
                         snprintf(err_buf, err_buf_sz, "Malformed DSN query parameter");
                     }
-                    return CORM_ERR_TYPE;
+                    rc = CORM_ERR_TYPE;
+                    goto cleanup;
                 }
                 *eq = '\0';
                 const char* qkey = cur;
@@ -218,21 +228,27 @@ corm_pg_build_conninfo(
                     if (err_buf && err_buf_sz > 0) {
                         snprintf(err_buf, err_buf_sz, "Unsupported DSN parameter: %s", qkey);
                     }
-                    return CORM_ERR_TYPE;
+                    rc = CORM_ERR_TYPE;
+                    goto cleanup;
                 }
                 kv_err = pg_conninfo_kv(&p, end, qkey, qval);
                 if (kv_err != CORM_OK) {
                     if (err_buf && err_buf_sz > 0) {
                         snprintf(err_buf, err_buf_sz, "DSN too long");
                     }
-                    return kv_err;
+                    rc = kv_err;
+                    goto cleanup;
                 }
             }
             cur = amp ? amp + 1 : NULL;
         }
     }
 
-    return CORM_OK;
+cleanup:
+    corm_secure_zero(buf, sizeof(buf));
+    corm_secure_zero(pass, sizeof(pass));
+    corm_secure_zero(user, sizeof(user));
+    return rc;
 }
 
 #ifdef CORM_HAVE_POSTGRES
@@ -316,11 +332,13 @@ pg_open(corm_t* db, const char* dsn)
     corm_err_t kv_err =
         corm_pg_build_conninfo(dsn, conninfo, sizeof(conninfo), err_buf, sizeof(err_buf));
     if (kv_err != CORM_OK) {
+        corm_secure_zero(conninfo, sizeof(conninfo));
         corm_set_err_msg(db, "%s", err_buf[0] ? err_buf : "Invalid PostgreSQL DSN");
         return kv_err;
     }
 
     PGconn* handle = PQconnectdb(conninfo);
+    corm_secure_zero(conninfo, sizeof(conninfo));
     if (PQstatus(handle) != CONNECTION_OK) {
         corm_set_err_msg(db, "%s", PQerrorMessage(handle));
         PQfinish(handle);

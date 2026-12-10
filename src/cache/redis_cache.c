@@ -27,7 +27,8 @@ corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
         s += 9;
     }
 
-    char buf[1024];
+    corm_err_t rc = CORM_OK;
+    char       buf[1024];
     if (strlen(s) >= sizeof(buf)) {
         return CORM_ERR_BOUNDS;
     }
@@ -45,9 +46,9 @@ corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
         }
     }
 
-    /* Separate [user:pass@]host[:port] */
+    /* Separate [user:pass@]host[:port]; strrchr handles '@' inside passwords */
     char* host_part = buf;
-    char* at = strchr(buf, '@');
+    char* at = strrchr(buf, '@');
     if (at) {
         *at = '\0';
         host_part = at + 1;
@@ -56,16 +57,19 @@ corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
             *colon = '\0';
             if (buf[0]) {
                 if (corm_copy_field(out->user, sizeof(out->user), buf, strlen(buf)) != CORM_OK) {
-                    return CORM_ERR_BOUNDS;
+                    rc = CORM_ERR_BOUNDS;
+                    goto cleanup;
                 }
             }
             if (corm_copy_field(out->pass, sizeof(out->pass), colon + 1, strlen(colon + 1)) !=
                 CORM_OK) {
-                return CORM_ERR_BOUNDS;
+                rc = CORM_ERR_BOUNDS;
+                goto cleanup;
             }
         } else if (buf[0]) {
             if (corm_copy_field(out->pass, sizeof(out->pass), buf, strlen(buf)) != CORM_OK) {
-                return CORM_ERR_BOUNDS;
+                rc = CORM_ERR_BOUNDS;
+                goto cleanup;
             }
         }
     }
@@ -82,12 +86,15 @@ corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
         if (host_part[0]) {
             if (corm_copy_field(out->host, sizeof(out->host), host_part, strlen(host_part)) !=
                 CORM_OK) {
-                return CORM_ERR_BOUNDS;
+                rc = CORM_ERR_BOUNDS;
+                goto cleanup;
             }
         }
     }
 
-    return CORM_OK;
+cleanup:
+    corm_secure_zero(buf, sizeof(buf));
+    return rc;
 }
 
 #ifdef CORM_HAVE_REDIS
@@ -114,6 +121,7 @@ redis_parse_dsn(const char* dsn, redis_cache_impl_t* rc)
     }
     if (parsed.use_tls) {
         /* Fail closed instead of silently downgrading rediss:// to plaintext TCP. */
+        corm_secure_zero(&parsed, sizeof(parsed));
         return CORM_ERR_UNSUPPORTED;
     }
     memcpy(rc->host, parsed.host, sizeof(rc->host));
@@ -121,6 +129,7 @@ redis_parse_dsn(const char* dsn, redis_cache_impl_t* rc)
     memcpy(rc->user, parsed.user, sizeof(rc->user));
     memcpy(rc->pass, parsed.pass, sizeof(rc->pass));
     rc->db_index = parsed.db_index;
+    corm_secure_zero(&parsed, sizeof(parsed));
     return CORM_OK;
 }
 
@@ -418,6 +427,8 @@ rc_close(void* impl)
     }
     pthread_mutex_unlock(&rc->mu);
     pthread_mutex_destroy(&rc->mu);
+    corm_secure_zero(rc->user, sizeof(rc->user));
+    corm_secure_zero(rc->pass, sizeof(rc->pass));
     corm_free(rc);
 }
 
@@ -453,6 +464,8 @@ corm_cache_redis_open(const char* dsn, corm_cache_t** out)
     corm_err_t perr = redis_parse_dsn(dsn, rc);
     if (perr != CORM_OK) {
         pthread_mutex_destroy(&rc->mu);
+        corm_secure_zero(rc->user, sizeof(rc->user));
+        corm_secure_zero(rc->pass, sizeof(rc->pass));
         corm_free(rc);
         corm_free(cache);
         return perr;
@@ -461,6 +474,8 @@ corm_cache_redis_open(const char* dsn, corm_cache_t** out)
     corm_err_t cerr = redis_connect_ctx(rc);
     if (cerr != CORM_OK) {
         pthread_mutex_destroy(&rc->mu);
+        corm_secure_zero(rc->user, sizeof(rc->user));
+        corm_secure_zero(rc->pass, sizeof(rc->pass));
         corm_free(rc);
         corm_free(cache);
         return cerr;

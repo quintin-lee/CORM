@@ -587,6 +587,50 @@ test_sec21_describe_allocator_consistency(void)
     printf("PASS\n");
 }
 
+static void
+test_sec22_dsn_at_password_and_scrub(void)
+{
+    printf("  TEST: [SEC-22] DSN @-in-password and credential scrubbing ... ");
+    corm_redis_dsn_t rdsn;
+    assert(corm_redis_parse_dsn("redis://user:p@ss@w0rd@127.0.0.1:6380/2", &rdsn) == CORM_OK);
+    assert(strcmp(rdsn.user, "user") == 0);
+    assert(strcmp(rdsn.pass, "p@ss@w0rd") == 0);
+    assert(strcmp(rdsn.host, "127.0.0.1") == 0);
+    assert(rdsn.port == 6380);
+    assert(rdsn.db_index == 2);
+
+    assert(corm_redis_parse_dsn("redis://:only@pass@redis.local:6379/1", &rdsn) == CORM_OK);
+    assert(rdsn.user[0] == '\0');
+    assert(strcmp(rdsn.pass, "only@pass") == 0);
+    assert(strcmp(rdsn.host, "redis.local") == 0);
+
+    char conninfo[1024];
+    char err_buf[256];
+    assert(corm_pg_build_conninfo("u:p@ss@w0rd@db.host:5433/appdb?sslmode=require",
+                                  conninfo,
+                                  sizeof(conninfo),
+                                  err_buf,
+                                  sizeof(err_buf)) == CORM_OK);
+    assert(strstr(conninfo, "host='db.host'") != NULL);
+    assert(strstr(conninfo, "user='u'") != NULL);
+    assert(strstr(conninfo, "password='p@ss@w0rd'") != NULL);
+    assert(strstr(conninfo, "dbname='appdb'") != NULL);
+
+    /* Ensure '@' in dbname after '/' is not treated as userinfo */
+    assert(corm_pg_build_conninfo(
+               "db.host:5432/app@db", conninfo, sizeof(conninfo), err_buf, sizeof(err_buf)) ==
+           CORM_OK);
+    assert(strstr(conninfo, "host='db.host'") != NULL);
+    assert(strstr(conninfo, "dbname='app@db'") != NULL);
+
+    char secret[32] = "super_secret_password";
+    corm_secure_zero(secret, sizeof(secret));
+    for (size_t i = 0; i < sizeof(secret); i++) {
+        assert(secret[i] == 0);
+    }
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -606,6 +650,7 @@ main(void)
     test_sec15_sha256_cache_key_and_bounds();
     test_sec19_blob_oom_no_invalid_free();
     test_sec21_describe_allocator_consistency();
+    test_sec22_dsn_at_password_and_scrub();
 
     printf("All security tests passed!\n");
     return 0;
