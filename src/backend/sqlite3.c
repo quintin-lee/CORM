@@ -92,33 +92,90 @@ sqlite_bind_params(sqlite3_stmt* stmt, corm_value_t* params, int param_count)
     return CORM_OK;
 }
 
-static sqlite3_stmt*
-sqlite_get_stmt(corm_t* db, sqlite3* handle, const char* sql)
+static bool
+sqlite_has_more_sql(const char* tail)
 {
-    sqlite3_stmt* stmt = (sqlite3_stmt*)corm_stmt_cache_get(db->stmt_cache, sql);
-    if (stmt) {
-        sqlite3_reset(stmt);
-        sqlite3_clear_bindings(stmt);
-        return stmt;
+    if (!tail) {
+        return false;
     }
-    const char* tail;
-    int         rc = sqlite3_prepare_v2(handle, sql, -1, &stmt, &tail);
+    const char* p = tail;
+    while (*p) {
+        if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ';') {
+            p++;
+        } else if (p[0] == '-' && p[1] == '-') {
+            p += 2;
+            while (*p && *p != '\n') {
+                p++;
+            }
+        } else if (p[0] == '/' && p[1] == '*') {
+            p += 2;
+            while (*p && !(p[0] == '*' && p[1] == '/')) {
+                p++;
+            }
+            if (*p == '*') {
+                p += 2;
+            }
+        } else {
+            return true;
+        }
+    }
+    return false;
+}
+
+static corm_err_t
+sqlite_get_stmt(corm_t*        db,
+                sqlite3*       handle,
+                const char*    sql,
+                bool           allow_cached,
+                sqlite3_stmt** out_stmt,
+                const char**   out_tail)
+{
+    *out_stmt = NULL;
+    if (out_tail) {
+        *out_tail = NULL;
+    }
+    if (allow_cached && db->stmt_cache) {
+        sqlite3_stmt* cached = (sqlite3_stmt*)corm_stmt_cache_get(db->stmt_cache, sql);
+        if (cached) {
+            sqlite3_reset(cached);
+            sqlite3_clear_bindings(cached);
+            *out_stmt = cached;
+            return CORM_OK;
+        }
+    }
+    sqlite3_stmt* stmt = NULL;
+    const char*   tail = NULL;
+    int           rc = sqlite3_prepare_v2(handle, sql, -1, &stmt, &tail);
     if (rc != SQLITE_OK) {
         corm_set_err_msg(db, "%s", sqlite3_errmsg(handle));
-        return NULL;
+        return CORM_ERR_BACKEND;
     }
-    corm_err_t cerr = corm_stmt_cache_put(db->stmt_cache, sql, stmt);
-    if (cerr != CORM_OK) {
-        sqlite3_finalize(stmt);
-        corm_set_err_msg(db, "Failed to cache prepared statement");
-        return NULL;
+    if (out_tail) {
+        *out_tail = tail;
     }
-    return stmt;
+    if (!stmt) {
+        /* Empty or comment-only SQL */
+        return CORM_OK;
+    }
+    bool has_more = sqlite_has_more_sql(tail);
+    if (allow_cached && !has_more && db->stmt_cache) {
+        corm_err_t cerr = corm_stmt_cache_put(db->stmt_cache, sql, stmt);
+        if (cerr != CORM_OK) {
+            sqlite3_finalize(stmt);
+            corm_set_err_msg(db, "Failed to cache prepared statement");
+            return cerr;
+        }
+    }
+    *out_stmt = stmt;
+    return CORM_OK;
 }
 
 static void
 sqlite_cleanup_stmt(corm_t* db, const char* sql)
 {
+    if (!db || !db->stmt_cache || !sql) {
+        return;
+    }
     void* s = corm_stmt_cache_remove(db->stmt_cache, sql);
     if (s) {
         sqlite3_finalize((sqlite3_stmt*)s);
@@ -128,22 +185,34 @@ sqlite_cleanup_stmt(corm_t* db, const char* sql)
 static corm_err_t
 sqlite_open(corm_t* db, const char* dsn)
 {
-    sqlite3* handle;
-    int      rc = sqlite3_open(dsn, &handle);
+    if (!db || !dsn) {
+        return CORM_ERR_NULL;
+    }
+    sqlite3* handle = NULL;
+    int      flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI;
+    int      rc = sqlite3_open_v2(dsn, &handle, flags, NULL);
     if (rc != SQLITE_OK) {
-        corm_set_err_msg(db, "%s", sqlite3_errmsg(handle));
+        corm_set_err_msg(db, "%s", handle ? sqlite3_errmsg(handle) : "sqlite3_open_v2 failed");
         sqlite3_close(handle);
         return CORM_ERR_BACKEND;
     }
-    /* Enable WAL mode for better concurrency; a silent failure here
-     * would void the concurrency assumption, so propagate it. */
+
+    int busy_ms = 5000;
+    if (db->config.timeout_ms > 0) {
+        busy_ms = db->config.timeout_ms > INT_MAX ? INT_MAX : (int)db->config.timeout_ms;
+    }
+    sqlite3_busy_timeout(handle, busy_ms);
+
+    /* Enable WAL mode for writable DBs; skip on read-only DBs opened via URI. */
     char* errmsg = NULL;
-    rc = sqlite3_exec(handle, "PRAGMA journal_mode=WAL", NULL, NULL, &errmsg);
-    if (rc != SQLITE_OK) {
-        corm_set_err_msg(db, "%s", errmsg ? errmsg : "PRAGMA journal_mode failed");
-        sqlite3_free(errmsg);
-        sqlite3_close(handle);
-        return CORM_ERR_BACKEND;
+    if (!sqlite3_db_readonly(handle, "main")) {
+        rc = sqlite3_exec(handle, "PRAGMA journal_mode=WAL", NULL, NULL, &errmsg);
+        if (rc != SQLITE_OK) {
+            corm_set_err_msg(db, "%s", errmsg ? errmsg : "PRAGMA journal_mode failed");
+            sqlite3_free(errmsg);
+            sqlite3_close(handle);
+            return CORM_ERR_BACKEND;
+        }
     }
     /* Enable foreign keys */
     rc = sqlite3_exec(handle, "PRAGMA foreign_keys=ON", NULL, NULL, &errmsg);
@@ -164,6 +233,9 @@ sqlite_open(corm_t* db, const char* dsn)
 static corm_err_t
 sqlite_close(corm_t* db)
 {
+    if (!db) {
+        return CORM_ERR_NULL;
+    }
     sqlite3* handle = (sqlite3*)db->conn;
     if (handle) {
         sqlite3_close(handle);
@@ -175,39 +247,98 @@ sqlite_close(corm_t* db)
 static corm_err_t
 sqlite_ping(corm_t* db)
 {
-    sqlite3* handle = (sqlite3*)db->conn;
-    if (!handle) {
-        return CORM_ERR_BACKEND;
+    if (!db || !db->conn) {
+        return CORM_ERR_NULL;
     }
-    int rc = sqlite3_exec(handle, "SELECT 1", NULL, NULL, NULL);
+    sqlite3* handle = (sqlite3*)db->conn;
+    int      rc = sqlite3_exec(handle, "SELECT 1", NULL, NULL, NULL);
     return rc == SQLITE_OK ? CORM_OK : CORM_ERR_BACKEND;
 }
 
 static corm_err_t
 sqlite_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 {
+    if (!db || !db->conn || !sql) {
+        return CORM_ERR_NULL;
+    }
+    if (param_count < 0) {
+        return CORM_ERR_BOUNDS;
+    }
     sqlite3* handle = (sqlite3*)db->conn;
-    int      rc;
 
-    sqlite3_stmt* stmt = sqlite_get_stmt(db, handle, sql);
-    if (!stmt) {
-        return CORM_ERR_BACKEND;
-    }
+    /* For unparameterized multi-statement SQL (e.g. migrations), iterate all
+     * prepared statements rather than silently truncating after the first. */
+    const char* cur = sql;
+    bool        is_first = true;
+    while (cur && *cur != '\0') {
+        sqlite3_stmt* stmt = NULL;
+        const char*   tail = NULL;
+        corm_err_t    gerr = sqlite_get_stmt(db, handle, cur, is_first, &stmt, &tail);
+        if (gerr != CORM_OK) {
+            return gerr;
+        }
+        if (!stmt) {
+            if (!tail || tail == cur || !sqlite_has_more_sql(tail)) {
+                return CORM_OK;
+            }
+            cur = tail;
+            is_first = false;
+            continue;
+        }
 
-    corm_err_t berr = sqlite_bind_params(stmt, params, param_count);
-    if (berr != CORM_OK) {
-        corm_set_err_msg(
-            db, "%s", berr == CORM_ERR_BOUNDS ? "blob exceeds INT_MAX" : sqlite3_errmsg(handle));
-        sqlite_cleanup_stmt(db, sql);
-        return berr;
-    }
+        bool has_more = sqlite_has_more_sql(tail);
+        if (is_first && param_count > 0 && has_more) {
+            sqlite3_finalize(stmt);
+            corm_set_err_msg(db, "Parameterized query cannot contain multiple statements");
+            return CORM_ERR_BOUNDS;
+        }
 
-    rc = sqlite3_step(stmt);
+        bool cached = (is_first && !has_more && db->stmt_cache != NULL);
 
-    if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
-        corm_set_err_msg(db, "%s", sqlite3_errmsg(handle));
-        sqlite_cleanup_stmt(db, sql);
-        return CORM_ERR_BACKEND;
+        if (is_first && param_count > 0) {
+            corm_err_t berr = sqlite_bind_params(stmt, params, param_count);
+            if (berr != CORM_OK) {
+                corm_set_err_msg(db,
+                                 "%s",
+                                 berr == CORM_ERR_BOUNDS
+                                     ? "blob or datetime parameter out of bounds"
+                                     : sqlite3_errmsg(handle));
+                if (cached) {
+                    sqlite_cleanup_stmt(db, cur);
+                } else {
+                    sqlite3_finalize(stmt);
+                }
+                return berr;
+            }
+        }
+
+        int rc = sqlite3_step(stmt);
+        /* Drain remaining rows if any (e.g. INSERT ... RETURNING) or reach DONE */
+        while (rc == SQLITE_ROW) {
+            rc = sqlite3_step(stmt);
+        }
+
+        if (rc != SQLITE_DONE) {
+            corm_set_err_msg(db, "%s", sqlite3_errmsg(handle));
+            if (cached) {
+                sqlite_cleanup_stmt(db, cur);
+            } else {
+                sqlite3_finalize(stmt);
+            }
+            return CORM_ERR_BACKEND;
+        }
+
+        if (cached) {
+            sqlite3_reset(stmt);
+            sqlite3_clear_bindings(stmt);
+            return CORM_OK;
+        }
+        sqlite3_finalize(stmt);
+        if (!has_more) {
+            return CORM_OK;
+        }
+        cur = tail;
+        is_first = false;
     }
     return CORM_OK;
 }
@@ -241,18 +372,38 @@ static corm_err_t
 sqlite_query(
     corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out)
 {
+    if (!db || !db->conn || !sql || !out) {
+        return CORM_ERR_NULL;
+    }
+    *out = NULL;
+    if (param_count < 0) {
+        return CORM_ERR_BOUNDS;
+    }
     sqlite3* handle = (sqlite3*)db->conn;
     int      rc;
 
-    sqlite3_stmt* stmt = sqlite_get_stmt(db, handle, sql);
+    sqlite3_stmt* stmt = NULL;
+    const char*   tail = NULL;
+    corm_err_t    gerr = sqlite_get_stmt(db, handle, sql, true, &stmt, &tail);
+    if (gerr != CORM_OK) {
+        return gerr;
+    }
     if (!stmt) {
-        return CORM_ERR_BACKEND;
+        *out = corm_result_new(0, 0);
+        return *out ? CORM_OK : CORM_ERR_NOMEM;
+    }
+    if (sqlite_has_more_sql(tail)) {
+        sqlite3_finalize(stmt);
+        corm_set_err_msg(db, "Query cannot contain multiple statements");
+        return CORM_ERR_BOUNDS;
     }
 
     corm_err_t berr = sqlite_bind_params(stmt, params, param_count);
     if (berr != CORM_OK) {
-        corm_set_err_msg(
-            db, "%s", berr == CORM_ERR_BOUNDS ? "blob exceeds INT_MAX" : sqlite3_errmsg(handle));
+        corm_set_err_msg(db,
+                         "%s",
+                         berr == CORM_ERR_BOUNDS ? "blob or datetime parameter out of bounds"
+                                                 : sqlite3_errmsg(handle));
         sqlite_cleanup_stmt(db, sql);
         return berr;
     }
@@ -276,6 +427,13 @@ sqlite_query(
     int row_count = 0;
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         if (row_count >= row_cap) {
+            if (row_cap > INT_MAX / 2) {
+                sqlite_free_rows(rows, row_count, col_count);
+                free(col_types);
+                free(col_resolved);
+                sqlite_cleanup_stmt(db, sql);
+                return CORM_ERR_BOUNDS;
+            }
             row_cap *= 2;
             corm_value_t** tmp = corm_realloc(rows, (size_t)row_cap * sizeof(corm_value_t*));
             if (!tmp) {
@@ -510,6 +668,8 @@ sqlite_query(
 
     free(col_types);
     free(col_resolved);
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
     *out = res;
     return CORM_OK;
 }
@@ -517,7 +677,12 @@ sqlite_query(
 static corm_err_t
 sqlite_begin(corm_t* db)
 {
-    return sqlite_exec(db, "BEGIN TRANSACTION", NULL, 0);
+    if (!db || !db->conn) {
+        return CORM_ERR_NULL;
+    }
+    sqlite3*    handle = (sqlite3*)db->conn;
+    const char* sql = sqlite3_db_readonly(handle, "main") ? "BEGIN DEFERRED" : "BEGIN IMMEDIATE";
+    return sqlite_exec(db, sql, NULL, 0);
 }
 
 static corm_err_t
@@ -589,8 +754,15 @@ sqlite_describe_table(corm_t* db, const char* table_name, corm_column_info_t** o
     }
     int n = 0;
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int step_rc;
+    while ((step_rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         if (n >= cap) {
+            if (cap > INT_MAX / 2) {
+                corm_column_info_free(*out, n);
+                *out = NULL;
+                sqlite3_finalize(stmt);
+                return CORM_ERR_BOUNDS;
+            }
             cap *= 2;
             corm_column_info_t* tmp =
                 (corm_column_info_t*)corm_realloc(*out, (size_t)cap * sizeof(corm_column_info_t));
@@ -613,6 +785,11 @@ sqlite_describe_table(corm_t* db, const char* table_name, corm_column_info_t** o
         col->default_value = def ? corm_strdup(def) : NULL;
     }
     sqlite3_finalize(stmt);
+    if (step_rc != SQLITE_DONE) {
+        corm_column_info_free(*out, n);
+        *out = NULL;
+        return CORM_ERR_BACKEND;
+    }
     *count = n;
     return CORM_OK;
 }
@@ -620,10 +797,10 @@ sqlite_describe_table(corm_t* db, const char* table_name, corm_column_info_t** o
 static corm_err_t
 sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out, int* count)
 {
-    sqlite3* handle = (sqlite3*)db->conn;
-    if (!handle || !table_name || !out || !count) {
+    if (!db || !db->conn || !table_name || !out || !count) {
         return CORM_ERR_NULL;
     }
+    sqlite3* handle = (sqlite3*)db->conn;
 
     /* %q doubles single-quotes: table_name sits inside a string literal,
      * where %w (identifier quoting) would be wrong. */
@@ -635,7 +812,7 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
     }
 
     sqlite3_stmt* stmt;
-    corm_err_t    prep = sqlite3_prepare_v2(handle, sql, -1, &stmt, NULL);
+    int           prep = sqlite3_prepare_v2(handle, sql, -1, &stmt, NULL);
     sqlite3_free(sql);
     if (prep != SQLITE_OK) {
         return CORM_ERR_BACKEND;
@@ -649,8 +826,15 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
     }
     int n = 0;
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int step_rc;
+    while ((step_rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         if (n >= cap) {
+            if (cap > INT_MAX / 2) {
+                corm_index_info_free(*out, n);
+                *out = NULL;
+                sqlite3_finalize(stmt);
+                return CORM_ERR_BOUNDS;
+            }
             cap *= 2;
             corm_index_info_t* tmp =
                 (corm_index_info_t*)corm_realloc(*out, (size_t)cap * sizeof(corm_index_info_t));
@@ -669,6 +853,11 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
         info->column = NULL;
     }
     sqlite3_finalize(stmt);
+    if (step_rc != SQLITE_DONE) {
+        corm_index_info_free(*out, n);
+        *out = NULL;
+        return CORM_ERR_BACKEND;
+    }
 
     /* Step 2: get column for each index */
     for (int i = 0; i < n; i++) {
@@ -700,6 +889,9 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
 static int64_t
 sqlite_last_id(corm_t* db)
 {
+    if (!db || !db->conn) {
+        return 0;
+    }
     sqlite3* handle = (sqlite3*)db->conn;
     return (int64_t)sqlite3_last_insert_rowid(handle);
 }
@@ -707,6 +899,9 @@ sqlite_last_id(corm_t* db)
 static int
 sqlite_affected(corm_t* db)
 {
+    if (!db || !db->conn) {
+        return 0;
+    }
     sqlite3* handle = (sqlite3*)db->conn;
     return sqlite3_changes(handle);
 }
@@ -719,6 +914,9 @@ sqlite_exec2(corm_t*       db,
              int64_t*      out_last_id,
              int*          out_affected)
 {
+    if (!db || !db->conn || !sql) {
+        return CORM_ERR_NULL;
+    }
     corm_err_t err = sqlite_exec(db, sql, params, param_count);
     if (err == CORM_OK) {
         if (out_last_id != NULL) {

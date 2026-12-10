@@ -405,6 +405,58 @@ test_sqlite_row0_null_and_datetime_and_empty_blob(void)
     PASS();
 }
 
+static void
+test_sqlite_multi_stmt_reset_uri_and_null_guards(void)
+{
+    TEST("Multi-statement exec, INSERT RETURNING reset/DROP, URI mode, NULL guards");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    /* Multi-statement unparameterized SQL (all statements must execute) */
+    assert(corm_exec(db,
+                     "CREATE TABLE ms1 (id INTEGER PRIMARY KEY);"
+                     "CREATE TABLE ms2 (id INTEGER PRIMARY KEY);"
+                     "INSERT INTO ms1 VALUES (10);"
+                     "INSERT INTO ms2 VALUES (20);") == CORM_OK);
+
+    /* Comment-only / empty SQL must return CORM_OK cleanly */
+    assert(corm_exec(db, "   -- only comment\n   ") == CORM_OK);
+
+    /* Parameterized query with multiple statements must fail closed */
+    corm_value_t pv = {.type = CORM_INT64, .is_null = false, .v.i = 1};
+    assert(
+        corm_exec_params(db, "INSERT INTO ms1 VALUES (?); INSERT INTO ms2 VALUES (2);", &pv, 1) ==
+        CORM_ERR_BOUNDS);
+
+    /* INSERT ... RETURNING executed via corm_exec_params must reset stmt so DROP succeeds */
+    assert(corm_exec_params(db, "INSERT INTO ms1 VALUES (?) RETURNING id", &pv, 1) == CORM_OK);
+    assert(corm_exec(db, "DROP TABLE ms1") == CORM_OK);
+    corm_close(db);
+
+    /* Shared-memory URI mode works across two connections */
+    corm_t *u1 = NULL, *u2 = NULL;
+    assert(corm_open("sqlite3://file:prod05_mem?mode=memory&cache=shared", &u1) == CORM_OK);
+    assert(corm_open("sqlite3://file:prod05_mem?mode=memory&cache=shared", &u2) == CORM_OK);
+    assert(corm_exec(u1, "CREATE TABLE shared_t (x INTEGER)") == CORM_OK);
+    assert(corm_exec(u1, "INSERT INTO shared_t VALUES (42)") == CORM_OK);
+    corm_result_t* r = NULL;
+    assert(corm_raw(u2, "SELECT x FROM shared_t", &r) == CORM_OK);
+    assert(r && r->row_count == 1 && corm_result_int(r, 0, 0) == 42);
+    corm_result_release(r);
+    corm_close(u2);
+    corm_close(u1);
+
+    /* NULL guards on direct backend hooks */
+    corm_backend_t* bt = corm_get_backend(CORM_BACKEND_SQLITE);
+    assert(bt != NULL);
+    assert(bt->exec(NULL, "SELECT 1", NULL, 0) == CORM_ERR_NULL);
+    assert(bt->query(NULL, "SELECT 1", NULL, 0, &r) == CORM_ERR_NULL);
+    assert(bt->last_insert_id(NULL) == 0);
+    assert(bt->rows_affected(NULL) == 0);
+
+    PASS();
+}
+
 int
 main(void)
 {
@@ -417,6 +469,7 @@ main(void)
     test_sqlite_transaction();
     test_sqlite_types();
     test_sqlite_row0_null_and_datetime_and_empty_blob();
+    test_sqlite_multi_stmt_reset_uri_and_null_guards();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
