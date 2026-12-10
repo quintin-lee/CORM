@@ -1,4 +1,5 @@
 #include "corm/pool_alloc.h"
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,8 +27,18 @@ corm_objpool_create(size_t obj_size, size_t count, corm_objpool_t** out_pool)
     if (!out_pool || count == 0 || obj_size == 0) {
         return -1;
     }
+    *out_pool = NULL;
 
+    if (obj_size > SIZE_MAX - (CORM_POOL_ALIGN - 1)) {
+        return -1;
+    }
     size_t aligned_size = pool_align(obj_size);
+    if (aligned_size == 0 || aligned_size > SIZE_MAX / count) {
+        return -1;
+    }
+    if (count > SIZE_MAX / sizeof(void*)) {
+        return -1;
+    }
     size_t total_mem = aligned_size * count;
 
     corm_objpool_t* pool = (corm_objpool_t*)malloc(sizeof(corm_objpool_t));

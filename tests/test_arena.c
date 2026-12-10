@@ -206,6 +206,18 @@ test_pool_basic(void)
     assert(o1 && o2 && o3 && o4 == NULL);
     corm_objpool_destroy(pool);
     PASS();
+
+    TEST("[SEC-32] objpool create integer overflow checks");
+    corm_objpool_t* opool = NULL;
+    assert(corm_objpool_create(SIZE_MAX, 1, &opool) == -1);
+    assert(opool == NULL);
+    assert(corm_objpool_create(SIZE_MAX - 2, 1, &opool) == -1);
+    assert(opool == NULL);
+    assert(corm_objpool_create((size_t)1 << 33, (size_t)1 << 32, &opool) == -1);
+    assert(opool == NULL);
+    assert(corm_objpool_create(8, (SIZE_MAX / sizeof(void*)) + 2, &opool) == -1);
+    assert(opool == NULL);
+    PASS();
 }
 
 /* ═══════════════════════════════════════════════════════════════
