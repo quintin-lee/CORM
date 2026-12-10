@@ -13,6 +13,7 @@ void* corm_calloc(size_t num, size_t size);
 
 #include "hash.h"
 #include "stmt_cache.h"
+#include <limits.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -335,6 +336,37 @@ corm_param_free(corm_value_t* val)
         val->v.blob.data = NULL;
         val->v.blob.len = 0;
     }
+}
+
+/** Validate string/blob parameter lengths and NULL data pointers against
+ *  backend-specific integer narrowing bounds before driver binding. */
+static inline corm_err_t
+corm_validate_param_bounds(corm_backend_type_t bt, const corm_value_t* v)
+{
+    if (!v || v->is_null) {
+        return CORM_OK;
+    }
+    if (v->type == CORM_BLOB) {
+        if (!v->v.blob.data && v->v.blob.len > 0) {
+            return CORM_ERR_NULL;
+        }
+        if ((bt == CORM_BACKEND_SQLITE || bt == CORM_BACKEND_POSTGRES) &&
+            v->v.blob.len > (size_t)INT_MAX) {
+            return CORM_ERR_BOUNDS;
+        }
+        if (bt == CORM_BACKEND_MONGODB && v->v.blob.len > (size_t)UINT32_MAX) {
+            return CORM_ERR_BOUNDS;
+        }
+        if (bt == CORM_BACKEND_MYSQL && v->v.blob.len > (size_t)ULONG_MAX) {
+            return CORM_ERR_BOUNDS;
+        }
+    } else if (bt == CORM_BACKEND_POSTGRES && (v->type == CORM_STRING || v->type == CORM_TEXT ||
+                                               v->type == CORM_JSON || v->type == CORM_JSONB)) {
+        if (v->v.s && strlen(v->v.s) > (size_t)INT_MAX) {
+            return CORM_ERR_BOUNDS;
+        }
+    }
+    return CORM_OK;
 }
 
 /** Bind parameter values from an expression tree into query params.

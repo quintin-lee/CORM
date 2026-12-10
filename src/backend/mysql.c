@@ -231,6 +231,11 @@ mysql_bind_params(corm_value_t* params, int param_count, MYSQL_BIND** out_bind)
         if (params[i].is_null) {
             bind[i].buffer_type = MYSQL_TYPE_NULL;
         } else {
+            corm_err_t bcheck = corm_validate_param_bounds(CORM_BACKEND_MYSQL, &params[i]);
+            if (bcheck != CORM_OK) {
+                mysql_free_bind(bind, params, i);
+                return bcheck;
+            }
             switch (params[i].type) {
             case CORM_INT:
             case CORM_INT64:

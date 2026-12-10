@@ -431,6 +431,11 @@ pg_bind_params(const corm_value_t* params, int count, pg_prepared_params_t* out)
             out->values[i] = NULL;
             out->lengths[i] = 0;
         } else {
+            corm_err_t bcheck = corm_validate_param_bounds(CORM_BACKEND_POSTGRES, &params[i]);
+            if (bcheck != CORM_OK) {
+                pg_free_params(out);
+                return bcheck;
+            }
             switch (params[i].type) {
             case CORM_INT:
             case CORM_INT64: {

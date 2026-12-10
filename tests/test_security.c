@@ -1315,6 +1315,44 @@ test_sec42_shared_handle_concurrency(void)
     printf("PASS\n");
 }
 
+static void
+test_sec44_backend_blob_bounds(void)
+{
+    printf("  TEST: [SEC-44] backend blob/string narrowing & NULL data bounds ... ");
+    static const uint8_t dummy = 0x42;
+
+    corm_value_t null_data_blob = {
+        .type = CORM_BLOB, .is_null = false, .v.blob = {.data = NULL, .len = 16}
+    };
+    assert(corm_validate_param_bounds(CORM_BACKEND_POSTGRES, &null_data_blob) == CORM_ERR_NULL);
+    assert(corm_validate_param_bounds(CORM_BACKEND_MONGODB, &null_data_blob) == CORM_ERR_NULL);
+    assert(corm_validate_param_bounds(CORM_BACKEND_MYSQL, &null_data_blob) == CORM_ERR_NULL);
+    assert(corm_validate_param_bounds(CORM_BACKEND_SQLITE, &null_data_blob) == CORM_ERR_NULL);
+
+    corm_value_t huge_blob = {
+        .type = CORM_BLOB,
+        .is_null = false,
+        .v.blob = {.data = (uint8_t*)(uintptr_t)&dummy, .len = (size_t)INT_MAX + 1ULL},
+    };
+    assert(corm_validate_param_bounds(CORM_BACKEND_POSTGRES, &huge_blob) == CORM_ERR_BOUNDS);
+    assert(corm_validate_param_bounds(CORM_BACKEND_SQLITE, &huge_blob) == CORM_ERR_BOUNDS);
+#if SIZE_MAX > UINT32_MAX
+    corm_value_t huge4g_blob = {
+        .type = CORM_BLOB,
+        .is_null = false,
+        .v.blob = {.data = (uint8_t*)(uintptr_t)&dummy, .len = (size_t)UINT32_MAX + 1ULL},
+    };
+    assert(corm_validate_param_bounds(CORM_BACKEND_MONGODB, &huge4g_blob) == CORM_ERR_BOUNDS);
+#endif
+    corm_value_t empty_null_blob = {
+        .type = CORM_BLOB, .is_null = false, .v.blob = {.data = NULL, .len = 0}
+    };
+    assert(corm_validate_param_bounds(CORM_BACKEND_POSTGRES, &empty_null_blob) == CORM_OK);
+    assert(corm_validate_param_bounds(CORM_BACKEND_MYSQL, &empty_null_blob) == CORM_OK);
+    assert(corm_validate_param_bounds(CORM_BACKEND_MONGODB, &empty_null_blob) == CORM_OK);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1347,6 +1385,7 @@ main(void)
     test_sec36_is_null_param_safety();
     test_sec37_result_release_pointer_ub();
     test_sec42_shared_handle_concurrency();
+    test_sec44_backend_blob_bounds();
 
     printf("All security tests passed!\n");
     return 0;

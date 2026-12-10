@@ -302,9 +302,14 @@ bson_append_corm_value(bson_t* doc, const char* key, const corm_value_t* v)
             return bson_append_null(doc, key, -1);
         }
         return bson_append_utf8(doc, key, -1, v->v.s, -1);
-    case CORM_BLOB:
-        return bson_append_binary(
-            doc, key, -1, BSON_SUBTYPE_BINARY, v->v.blob.data, (uint32_t)v->v.blob.len);
+    case CORM_BLOB: {
+        if (corm_validate_param_bounds(CORM_BACKEND_MONGODB, v) != CORM_OK) {
+            return false;
+        }
+        static const uint8_t empty_blob = 0;
+        const uint8_t*       bptr = v->v.blob.data ? v->v.blob.data : &empty_blob;
+        return bson_append_binary(doc, key, -1, BSON_SUBTYPE_BINARY, bptr, (uint32_t)v->v.blob.len);
+    }
     default:
         return bson_append_null(doc, key, -1);
     }
