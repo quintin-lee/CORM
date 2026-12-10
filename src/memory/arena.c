@@ -1,4 +1,5 @@
 #include "corm/arena.h"
+#include "corm/types.h"
 #include <stdalign.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -57,25 +58,25 @@ int
 corm_arena_create(size_t initial_capacity, corm_arena_t** out_arena)
 {
     if (!out_arena) {
-        return -1;
+        return CORM_ERR_NULL;
     }
     if (initial_capacity == 0) {
         initial_capacity = CORM_ARENA_MIN_CAP;
     }
     size_t aligned_cap = 0;
     if (!corm_align_up_checked(initial_capacity, CORM_ARENA_ALIGN, &aligned_cap)) {
-        return -2;
+        return CORM_ERR_BOUNDS;
     }
 
     corm_arena_t* arena = (corm_arena_t*)malloc(sizeof(corm_arena_t));
     if (!arena) {
-        return -2;
+        return CORM_ERR_NOMEM;
     }
 
     corm_arena_chunk_t* ch = arena_chunk_new(aligned_cap);
     if (!ch) {
         free(arena);
-        return -2;
+        return CORM_ERR_NOMEM;
     }
 
     arena->head = ch;
@@ -84,7 +85,7 @@ corm_arena_create(size_t initial_capacity, corm_arena_t** out_arena)
     arena->total_used = 0;
     arena->total_capacity = aligned_cap;
     *out_arena = arena;
-    return 0;
+    return CORM_OK;
 }
 
 void

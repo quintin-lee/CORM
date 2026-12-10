@@ -642,6 +642,60 @@ test_sec65_json_scope_nul_and_bounds(void)
     PASS();
 }
 
+static void
+test_prod25_json_dynamic_nan_and_jsonb(void)
+{
+    TEST("PROD-25 dynamic JSON (>512B TEXT), NaN reject, and CORM_JSONB");
+    typedef struct {
+        int    id;
+        char*  bio;
+        char*  meta;
+        double score;
+    } P25Doc;
+    static corm_field_t p25_fields[] = {
+        CORM_FIELD(P25Doc, id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+        CORM_FIELD(P25Doc, bio, CORM_TEXT, 0, NULL),
+        CORM_FIELD(P25Doc, meta, CORM_JSONB, 0, NULL),
+        CORM_FIELD(P25Doc, score, CORM_DOUBLE, 0, NULL),
+    };
+    static corm_model_t p25_model = {
+        .table_name = "p25_docs",
+        .struct_size = sizeof(P25Doc),
+        .fields = p25_fields,
+        .field_count = 4,
+        .primary_key = &p25_fields[0],
+    };
+
+    char* big_bio = (char*)malloc(800);
+    assert(big_bio != NULL);
+    memset(big_bio, 'X', 799);
+    big_bio[799] = '\0';
+
+    P25Doc d = {.id = 7, .bio = big_bio, .meta = "{\"k\":1}", .score = 12.25};
+    char*  json = NULL;
+    assert(corm_model_to_json(&p25_model, &d, &json) == CORM_OK);
+    assert(json != NULL && strlen(json) > 800);
+
+    P25Doc decoded = {0};
+    assert(corm_model_from_json(&p25_model, &decoded, json) == CORM_OK);
+    assert(decoded.id == 7);
+    assert(decoded.bio && strlen(decoded.bio) == 799);
+    assert(decoded.meta && strcmp(decoded.meta, "{\"k\":1}") == 0);
+    assert(decoded.score == 12.25);
+
+    /* Non-finite double (NaN) fails closed instead of generating invalid JSON */
+    d.score = NAN;
+    char* bad_json = NULL;
+    assert(corm_model_to_json(&p25_model, &d, &bad_json) == CORM_ERR_TYPE);
+    assert(bad_json == NULL);
+
+    corm_free(decoded.bio);
+    corm_free(decoded.meta);
+    corm_free(json);
+    free(big_bio);
+    PASS();
+}
+
 /* ── Main ── */
 
 int
@@ -682,6 +736,7 @@ main(int argc, char** argv)
     test_model_to_openapi_null();
     test_json_comma_nested_and_escapes();
     test_sec65_json_scope_nul_and_bounds();
+    test_prod25_json_dynamic_nan_and_jsonb();
 
     printf("\nResults: %d passed, %d failed out of %d\n",
            tests_passed,

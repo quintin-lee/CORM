@@ -374,6 +374,67 @@ test_async_sec38_build_fail_params_sync(void)
     printf("  PASS\n");
 }
 
+static corm_err_t
+p25_async_mock_find(corm_t* db, const struct corm_query* q, struct corm_result** out)
+{
+    (void)db;
+    assert(q->select_field_count == 1 && strcmp(q->select_fields[0], "name") == 0);
+    assert(q->order_count == 1 && q->order_items[0].desc);
+    assert(q->set_count == 1);
+    corm_result_t* r = corm_result_new(1, 1);
+    assert(r != NULL);
+    r->column_names[0] = corm_strdup("name");
+    r->column_types[0] = CORM_TEXT;
+    r->rows[0][0] = (corm_value_t){.type = CORM_TEXT, .v.s = corm_strdup("structured_ok")};
+    *out = r;
+    return CORM_OK;
+}
+
+static void
+test_async_prod25_clone_fields_and_structured(void)
+{
+    printf("test_async_prod25_clone_fields_and_structured\n");
+
+    corm_backend_t mock_be = {
+        .name = "p25_async_doc",
+        .type = CORM_BACKEND_MONGODB,
+        .find_query = p25_async_mock_find,
+    };
+    corm_t db = {.backend = &mock_be};
+    pthread_mutex_init(&db.backend_lock, NULL);
+
+    corm_query_t* q = corm_query_new(&db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_query_select(q, "name");
+    corm_query_order(q, "age DESC");
+    corm_query_set(q, "age", (corm_value_t){.type = CORM_INT, .v.i = 99});
+
+    corm_future_t* f = NULL;
+    assert(corm_query_async(q, &f) == CORM_OK);
+    corm_query_free(q);
+
+    corm_future_wait(f);
+    assert(corm_future_get_error(f) == CORM_OK);
+    const corm_result_t* res = corm_future_get_result(f);
+    assert(res && res->row_count == 1 &&
+           strcmp(corm_result_string((corm_result_t*)res, 0, 0), "structured_ok") == 0);
+    corm_result_release((corm_result_t*)res);
+    corm_future_free(f);
+
+    /* Query with build_err propagates cleanly */
+    q = corm_query_new(&db, &test_user_model);
+    corm_query_where_null(q, "bad col");
+    assert(q->build_err == CORM_ERR_TYPE);
+    assert(corm_query_async(q, &f) == CORM_OK);
+    corm_query_free(q);
+    corm_future_wait(f);
+    assert(corm_future_get_error(f) == CORM_ERR_TYPE);
+    corm_future_free(f);
+
+    pthread_mutex_destroy(&db.backend_lock);
+    printf("  PASS\n");
+}
+
 int
 main(void)
 {
@@ -389,7 +450,8 @@ main(void)
     test_async_null_safety();
     test_async_sec23_hardening();
     test_async_sec38_build_fail_params_sync();
+    test_async_prod25_clone_fields_and_structured();
 
-    printf("\n=== Results: 9 passed, 0 failed ===\n");
+    printf("\n=== Results: 10 passed, 0 failed ===\n");
     return 0;
 }

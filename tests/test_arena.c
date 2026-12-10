@@ -209,14 +209,16 @@ test_pool_basic(void)
 
     TEST("[SEC-32] objpool create integer overflow checks");
     corm_objpool_t* opool = NULL;
-    assert(corm_objpool_create(SIZE_MAX, 1, &opool) == -1);
+    assert(corm_objpool_create(SIZE_MAX, 1, &opool) == CORM_ERR_BOUNDS);
     assert(opool == NULL);
-    assert(corm_objpool_create(SIZE_MAX - 2, 1, &opool) == -1);
+    assert(corm_objpool_create(SIZE_MAX - 2, 1, &opool) == CORM_ERR_BOUNDS);
     assert(opool == NULL);
-    assert(corm_objpool_create((size_t)1 << 33, (size_t)1 << 32, &opool) == -1);
+    assert(corm_objpool_create((size_t)1 << 33, (size_t)1 << 32, &opool) == CORM_ERR_BOUNDS);
     assert(opool == NULL);
-    assert(corm_objpool_create(8, (SIZE_MAX / sizeof(void*)) + 2, &opool) == -1);
+    assert(corm_objpool_create(8, (SIZE_MAX / sizeof(void*)) + 2, &opool) == CORM_ERR_BOUNDS);
     assert(opool == NULL);
+    assert(corm_arena_create(64, NULL) == CORM_ERR_NULL);
+    assert(corm_slab_create(NULL) == CORM_ERR_NULL);
     PASS();
 
     TEST("[SEC-39] objpool reset aliasing & double-free prevention");
@@ -851,8 +853,8 @@ test_sec73_strbuf_and_alignment(void)
 
     /* Object pool slots must satisfy _Alignof(max_align_t) and reject alignment overflow */
     corm_objpool_t* op = NULL;
-    assert(corm_objpool_create(SIZE_MAX, 1, &op) == -1);
-    assert(corm_objpool_create(1, 4, &op) == 0);
+    assert(corm_objpool_create(SIZE_MAX, 1, &op) == CORM_ERR_BOUNDS);
+    assert(corm_objpool_create(1, 4, &op) == CORM_OK);
     void* o1 = corm_objpool_alloc(op);
     void* o2 = corm_objpool_alloc(op);
     assert(o1 && o2);

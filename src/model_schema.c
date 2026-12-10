@@ -3,6 +3,8 @@
 #include "internal/corm_internal.h"
 #include <ctype.h>
 #include <inttypes.h>
+#include <locale.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -373,6 +375,34 @@ json_find_key(const char* json, const char* key)
 
 /* ── Field encode/decode ── */
 
+static corm_err_t
+schema_format_real(double dv, bool is_float, char* buf, size_t bufsz)
+{
+    if (!isfinite(dv)) {
+        return CORM_ERR_TYPE;
+    }
+    int n = is_float ? snprintf(buf, bufsz, "%.9g", dv) : snprintf(buf, bufsz, "%.15g", dv);
+    if (n < 0 || (size_t)n >= bufsz) {
+        if (bufsz > 0) {
+            buf[0] = '\0';
+        }
+        return CORM_ERR_BOUNDS;
+    }
+    const struct lconv* lc = localeconv();
+    const char*         dp = (lc && lc->decimal_point) ? lc->decimal_point : ".";
+    if (dp[0] != '\0' && (dp[0] != '.' || dp[1] != '\0')) {
+        size_t dp_len = strlen(dp);
+        char*  hit = strstr(buf, dp);
+        if (hit && dp_len >= 1) {
+            *hit = '.';
+            if (dp_len > 1) {
+                memmove(hit + 1, hit + dp_len, strlen(hit + dp_len) + 1);
+            }
+        }
+    }
+    return CORM_OK;
+}
+
 corm_err_t
 corm_field_encode(const corm_field_t* field, const void* record, char* buf, size_t bufsz)
 {
@@ -399,15 +429,15 @@ corm_field_encode(const corm_field_t* field, const void* record, char* buf, size
         snprintf(buf, bufsz, "%" PRId64, *(int64_t*)ptr);
         break;
     case CORM_FLOAT:
-        snprintf(buf, bufsz, "%.9g", *(float*)ptr);
-        break;
+        return schema_format_real((double)(*(float*)ptr), true, buf, bufsz);
     case CORM_DOUBLE:
-        snprintf(buf, bufsz, "%.15g", *(double*)ptr);
-        break;
+        return schema_format_real(*(double*)ptr, false, buf, bufsz);
     case CORM_STRING:
         snprintf(buf, bufsz, "%s", (char*)ptr);
         break;
-    case CORM_TEXT: {
+    case CORM_TEXT:
+    case CORM_JSON:
+    case CORM_JSONB: {
         char* s = *(char**)ptr;
         snprintf(buf, bufsz, "%s", s ? s : "");
         break;
@@ -424,15 +454,6 @@ corm_field_encode(const corm_field_t* field, const void* record, char* buf, size
         if (!iso) {
             snprintf(buf, bufsz, "0");
         }
-        break;
-    }
-    case CORM_JSON: {
-        char* s = *(char**)ptr;
-        snprintf(buf, bufsz, "%s", s ? s : "");
-        break;
-    }
-    case CORM_JSONB: {
-        snprintf(buf, bufsz, "<jsonb %zu bytes>", field->size);
         break;
     }
     default:
@@ -461,12 +482,24 @@ corm_field_decode(const corm_field_t* field, void* record, const char* src)
     case CORM_INT64:
         *(int64_t*)ptr = strtoll(src, NULL, 10);
         break;
-    case CORM_FLOAT:
-        *(float*)ptr = (float)atof(src);
+    case CORM_FLOAT: {
+        char*  end = NULL;
+        double dv = strtod(src, &end);
+        if (end == src || !isfinite(dv)) {
+            return CORM_ERR_TYPE;
+        }
+        *(float*)ptr = (float)dv;
         break;
-    case CORM_DOUBLE:
-        *(double*)ptr = atof(src);
+    }
+    case CORM_DOUBLE: {
+        char*  end = NULL;
+        double dv = strtod(src, &end);
+        if (end == src || !isfinite(dv)) {
+            return CORM_ERR_TYPE;
+        }
+        *(double*)ptr = dv;
         break;
+    }
     case CORM_STRING:
         if (field->size > 0) {
             size_t slen = strlen(src);
@@ -502,7 +535,8 @@ corm_field_decode(const corm_field_t* field, void* record, const char* src)
         *(int64_t*)ptr = ts;
         break;
     }
-    case CORM_JSON: {
+    case CORM_JSON:
+    case CORM_JSONB: {
         char* dup = corm_strdup(src);
         if (!dup) {
             return CORM_ERR_NOMEM;
@@ -512,8 +546,6 @@ corm_field_decode(const corm_field_t* field, void* record, const char* src)
         corm_free(old);
         break;
     }
-    case CORM_JSONB:
-        break;
     }
     return CORM_OK;
 }
@@ -582,6 +614,22 @@ corm_field_proto_type(const corm_field_t* field)
 
 /* ── Model → JSON ── */
 
+static corm_err_t
+json_append_escaped_str(corm_strbuf_t* js, const char* s)
+{
+    size_t slen = strlen(s);
+    size_t esclen = json_escape_len(s, slen);
+    if (corm_strbuf_grow(js, esclen + 2) != CORM_OK) {
+        return CORM_ERR_NOMEM;
+    }
+    js->buf[js->len++] = '"';
+    json_escape(js->buf + js->len, s, slen);
+    js->len += esclen;
+    js->buf[js->len++] = '"';
+    js->buf[js->len] = '\0';
+    return CORM_OK;
+}
+
 corm_err_t
 corm_model_to_json(const corm_model_t* model, const void* record, char** out)
 {
@@ -590,91 +638,75 @@ corm_model_to_json(const corm_model_t* model, const void* record, char** out)
     }
     *out = NULL;
 
-    /* Two-pass: first compute total length */
-    size_t total = 2;                 /* {} */
-    for (int i = 0; i < model->field_count; i++) {
-        corm_field_t* f = &model->fields[i];
-        total += 2;                   /* ", " */
-        total += strlen(f->name) + 3; /* "name": */
-        total += 2;                   /* " " */
-
-        char tmp[512];
-        corm_field_encode(f, record, tmp, sizeof(tmp));
-        size_t escaped = json_escape_len(tmp, strlen(tmp));
-        total += escaped + 2; /* escaped string + quotes */
-    }
-
-    char* buf = (char*)corm_malloc(total + 1);
-    if (!buf) {
+    corm_strbuf_t js;
+    corm_strbuf_init(&js);
+    if (corm_strbuf_append(&js, "{") != CORM_OK) {
+        corm_strbuf_free(&js);
         return CORM_ERR_NOMEM;
     }
 
-    char*  p = buf;
-    size_t remaining = total + 1;
-    int    n = snprintf(p, remaining, "{");
-    if (n < 0 || (size_t)n >= remaining) {
-        corm_free(buf);
-        return CORM_ERR_BOUNDS;
-    }
-    p += n;
-    remaining -= (size_t)n;
-    int first = 1;
     for (int i = 0; i < model->field_count; i++) {
         corm_field_t* f = &model->fields[i];
-        if (!first) {
-            n = snprintf(p, remaining, ",");
-            if (n < 0 || (size_t)n >= remaining) {
-                corm_free(buf);
-                return CORM_ERR_BOUNDS;
+        if (i > 0 && corm_strbuf_append(&js, ",") != CORM_OK) {
+            corm_strbuf_free(&js);
+            return CORM_ERR_NOMEM;
+        }
+        if (json_append_escaped_str(&js, f->name ? f->name : "") != CORM_OK ||
+            corm_strbuf_append(&js, ": ") != CORM_OK) {
+            corm_strbuf_free(&js);
+            return CORM_ERR_NOMEM;
+        }
+
+        /* Heap string types (TEXT/JSON/JSONB) avoid fixed 512B truncation when using default encode */
+        if (!f->encode && (f->type == CORM_TEXT || f->type == CORM_JSON || f->type == CORM_JSONB)) {
+            const char* raw = *(const char* const*)((const uint8_t*)record + f->offset);
+            if (json_append_escaped_str(&js, raw ? raw : "") != CORM_OK) {
+                corm_strbuf_free(&js);
+                return CORM_ERR_NOMEM;
             }
-            p += n;
-            remaining -= (size_t)n;
+            continue;
         }
-        first = 0;
 
-        n = snprintf(p, remaining, "\"%s\": ", f->name);
-        if (n < 0 || (size_t)n >= remaining) {
-            corm_free(buf);
-            return CORM_ERR_BOUNDS;
+        size_t enc_cap = (f->size > 512 && f->size <= (16ULL * 1024ULL * 1024ULL)) ? f->size : 512;
+        char   stack_enc[512];
+        char*  dyn_enc = NULL;
+        char*  encoded = stack_enc;
+        if (enc_cap > sizeof(stack_enc)) {
+            dyn_enc = (char*)corm_malloc(enc_cap);
+            if (!dyn_enc) {
+                corm_strbuf_free(&js);
+                return CORM_ERR_NOMEM;
+            }
+            encoded = dyn_enc;
         }
-        p += n;
-        remaining -= (size_t)n;
 
-        char encoded[512];
-        corm_field_encode(f, record, encoded, sizeof(encoded));
+        corm_err_t eerr = corm_field_encode(f, record, encoded, enc_cap);
+        if (eerr != CORM_OK) {
+            corm_free(dyn_enc);
+            corm_strbuf_free(&js);
+            return eerr;
+        }
 
+        corm_err_t app_err = CORM_OK;
         if (f->type == CORM_INT || f->type == CORM_INT64 || f->type == CORM_FLOAT ||
             f->type == CORM_DOUBLE || f->type == CORM_BOOL) {
-            n = snprintf(p, remaining, "%s", encoded);
-            if (n < 0 || (size_t)n >= remaining) {
-                corm_free(buf);
-                return CORM_ERR_BOUNDS;
-            }
-            p += n;
-            remaining -= (size_t)n;
+            app_err = corm_strbuf_append(&js, encoded);
         } else {
-            size_t escaped = json_escape_len(encoded, strlen(encoded));
-            if (escaped + 3 > remaining) {
-                corm_free(buf);
-                return CORM_ERR_BOUNDS;
-            }
-            *p++ = '"';
-            remaining--;
-            json_escape(p, encoded, strlen(encoded));
-            size_t w = strlen(p);
-            p += w;
-            remaining -= w;
-            *p++ = '"';
-            remaining--;
+            app_err = json_append_escaped_str(&js, encoded);
+        }
+        corm_free(dyn_enc);
+        if (app_err != CORM_OK) {
+            corm_strbuf_free(&js);
+            return app_err;
         }
     }
-    n = snprintf(p, remaining, "}");
-    if (n < 0 || (size_t)n >= remaining) {
-        corm_free(buf);
-        return CORM_ERR_BOUNDS;
+
+    if (corm_strbuf_append(&js, "}") != CORM_OK) {
+        corm_strbuf_free(&js);
+        return CORM_ERR_NOMEM;
     }
 
-    *out = buf;
+    *out = js.buf;
     return CORM_OK;
 }
 
@@ -695,21 +727,33 @@ corm_model_from_json(const corm_model_t* model, void* record, const char* json)
             continue;
         }
 
-        char   buf[512];
+        char   stack_buf[512];
+        char*  dyn_buf = NULL;
+        char*  buf = stack_buf;
+        size_t bufsz = sizeof(stack_buf);
         size_t copy_len = tok.len;
-        if (copy_len >= sizeof(buf)) {
+        if (copy_len >= (16ULL * 1024ULL * 1024ULL)) {
             return CORM_ERR_BOUNDS;
+        }
+        if (copy_len >= sizeof(stack_buf)) {
+            dyn_buf = (char*)corm_malloc(copy_len + 1);
+            if (!dyn_buf) {
+                return CORM_ERR_NOMEM;
+            }
+            buf = dyn_buf;
+            bufsz = copy_len + 1;
         }
         memcpy(buf, tok.start, copy_len);
         buf[copy_len] = '\0';
 
+        corm_err_t derr = CORM_OK;
         /* Strip quotes from string tokens and unescape */
         if (tok.type == JSON_STRING && copy_len >= 2) {
             /* Move content from buf[1..copy_len-2] to buf[0..] */
             char*  src = buf + 1;
             size_t slen = copy_len - 2;
             size_t di = 0;
-            for (size_t si = 0; si < slen && di < sizeof(buf) - 1; si++) {
+            for (size_t si = 0; si < slen && di < bufsz - 1; si++) {
                 if (src[si] == '\\' && si + 1 < slen) {
                     switch (src[si + 1]) {
                     case '"':
@@ -748,6 +792,7 @@ corm_model_from_json(const corm_model_t* model, void* record, const char* json)
                         /* \uXXXX decodes to UTF-8; malformed escapes are hard
                          * errors, never silent data loss. */
                         if (si + 5 >= slen) {
+                            corm_free(dyn_buf);
                             return CORM_ERR_BOUNDS; /* truncated escape */
                         }
                         unsigned cp = 0;
@@ -761,13 +806,16 @@ corm_model_from_json(const corm_model_t* model, void* record, const char* json)
                             } else if (c >= 'A' && c <= 'F') {
                                 cp |= (unsigned)(c - 'A' + 10);
                             } else {
+                                corm_free(dyn_buf);
                                 return CORM_ERR_TYPE; /* invalid hex digit */
                             }
                         }
                         if (cp == 0 || (cp >= 0xD800 && cp <= 0xDFFF)) {
+                            corm_free(dyn_buf);
                             return CORM_ERR_TYPE; /* NUL byte or lone surrogate */
                         }
-                        if (di + 3 >= sizeof(buf)) {
+                        if (di + 3 >= bufsz) {
+                            corm_free(dyn_buf);
                             return CORM_ERR_BOUNDS;
                         }
                         if (cp < 0x80) {
@@ -792,29 +840,21 @@ corm_model_from_json(const corm_model_t* model, void* record, const char* json)
                 }
             }
             buf[di] = '\0';
-            corm_err_t derr = corm_field_decode(f, record, buf);
-            if (derr != CORM_OK) {
-                return derr;
-            }
+            derr = corm_field_decode(f, record, buf);
         } else if (tok.type == JSON_NUMBER) {
-            corm_err_t derr = corm_field_decode(f, record, buf);
-            if (derr != CORM_OK) {
-                return derr;
-            }
+            derr = corm_field_decode(f, record, buf);
         } else if (tok.type == JSON_TRUE) {
-            char       one[] = "1";
-            corm_err_t derr = corm_field_decode(f, record, one);
-            if (derr != CORM_OK) {
-                return derr;
-            }
+            char one[] = "1";
+            derr = corm_field_decode(f, record, one);
         } else if (tok.type == JSON_FALSE) {
-            char       zero[] = "0";
-            corm_err_t derr = corm_field_decode(f, record, zero);
-            if (derr != CORM_OK) {
-                return derr;
-            }
+            char zero[] = "0";
+            derr = corm_field_decode(f, record, zero);
         }
         /* JSON_NULL: skip, leave field unchanged */
+        corm_free(dyn_buf);
+        if (derr != CORM_OK) {
+            return derr;
+        }
     }
     return CORM_OK;
 }

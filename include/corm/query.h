@@ -205,10 +205,10 @@ corm_auto_query_cleanup(corm_query_t** qp)
 #if defined(__GNUC__) || defined(__clang__)
 /** Automatic RAII cleanup macro for query builder pointers. */
 #define CORM_AUTO_QUERY corm_query_t* __attribute__((cleanup(corm_auto_query_cleanup)))
+#endif
 
 #ifdef __cplusplus
 }
-#endif
 #endif
 
 #endif /* CORM_QUERY_H */

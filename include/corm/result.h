@@ -78,10 +78,10 @@ corm_auto_result_cleanup(corm_result_t** rp)
 #if defined(__GNUC__) || defined(__clang__)
 /** Automatic RAII cleanup macro for result set pointers. */
 #define CORM_AUTO_RESULT corm_result_t* __attribute__((cleanup(corm_auto_result_cleanup)))
+#endif
 
 #ifdef __cplusplus
 }
-#endif
 #endif
 
 #endif /* CORM_RESULT_H */

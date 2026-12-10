@@ -78,10 +78,10 @@ corm_auto_pool_cleanup(corm_pool_t** pp)
 #if defined(__GNUC__) || defined(__clang__)
 /** Automatic RAII cleanup macro for pool handles. */
 #define CORM_AUTO_POOL corm_pool_t* __attribute__((cleanup(corm_auto_pool_cleanup)))
+#endif
 
 #ifdef __cplusplus
 }
-#endif
 #endif
 
 #endif /* CORM_PUBLIC_POOL_H */

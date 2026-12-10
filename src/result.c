@@ -30,15 +30,17 @@ corm_result_new(int column_count, int row_count)
         return NULL;
     }
 
-    r->column_names = (char**)corm_calloc((size_t)column_count, sizeof(char*));
-    if (!r->column_names) {
-        goto fail;
-    }
+    if (column_count > 0) {
+        r->column_names = (char**)corm_calloc((size_t)column_count, sizeof(char*));
+        if (!r->column_names) {
+            goto fail;
+        }
 
-    r->column_types =
-        (corm_field_type_t*)corm_calloc((size_t)column_count, sizeof(corm_field_type_t));
-    if (!r->column_types) {
-        goto fail;
+        r->column_types =
+            (corm_field_type_t*)corm_calloc((size_t)column_count, sizeof(corm_field_type_t));
+        if (!r->column_types) {
+            goto fail;
+        }
     }
 
     if (row_count > 0 && column_count > 0) {
@@ -118,7 +120,9 @@ corm_result_release(corm_result_t* r)
      * perform UB relational pointer comparisons across unrelated objects. */
     uintptr_t block_start = (uintptr_t)r->_data_block;
     uintptr_t block_end =
-        block_start + (size_t)r->row_count * (size_t)r->column_count * sizeof(corm_value_t);
+        (block_start != 0 && r->row_count > 0 && r->column_count > 0)
+            ? (block_start + (size_t)r->row_count * (size_t)r->column_count * sizeof(corm_value_t))
+            : 0;
     for (int i = 0; i < r->row_count; i++) {
         if (r->rows && r->rows[i]) {
             uintptr_t row_addr = (uintptr_t)r->rows[i];

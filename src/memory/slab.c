@@ -1,4 +1,5 @@
 #include "corm/slab.h"
+#include "corm/types.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -95,12 +96,12 @@ int
 corm_slab_create(corm_slab_t** out_slab)
 {
     if (!out_slab) {
-        return -1;
+        return CORM_ERR_NULL;
     }
 
     corm_slab_t* slab = (corm_slab_t*)calloc(1, sizeof(corm_slab_t));
     if (!slab) {
-        return -2;
+        return CORM_ERR_NOMEM;
     }
 
     for (int i = 0; i < CORM_SLAB_NUM_CLASSES; i++) {
@@ -115,7 +116,7 @@ corm_slab_create(corm_slab_t** out_slab)
     }
 
     *out_slab = slab;
-    return 0;
+    return CORM_OK;
 }
 
 void

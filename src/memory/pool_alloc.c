@@ -1,4 +1,5 @@
 #include "corm/pool_alloc.h"
+#include "corm/types.h"
 #include <stdalign.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -28,32 +29,35 @@ pool_align(size_t n)
 int
 corm_objpool_create(size_t obj_size, size_t count, corm_objpool_t** out_pool)
 {
-    if (!out_pool || count == 0 || obj_size == 0) {
-        return -1;
+    if (!out_pool) {
+        return CORM_ERR_NULL;
     }
     *out_pool = NULL;
+    if (count == 0 || obj_size == 0) {
+        return CORM_ERR_BOUNDS;
+    }
 
     if (obj_size > SIZE_MAX - (CORM_POOL_ALIGN - 1)) {
-        return -1;
+        return CORM_ERR_BOUNDS;
     }
     size_t aligned_size = pool_align(obj_size);
     if (aligned_size == 0 || aligned_size > SIZE_MAX / count) {
-        return -1;
+        return CORM_ERR_BOUNDS;
     }
     if (count > SIZE_MAX / sizeof(void*)) {
-        return -1;
+        return CORM_ERR_BOUNDS;
     }
     size_t total_mem = aligned_size * count;
 
     corm_objpool_t* pool = (corm_objpool_t*)malloc(sizeof(corm_objpool_t));
     if (!pool) {
-        return -2;
+        return CORM_ERR_NOMEM;
     }
 
     pool->memory = malloc(total_mem);
     if (!pool->memory) {
         free(pool);
-        return -2;
+        return CORM_ERR_NOMEM;
     }
 
     pool->obj_size = aligned_size;
@@ -65,7 +69,7 @@ corm_objpool_create(size_t obj_size, size_t count, corm_objpool_t** out_pool)
     if (!pool->free_list) {
         free(pool->memory);
         free(pool);
-        return -2;
+        return CORM_ERR_NOMEM;
     }
 
     size_t bitmap_bytes = (count - 1) / 8 + 1;
@@ -75,7 +79,7 @@ corm_objpool_create(size_t obj_size, size_t count, corm_objpool_t** out_pool)
         free(pool->free_list);
         free(pool->memory);
         free(pool);
-        return -2;
+        return CORM_ERR_NOMEM;
     }
 
     for (size_t i = 0; i < count; i++) {
@@ -83,7 +87,7 @@ corm_objpool_create(size_t obj_size, size_t count, corm_objpool_t** out_pool)
     }
 
     *out_pool = pool;
-    return 0;
+    return CORM_OK;
 }
 
 void
