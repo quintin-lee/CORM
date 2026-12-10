@@ -14,6 +14,227 @@
 
 /* ── PostgreSQL backend ── */
 
+/* Append " key='value'" with libpq keyword/value quoting: backslash and
+ * single-quote are backslash-escaped so values cannot break out into
+ * adjacent keywords. Returns CORM_OK or CORM_ERR_BOUNDS on overflow. */
+static corm_err_t
+pg_conninfo_kv(char** pp, char* end, const char* key, const char* val)
+{
+    char* p = *pp;
+    int   n = snprintf(p, (size_t)(end - p), " %s='", key);
+    if (n < 0 || (size_t)n >= (size_t)(end - p)) {
+        return CORM_ERR_BOUNDS;
+    }
+    p += n;
+    for (const char* s = val; *s; s++) {
+        if ((size_t)(end - p) < 3) {
+            return CORM_ERR_BOUNDS;
+        }
+        if (*s == '\'' || *s == '\\') {
+            *p++ = '\\';
+        }
+        *p++ = *s;
+    }
+    if ((size_t)(end - p) < 2) {
+        return CORM_ERR_BOUNDS;
+    }
+    *p++ = '\'';
+    *p = '\0';
+    *pp = p;
+    return CORM_OK;
+}
+
+static bool
+pg_is_allowed_query_param(const char* key)
+{
+    static const char* const k_allowed[] = {
+        "sslmode",
+        "sslrootcert",
+        "sslcert",
+        "sslkey",
+        "sslcrl",
+        "connect_timeout",
+        "application_name",
+    };
+    for (size_t i = 0; i < sizeof(k_allowed) / sizeof(k_allowed[0]); i++) {
+        if (strcmp(key, k_allowed[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+corm_err_t
+corm_pg_build_conninfo(
+    const char* dsn, char* conninfo, size_t conninfo_sz, char* err_buf, size_t err_buf_sz)
+{
+    if (!dsn || !conninfo || conninfo_sz == 0) {
+        return CORM_ERR_NULL;
+    }
+    conninfo[0] = '\0';
+    if (err_buf && err_buf_sz > 0) {
+        err_buf[0] = '\0';
+    }
+
+    char user[256] = "";
+    char pass[256] = "";
+    char host[256] = "localhost";
+    int  port = 5432;
+    char dbname[256] = "";
+
+    char   buf[1024];
+    size_t dsn_len = strlen(dsn);
+    if (dsn_len >= sizeof(buf)) {
+        if (err_buf && err_buf_sz > 0) {
+            snprintf(err_buf, err_buf_sz, "DSN too long (%zu bytes)", dsn_len);
+        }
+        return CORM_ERR_BOUNDS;
+    }
+    memcpy(buf, dsn, dsn_len + 1);
+
+    /* Strip optional ?query before parsing /dbname so ?sslmode=... is not folded into dbname. */
+    char* query_str = strchr(buf, '?');
+    if (query_str) {
+        *query_str = '\0';
+        query_str++;
+    }
+
+    const char* s = buf;
+    char*       at = strchr(buf, '@');
+    if (at) {
+        *at = '\0';
+        char* colon = strchr(buf, ':');
+        if (colon) {
+            if (corm_copy_field(user, sizeof(user), buf, (size_t)(colon - buf)) != CORM_OK ||
+                corm_copy_field(pass, sizeof(pass), colon + 1, strlen(colon + 1)) != CORM_OK) {
+                if (err_buf && err_buf_sz > 0) {
+                    snprintf(err_buf, err_buf_sz, "DSN user/password too long");
+                }
+                return CORM_ERR_BOUNDS;
+            }
+        } else {
+            if (corm_copy_field(user, sizeof(user), buf, strlen(buf)) != CORM_OK) {
+                if (err_buf && err_buf_sz > 0) {
+                    snprintf(err_buf, err_buf_sz, "DSN user too long");
+                }
+                return CORM_ERR_BOUNDS;
+            }
+        }
+        s = at + 1;
+    }
+
+    char* slash = strchr(s, '/');
+    if (slash) {
+        if (corm_copy_field(dbname, sizeof(dbname), slash + 1, strlen(slash + 1)) != CORM_OK) {
+            if (err_buf && err_buf_sz > 0) {
+                snprintf(err_buf, err_buf_sz, "DSN dbname too long");
+            }
+            return CORM_ERR_BOUNDS;
+        }
+        size_t hostlen = (size_t)(slash - s);
+        if (hostlen > 0) {
+            if (corm_copy_field(host, sizeof(host), s, hostlen) != CORM_OK) {
+                if (err_buf && err_buf_sz > 0) {
+                    snprintf(err_buf, err_buf_sz, "DSN host too long");
+                }
+                return CORM_ERR_BOUNDS;
+            }
+        }
+        char* hcolon = strchr(host, ':');
+        if (hcolon) {
+            *hcolon = '\0';
+            port = atoi(hcolon + 1);
+        }
+    } else {
+        char* hcolon = strchr(s, ':');
+        if (hcolon) {
+            size_t hostlen = (size_t)(hcolon - s);
+            if (corm_copy_field(host, sizeof(host), s, hostlen) != CORM_OK) {
+                if (err_buf && err_buf_sz > 0) {
+                    snprintf(err_buf, err_buf_sz, "DSN host too long");
+                }
+                return CORM_ERR_BOUNDS;
+            }
+            port = atoi(hcolon + 1);
+        } else {
+            if (corm_copy_field(host, sizeof(host), s, strlen(s)) != CORM_OK) {
+                if (err_buf && err_buf_sz > 0) {
+                    snprintf(err_buf, err_buf_sz, "DSN host too long");
+                }
+                return CORM_ERR_BOUNDS;
+            }
+        }
+    }
+
+    char*      p = conninfo;
+    char*      end = conninfo + conninfo_sz;
+    corm_err_t kv_err = CORM_OK;
+    {
+        int n = snprintf(p, (size_t)(end - p), "port=%d", port);
+        if (n < 0 || (size_t)n >= (size_t)(end - p)) {
+            kv_err = CORM_ERR_BOUNDS;
+        } else {
+            p += n;
+        }
+    }
+    if (kv_err == CORM_OK) {
+        kv_err = pg_conninfo_kv(&p, end, "host", host);
+    }
+    if (kv_err == CORM_OK && dbname[0]) {
+        kv_err = pg_conninfo_kv(&p, end, "dbname", dbname);
+    }
+    if (kv_err == CORM_OK && user[0]) {
+        kv_err = pg_conninfo_kv(&p, end, "user", user);
+    }
+    if (kv_err == CORM_OK && pass[0]) {
+        kv_err = pg_conninfo_kv(&p, end, "password", pass);
+    }
+    if (kv_err != CORM_OK) {
+        if (err_buf && err_buf_sz > 0) {
+            snprintf(err_buf, err_buf_sz, "DSN too long");
+        }
+        return kv_err;
+    }
+
+    if (query_str && query_str[0]) {
+        char* cur = query_str;
+        while (cur && *cur) {
+            char* amp = strchr(cur, '&');
+            if (amp) {
+                *amp = '\0';
+            }
+            if (*cur) {
+                char* eq = strchr(cur, '=');
+                if (!eq || eq == cur || !eq[1]) {
+                    if (err_buf && err_buf_sz > 0) {
+                        snprintf(err_buf, err_buf_sz, "Malformed DSN query parameter");
+                    }
+                    return CORM_ERR_TYPE;
+                }
+                *eq = '\0';
+                const char* qkey = cur;
+                const char* qval = eq + 1;
+                if (!pg_is_allowed_query_param(qkey)) {
+                    if (err_buf && err_buf_sz > 0) {
+                        snprintf(err_buf, err_buf_sz, "Unsupported DSN parameter: %s", qkey);
+                    }
+                    return CORM_ERR_TYPE;
+                }
+                kv_err = pg_conninfo_kv(&p, end, qkey, qval);
+                if (kv_err != CORM_OK) {
+                    if (err_buf && err_buf_sz > 0) {
+                        snprintf(err_buf, err_buf_sz, "DSN too long");
+                    }
+                    return kv_err;
+                }
+            }
+            cur = amp ? amp + 1 : NULL;
+        }
+    }
+
+    return CORM_OK;
+}
+
 #ifdef CORM_HAVE_POSTGRES
 
 typedef struct {
@@ -87,146 +308,15 @@ pg_get_or_prepare_stmt(
     return CORM_OK;
 }
 
-/* Append " key='value'" with libpq keyword/value quoting: backslash and
- * single-quote are backslash-escaped so values cannot break out into
- * adjacent keywords. Returns CORM_OK or CORM_ERR_BOUNDS on overflow. */
-static corm_err_t
-pg_conninfo_kv(char** pp, char* end, const char* key, const char* val)
-{
-    char* p = *pp;
-    int   n = snprintf(p, (size_t)(end - p), " %s='", key);
-    if (n < 0 || (size_t)n >= (size_t)(end - p)) {
-        return CORM_ERR_BOUNDS;
-    }
-    p += n;
-    for (const char* s = val; *s; s++) {
-        if ((size_t)(end - p) < 3) {
-            return CORM_ERR_BOUNDS;
-        }
-        if (*s == '\'' || *s == '\\') {
-            *p++ = '\\';
-        }
-        *p++ = *s;
-    }
-    if ((size_t)(end - p) < 2) {
-        return CORM_ERR_BOUNDS;
-    }
-    *p++ = '\'';
-    *p = '\0';
-    *pp = p;
-    return CORM_OK;
-}
-
 static corm_err_t
 pg_open(corm_t* db, const char* dsn)
 {
-    /* PostgreSQL DSN: host=xxx port=xxx dbname=xxx user=xxx password=xxx
-   * The user passes postgres://user:pass@host:port/dbname
-   * We convert to key=value format for PQconnectdb
-   */
-    char  conninfo[4096] = "";
-    char* p = conninfo;
-
-    /* Parse the URI-like DSN and convert to key=value */
-    /* postgres://user:pass@host:port/dbname?sslmode=require */
-    const char* s = dsn;
-    char        user[256] = "";
-    char        pass[256] = "";
-    char        host[256] = "localhost";
-    int         port = 5432;
-    char        dbname[256] = "";
-
-    /* Check for user:pass@host pattern */
-    char   buf[1024];
-    size_t dsn_len = strlen(dsn);
-    if (dsn_len >= sizeof(buf)) {
-        corm_set_err_msg(db, "DSN too long (%zu bytes)", dsn_len);
-        return CORM_ERR_BOUNDS;
-    }
-    memcpy(buf, dsn, dsn_len + 1);
-
-    char* at = strchr(buf, '@');
-    if (at) {
-        *at = '\0';
-        char* colon = strchr(buf, ':');
-        if (colon) {
-            if (corm_copy_field(user, sizeof(user), buf, (size_t)(colon - buf)) != CORM_OK ||
-                corm_copy_field(pass, sizeof(pass), colon + 1, strlen(colon + 1)) != CORM_OK) {
-                corm_set_err_msg(db, "DSN user/password too long");
-                return CORM_ERR_BOUNDS;
-            }
-        } else {
-            if (corm_copy_field(user, sizeof(user), buf, strlen(buf)) != CORM_OK) {
-                corm_set_err_msg(db, "DSN user too long");
-                return CORM_ERR_BOUNDS;
-            }
-        }
-        s = at + 1;
-    } else {
-        s = buf;
-    }
-
-    /* Parse host:port/dbname */
-    char* slash = strchr(s, '/');
-    if (slash) {
-        if (corm_copy_field(dbname, sizeof(dbname), slash + 1, strlen(slash + 1)) != CORM_OK) {
-            corm_set_err_msg(db, "DSN dbname too long");
-            return CORM_ERR_BOUNDS;
-        }
-        size_t hostlen = (size_t)(slash - s);
-        if (hostlen > 0) {
-            if (corm_copy_field(host, sizeof(host), s, hostlen) != CORM_OK) {
-                corm_set_err_msg(db, "DSN host too long");
-                return CORM_ERR_BOUNDS;
-            }
-        }
-        char* hcolon = strchr(host, ':');
-        if (hcolon) {
-            *hcolon = '\0';
-            port = atoi(hcolon + 1);
-        }
-    } else {
-        char* hcolon = strchr(s, ':');
-        if (hcolon) {
-            size_t hostlen = (size_t)(hcolon - s);
-            if (corm_copy_field(host, sizeof(host), s, hostlen) != CORM_OK) {
-                corm_set_err_msg(db, "DSN host too long");
-                return CORM_ERR_BOUNDS;
-            }
-            port = atoi(hcolon + 1);
-        } else {
-            if (corm_copy_field(host, sizeof(host), s, strlen(s)) != CORM_OK) {
-                corm_set_err_msg(db, "DSN host too long");
-                return CORM_ERR_BOUNDS;
-            }
-        }
-    }
-
-    /* Build conninfo string (values single-quoted per libpq rules) */
-    char*      end = conninfo + sizeof(conninfo);
-    corm_err_t kv_err = CORM_OK;
-    {
-        int n = snprintf(p, (size_t)(end - p), "port=%d", port);
-        if (n < 0 || (size_t)n >= (size_t)(end - p)) {
-            kv_err = CORM_ERR_BOUNDS;
-        } else {
-            p += n;
-        }
-    }
-    if (kv_err == CORM_OK) {
-        kv_err = pg_conninfo_kv(&p, end, "host", host);
-    }
-    if (kv_err == CORM_OK && dbname[0]) {
-        kv_err = pg_conninfo_kv(&p, end, "dbname", dbname);
-    }
-    if (kv_err == CORM_OK && user[0]) {
-        kv_err = pg_conninfo_kv(&p, end, "user", user);
-    }
-    if (kv_err == CORM_OK && pass[0]) {
-        kv_err = pg_conninfo_kv(&p, end, "password", pass);
-    }
+    char       conninfo[4096] = "";
+    char       err_buf[256] = "";
+    corm_err_t kv_err =
+        corm_pg_build_conninfo(dsn, conninfo, sizeof(conninfo), err_buf, sizeof(err_buf));
     if (kv_err != CORM_OK) {
-        corm_set_err_msg(db, "DSN too long");
+        corm_set_err_msg(db, "%s", err_buf[0] ? err_buf : "Invalid PostgreSQL DSN");
         return kv_err;
     }
 

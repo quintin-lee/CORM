@@ -51,6 +51,34 @@ test_sec04_redis_tls_flag(void)
     printf("PASS\n");
 }
 
+static void
+test_sec05_pg_dsn_sslmode(void)
+{
+    printf("  TEST: [SEC-05] PostgreSQL DSN query params & sslmode parsing ... ");
+    char conninfo[1024];
+    char err_buf[256];
+    assert(corm_pg_build_conninfo("u:p'\\1@pg.local:5433/mydb?sslmode=require&connect_timeout=5",
+                                  conninfo,
+                                  sizeof(conninfo),
+                                  err_buf,
+                                  sizeof(err_buf)) == CORM_OK);
+    assert(strstr(conninfo, "dbname='mydb'") != NULL);
+    assert(strstr(conninfo, "sslmode='require'") != NULL);
+    assert(strstr(conninfo, "connect_timeout='5'") != NULL);
+    assert(strstr(conninfo, "password='p\\'\\\\1'") != NULL);
+    assert(strstr(conninfo, "dbname='mydb?") == NULL);
+
+    /* Unallowlisted or malformed query params must fail closed */
+    assert(
+        corm_pg_build_conninfo(
+            "u:p@pg.local/db?evil_opt=1", conninfo, sizeof(conninfo), err_buf, sizeof(err_buf)) ==
+        CORM_ERR_TYPE);
+    assert(corm_pg_build_conninfo(
+               "u:p@pg.local/db?sslmode=", conninfo, sizeof(conninfo), err_buf, sizeof(err_buf)) ==
+           CORM_ERR_TYPE);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -59,6 +87,7 @@ main(void)
 
     test_sec03_mysql_escape_ident();
     test_sec04_redis_tls_flag();
+    test_sec05_pg_dsn_sslmode();
 
     printf("All security tests passed!\n");
     return 0;
