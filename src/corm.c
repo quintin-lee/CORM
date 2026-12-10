@@ -294,6 +294,105 @@ corm_locked_ensure_model(corm_t* db, const struct corm_model* model)
     return err;
 }
 
+static corm_err_t
+corm_locked_begin(corm_t* db)
+{
+    if (!db || !db->backend_real || !db->backend_real->begin) {
+        return CORM_ERR_NULL;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->begin(db);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
+corm_locked_commit(corm_t* db)
+{
+    if (!db || !db->backend_real || !db->backend_real->commit) {
+        return CORM_ERR_NULL;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->commit(db);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
+corm_locked_rollback(corm_t* db)
+{
+    if (!db || !db->backend_real || !db->backend_real->rollback) {
+        return CORM_ERR_NULL;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->rollback(db);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static size_t
+corm_locked_escape_string(corm_t* db, char* dst, const char* src, size_t len)
+{
+    if (!db || !db->backend_real || !db->backend_real->escape_string) {
+        return 0;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    size_t n = db->backend_real->escape_string(db, dst, src, len);
+    pthread_mutex_unlock(&db->backend_lock);
+    return n;
+}
+
+static corm_err_t
+corm_locked_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, int* count)
+{
+    if (!db || !db->backend_real || !db->backend_real->describe_table) {
+        return CORM_ERR_NULL;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->describe_table(db, table_name, out, count);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
+corm_locked_describe_indexes(corm_t*             db,
+                             const char*         table_name,
+                             corm_index_info_t** out,
+                             int*                count)
+{
+    if (!db || !db->backend_real || !db->backend_real->describe_indexes) {
+        return CORM_ERR_NULL;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->describe_indexes(db, table_name, out, count);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
+corm_locked_advisory_lock(corm_t* db, int64_t lock_id)
+{
+    if (!db || !db->backend_real || !db->backend_real->advisory_lock) {
+        return CORM_ERR_NULL;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->advisory_lock(db, lock_id);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
+corm_locked_advisory_unlock(corm_t* db, int64_t lock_id)
+{
+    if (!db || !db->backend_real || !db->backend_real->advisory_unlock) {
+        return CORM_ERR_NULL;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->advisory_unlock(db, lock_id);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
 corm_err_t
 corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
 {
@@ -394,6 +493,19 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
         db->backend_real->aggregate_query ? corm_locked_aggregate_query : NULL;
     db->backend_ops.ensure_model = db->backend_real->ensure_model ? corm_locked_ensure_model : NULL;
     db->backend_ops.ping = db->backend_real->ping ? corm_locked_ping : NULL;
+    db->backend_ops.begin = db->backend_real->begin ? corm_locked_begin : NULL;
+    db->backend_ops.commit = db->backend_real->commit ? corm_locked_commit : NULL;
+    db->backend_ops.rollback = db->backend_real->rollback ? corm_locked_rollback : NULL;
+    db->backend_ops.escape_string =
+        db->backend_real->escape_string ? corm_locked_escape_string : NULL;
+    db->backend_ops.describe_table =
+        db->backend_real->describe_table ? corm_locked_describe_table : NULL;
+    db->backend_ops.describe_indexes =
+        db->backend_real->describe_indexes ? corm_locked_describe_indexes : NULL;
+    db->backend_ops.advisory_lock =
+        db->backend_real->advisory_lock ? corm_locked_advisory_lock : NULL;
+    db->backend_ops.advisory_unlock =
+        db->backend_real->advisory_unlock ? corm_locked_advisory_unlock : NULL;
     db->backend = &db->backend_ops;
 
     if (!db->backend->open) {
@@ -435,12 +547,14 @@ corm_close(corm_t* db)
      * slip in between this check and teardown. */
     pthread_mutex_lock(&db->backend_lock);
     if (db->async_inflight > 0) {
-        corm_set_err_msg(db, "Cannot close: %d async operation(s) in flight", db->async_inflight);
+        corm_set_error(
+            db, CORM_ERR_BUSY, "Cannot close: %d async operation(s) in flight", db->async_inflight);
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BUSY;
     }
     if (db->tx_depth > 0) {
-        corm_set_err_msg(db, "Cannot close: transaction still open, commit or roll back first");
+        corm_set_error(
+            db, CORM_ERR_BUSY, "Cannot close: transaction still open, commit or roll back first");
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BUSY;
     }
@@ -467,10 +581,15 @@ corm_ping(corm_t* db)
         return CORM_ERR_NULL;
     }
     if (!db->backend->ping) {
+        pthread_mutex_lock(&db->backend_lock);
+        corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support ping");
+        pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_UNSUPPORTED;
     }
     pthread_mutex_lock(&db->backend_lock);
+    corm_record_op_begin_locked(db);
     corm_err_t rc = db->backend->ping(db);
+    corm_record_op_finish_locked(db, rc, NULL, NULL, NULL);
     pthread_mutex_unlock(&db->backend_lock);
     return rc;
 }
@@ -501,21 +620,24 @@ corm_begin(corm_t* db)
     }
     pthread_mutex_lock(&db->backend_lock);
     if (db->async_inflight > 0) {
-        corm_set_err_msg(
-            db, "Cannot begin transaction: %d async operation(s) in flight", db->async_inflight);
+        corm_set_error(db,
+                       CORM_ERR_BUSY,
+                       "Cannot begin transaction: %d async operation(s) in flight",
+                       db->async_inflight);
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BUSY;
     }
     if (db->tx_depth != 0) {
-        corm_set_err_msg(db, "Cannot begin transaction: transaction already active");
+        corm_set_error(db, CORM_ERR_NESTED, "Cannot begin transaction: transaction already active");
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_NESTED;
     }
     if (!db->backend->begin) {
-        corm_set_err_msg(db, "Backend does not support transactions");
+        corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support transactions");
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_UNSUPPORTED;
     }
+    corm_record_op_begin_locked(db);
     corm_err_t err = db->backend->begin(db);
     if (err == CORM_OK) {
         db->tx_depth = 1;
@@ -535,6 +657,7 @@ corm_begin(corm_t* db)
             }
         }
     }
+    corm_record_op_finish_locked(db, err, NULL, NULL, NULL);
     pthread_mutex_unlock(&db->backend_lock);
     return err;
 }
@@ -547,10 +670,11 @@ corm_commit(corm_t* db)
     }
     pthread_mutex_lock(&db->backend_lock);
     if (!db->backend->commit) {
-        corm_set_err_msg(db, "Backend does not support transactions");
+        corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support transactions");
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_UNSUPPORTED;
     }
+    corm_record_op_begin_locked(db);
     corm_err_t err = db->backend->commit(db);
     if (err == CORM_OK) {
         db->tx_depth = 0;
@@ -564,6 +688,7 @@ corm_commit(corm_t* db)
         db->sp_seq = 0;
         corm_cache_on_tx_rollback(db);
     }
+    corm_record_op_finish_locked(db, err, NULL, NULL, NULL);
     pthread_mutex_unlock(&db->backend_lock);
     return err;
 }
@@ -576,10 +701,11 @@ corm_rollback(corm_t* db)
     }
     pthread_mutex_lock(&db->backend_lock);
     if (!db->backend->rollback) {
-        corm_set_err_msg(db, "Backend does not support transactions");
+        corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support transactions");
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_UNSUPPORTED;
     }
+    corm_record_op_begin_locked(db);
     corm_err_t err = db->backend->rollback(db);
     db->tx_depth = 0;
     db->sp_count = 0;
@@ -588,6 +714,7 @@ corm_rollback(corm_t* db)
         db->tx_poisoned = 1;
     }
     corm_cache_on_tx_rollback(db);
+    corm_record_op_finish_locked(db, err, NULL, NULL, NULL);
     pthread_mutex_unlock(&db->backend_lock);
     return err;
 }
@@ -642,18 +769,20 @@ corm_set_isolation(corm_t* db, corm_isolation_level_t level)
     pthread_mutex_lock(&db->backend_lock);
     const char* sql = isolation_level_sql(level);
     if (!sql) {
-        corm_set_err_msg(db, "Invalid isolation level: %d", (int)level);
+        corm_set_error(db, CORM_ERR_TYPE, "Invalid isolation level: %d", (int)level);
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_TYPE;
     }
 
     if (db->backend->type == CORM_BACKEND_SQLITE) {
-        corm_set_err_msg(db, "SQLite does not support explicit isolation level setting");
+        corm_set_error(
+            db, CORM_ERR_BACKEND, "SQLite does not support explicit isolation level setting");
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BACKEND;
     }
     if (db->backend->type == CORM_BACKEND_MONGODB) {
-        corm_set_err_msg(db, "MongoDB does not support SQL isolation level setting");
+        corm_set_error(
+            db, CORM_ERR_UNSUPPORTED, "MongoDB does not support SQL isolation level setting");
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_UNSUPPORTED;
     }
@@ -663,18 +792,22 @@ corm_set_isolation(corm_t* db, corm_isolation_level_t level)
          * right after BEGIN in corm_begin() / corm_tx_begin() for cross-DB parity. */
         db->has_pending_isolation = 1;
         db->pending_isolation = level;
+        corm_record_op_begin_locked(db);
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_OK;
     }
     if (db->backend->type == CORM_BACKEND_MYSQL && db->tx_depth > 0) {
-        corm_set_err_msg(db, "MySQL cannot change isolation level inside an active transaction");
+        corm_set_error(
+            db, CORM_ERR_TX, "MySQL cannot change isolation level inside an active transaction");
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_TX;
     }
 
     char buf[256];
     snprintf(buf, sizeof(buf), "SET TRANSACTION ISOLATION LEVEL %s", sql);
+    corm_record_op_begin_locked(db);
     corm_err_t err = db->backend->exec ? db->backend->exec(db, buf, NULL, 0) : CORM_ERR_UNSUPPORTED;
+    corm_record_op_finish_locked(db, err, buf, NULL, NULL);
     pthread_mutex_unlock(&db->backend_lock);
     return err;
 }
@@ -692,13 +825,17 @@ exec_savepoint_cmd(corm_t* db, const char* cmd, const char* name)
         return CORM_ERR_NULL;
     }
     if (!is_valid_savepoint_name(name)) {
-        corm_set_err_msg(db, "Invalid savepoint name: '%.64s'", name);
+        pthread_mutex_lock(&db->backend_lock);
+        corm_set_error(db, CORM_ERR_TYPE, "Invalid savepoint name: '%.64s'", name);
+        pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_TYPE;
     }
     char sql[256];
     int  n = snprintf(sql, sizeof(sql), "%s %s", cmd, name);
     if (n < 0 || (size_t)n >= sizeof(sql)) {
-        corm_set_err_msg(db, "Savepoint command too long");
+        pthread_mutex_lock(&db->backend_lock);
+        corm_set_error(db, CORM_ERR_BOUNDS, "Savepoint command too long");
+        pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BOUNDS;
     }
     return corm_exec(db, sql);
@@ -744,8 +881,10 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
     }
     pthread_mutex_lock(&db->backend_lock);
     if (db->async_inflight > 0) {
-        corm_set_err_msg(
-            db, "Cannot begin transaction: %d async operation(s) in flight", db->async_inflight);
+        corm_set_error(db,
+                       CORM_ERR_BUSY,
+                       "Cannot begin transaction: %d async operation(s) in flight",
+                       db->async_inflight);
         pthread_mutex_unlock(&db->backend_lock);
         corm_free(tx);
         return CORM_ERR_BUSY;
@@ -759,11 +898,12 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
     if (db->tx_depth == 0) {
         /* Top-level: issue BEGIN */
         if (!db->backend->begin) {
-            corm_set_err_msg(db, "Backend does not support transactions");
+            corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support transactions");
             pthread_mutex_unlock(&db->backend_lock);
             corm_free(tx);
             return CORM_ERR_UNSUPPORTED;
         }
+        corm_record_op_begin_locked(db);
         corm_err_t err = db->backend->begin(db);
         if (err == CORM_OK && db->has_pending_isolation) {
             const char* iso_sql = isolation_level_sql(db->pending_isolation);
@@ -777,6 +917,7 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
                 }
             }
         }
+        corm_record_op_finish_locked(db, err, NULL, NULL, NULL);
         if (err != CORM_OK) {
             pthread_mutex_unlock(&db->backend_lock);
             corm_free(tx);
@@ -812,14 +953,16 @@ corm_tx_commit(corm_tx_t* tx)
 
     pthread_mutex_lock(&db->backend_lock);
     if (tx->finished || db->tx_depth <= 0) {
+        corm_set_error(db, CORM_ERR_TX, "Transaction already finished or inactive");
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_TX;
     }
     if (db->tx_depth != tx->depth + 1) {
-        corm_set_err_msg(db,
-                         "Out-of-order transaction commit (expected depth %d, got %d)",
-                         tx->depth + 1,
-                         db->tx_depth);
+        corm_set_error(db,
+                       CORM_ERR_TX,
+                       "Out-of-order transaction commit (expected depth %d, got %d)",
+                       tx->depth + 1,
+                       db->tx_depth);
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_TX;
     }
@@ -827,10 +970,11 @@ corm_tx_commit(corm_tx_t* tx)
     if (db->tx_depth == 1) {
         /* Top-level: COMMIT */
         if (!db->backend->commit) {
-            corm_set_err_msg(db, "Backend does not support transactions");
+            corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support transactions");
             pthread_mutex_unlock(&db->backend_lock);
             return CORM_ERR_UNSUPPORTED;
         }
+        corm_record_op_begin_locked(db);
         err = db->backend->commit(db);
         if (err == CORM_OK) {
             db->tx_depth = 0;
@@ -846,6 +990,7 @@ corm_tx_commit(corm_tx_t* tx)
             corm_cache_on_tx_rollback(db);
             tx->finished = true;
         }
+        corm_record_op_finish_locked(db, err, NULL, NULL, NULL);
         /* For SQL backends, a failed COMMIT may leave the underlying tx open
          * (e.g. SQLite SQLITE_BUSY / deferred FK); keep tx_depth and
          * tx->finished = false so corm_tx_rollback / corm_tx_free / pool
@@ -879,14 +1024,16 @@ corm_tx_rollback(corm_tx_t* tx)
 
     pthread_mutex_lock(&db->backend_lock);
     if (tx->finished || db->tx_depth <= 0) {
+        corm_set_error(db, CORM_ERR_TX, "Transaction already finished or inactive");
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_TX;
     }
     if (db->tx_depth != tx->depth + 1) {
-        corm_set_err_msg(db,
-                         "Out-of-order transaction rollback (expected depth %d, got %d)",
-                         tx->depth + 1,
-                         db->tx_depth);
+        corm_set_error(db,
+                       CORM_ERR_TX,
+                       "Out-of-order transaction rollback (expected depth %d, got %d)",
+                       tx->depth + 1,
+                       db->tx_depth);
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_TX;
     }
@@ -894,10 +1041,11 @@ corm_tx_rollback(corm_tx_t* tx)
     if (db->tx_depth == 1) {
         /* Top-level: ROLLBACK */
         if (!db->backend->rollback) {
-            corm_set_err_msg(db, "Backend does not support transactions");
+            corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support transactions");
             pthread_mutex_unlock(&db->backend_lock);
             return CORM_ERR_UNSUPPORTED;
         }
+        corm_record_op_begin_locked(db);
         err = db->backend->rollback(db);
         db->tx_depth = 0;
         db->sp_count = 0;
@@ -906,6 +1054,7 @@ corm_tx_rollback(corm_tx_t* tx)
             db->tx_poisoned = 1;
         }
         corm_cache_on_tx_rollback(db);
+        corm_record_op_finish_locked(db, err, NULL, NULL, NULL);
     } else {
         /* Nested: rollback to our savepoint, then release it */
         char sp_name[64];
@@ -1016,19 +1165,80 @@ corm_set_logger(corm_t* db, corm_logger_fn logger, void* user_data)
 typedef corm_err_t (*corm_backend_op_fn)(
     corm_t* db, const char* sql, corm_value_t* params, int param_count, void* out_arg);
 
-static inline uint64_t
-corm_elapsed_us_monot(struct timespec start, struct timespec end)
+void
+corm_record_op_begin_locked(corm_t* db)
 {
-    int64_t sec_diff = (int64_t)end.tv_sec - (int64_t)start.tv_sec;
-    int64_t nsec_diff = (int64_t)end.tv_nsec - (int64_t)start.tv_nsec;
-    if (sec_diff < 0) {
-        return 0;
+    if (!db) {
+        return;
     }
-    if (sec_diff > (INT64_MAX - 1000000) / 1000000) {
-        return (uint64_t)INT64_MAX;
+    db->last_err = CORM_OK;
+    db->err_msg[0] = '\0';
+    db->last_error_sql = NULL;
+    db->os_errno = 0;
+}
+
+void
+corm_record_op_finish_locked(
+    corm_t* db, corm_err_t err, const char* sql, corm_logger_fn* out_fn, void** out_ud)
+{
+    if (!db) {
+        if (out_fn) {
+            *out_fn = NULL;
+        }
+        if (out_ud) {
+            *out_ud = NULL;
+        }
+        return;
     }
-    int64_t total_us = sec_diff * 1000000 + nsec_diff / 1000;
-    return total_us > 0 ? (uint64_t)total_us : 0;
+    if (err != CORM_OK) {
+        db->last_err = err;
+        if (sql) {
+            corm_set_err_sql(db, sql);
+        }
+        if (db->err_msg[0] == '\0') {
+            corm_set_err_msg(db, "%s", corm_err_string(err));
+        }
+    } else {
+        db->last_err = CORM_OK;
+        db->err_msg[0] = '\0';
+        db->last_error_sql = NULL;
+        db->os_errno = 0;
+    }
+    if (out_fn) {
+        *out_fn = db->logger;
+    }
+    if (out_ud) {
+        *out_ud = db->logger_user_data;
+    }
+}
+
+void
+corm_record_op_begin(corm_t* db)
+{
+    if (!db) {
+        return;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_record_op_begin_locked(db);
+    pthread_mutex_unlock(&db->backend_lock);
+}
+
+void
+corm_record_op_result(corm_t* db, corm_err_t err, const char* sql, uint64_t elapsed_us)
+{
+    if (!db) {
+        return;
+    }
+    corm_logger_fn log_fn = NULL;
+    void*          log_ud = NULL;
+    pthread_mutex_lock(&db->backend_lock);
+    corm_record_op_finish_locked(db, err, sql, &log_fn, &log_ud);
+    pthread_mutex_unlock(&db->backend_lock);
+
+    if (log_fn) {
+        corm_log_level_t lvl = err ? CORM_LOG_ERROR : CORM_LOG_INFO;
+        log_fn(lvl, sql, elapsed_us, log_ud);
+    }
 }
 
 static corm_err_t
@@ -1046,33 +1256,96 @@ corm_exec_scaffold(corm_t*            db,
     struct timespec start, end;
     clock_gettime(CLOCK_MONOTONIC, &start);
 
-    corm_err_t err = op(db, sql, params, param_count, out_arg);
-
-    clock_gettime(CLOCK_MONOTONIC, &end);
-    uint64_t elapsed_us = corm_elapsed_us_monot(start, end);
-
     pthread_mutex_lock(&db->backend_lock);
-    if (err) {
-        db->last_err = err;
-        db->os_errno = 0;
-        if (sql) {
-            corm_set_err_sql(db, sql);
-        } else {
-            db->last_error_sql = NULL;
-        }
-    } else {
-        db->last_err = CORM_OK;
-        db->err_msg[0] = '\0';
-        db->last_error_sql = NULL;
-        db->os_errno = 0;
-    }
-    corm_logger_fn log_fn = db->logger;
-    void*          log_ud = db->logger_user_data;
+    corm_record_op_begin_locked(db);
+    corm_err_t err = op(db, sql, params, param_count, out_arg);
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    uint64_t       elapsed_us = corm_elapsed_us_monot(start, end);
+    corm_logger_fn log_fn = NULL;
+    void*          log_ud = NULL;
+    corm_record_op_finish_locked(db, err, sql, &log_fn, &log_ud);
     pthread_mutex_unlock(&db->backend_lock);
 
     if (log_fn) {
         corm_log_level_t lvl = err ? CORM_LOG_ERROR : CORM_LOG_INFO;
         log_fn(lvl, sql, elapsed_us, log_ud);
+    }
+
+    return err;
+}
+
+corm_err_t
+corm_exec_write_recorded(corm_t*       db,
+                         const char*   sql,
+                         corm_value_t* params,
+                         int           param_count,
+                         int64_t*      out_last_id,
+                         int*          out_affected)
+{
+    if (!db || !db->backend) {
+        return CORM_ERR_NULL;
+    }
+
+    struct timespec start, end;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+
+    pthread_mutex_lock(&db->backend_lock);
+    corm_record_op_begin_locked(db);
+    corm_err_t err;
+    if (db->backend->exec2 != NULL) {
+        err = db->backend->exec2(db, sql, params, param_count, out_last_id, out_affected);
+    } else if (db->backend->exec != NULL) {
+        err = db->backend->exec(db, sql, params, param_count);
+        if (err == CORM_OK) {
+            if (out_last_id && db->backend->last_insert_id) {
+                *out_last_id = db->backend->last_insert_id(db);
+            }
+            if (out_affected && db->backend->rows_affected) {
+                *out_affected = db->backend->rows_affected(db);
+            }
+        }
+    } else {
+        corm_set_err_msg(db, "Backend does not support SQL execution");
+        err = CORM_ERR_UNSUPPORTED;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    uint64_t       elapsed_us = corm_elapsed_us_monot(start, end);
+    corm_logger_fn log_fn = NULL;
+    void*          log_ud = NULL;
+    corm_record_op_finish_locked(db, err, sql, &log_fn, &log_ud);
+    pthread_mutex_unlock(&db->backend_lock);
+
+    if (log_fn) {
+        corm_log_level_t lvl = err ? CORM_LOG_ERROR : CORM_LOG_INFO;
+        log_fn(lvl, sql, elapsed_us, log_ud);
+    }
+
+    return err;
+}
+
+corm_err_t
+corm_exec_op_recorded(corm_t* db, corm_recorded_op_fn fn, void* ctx)
+{
+    if (!db || !db->backend || !fn) {
+        return CORM_ERR_NULL;
+    }
+
+    struct timespec start, end;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+
+    pthread_mutex_lock(&db->backend_lock);
+    corm_record_op_begin_locked(db);
+    corm_err_t err = fn(db, ctx);
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    uint64_t       elapsed_us = corm_elapsed_us_monot(start, end);
+    corm_logger_fn log_fn = NULL;
+    void*          log_ud = NULL;
+    corm_record_op_finish_locked(db, err, NULL, &log_fn, &log_ud);
+    pthread_mutex_unlock(&db->backend_lock);
+
+    if (log_fn) {
+        corm_log_level_t lvl = err ? CORM_LOG_ERROR : CORM_LOG_INFO;
+        log_fn(lvl, NULL, elapsed_us, log_ud);
     }
 
     return err;
@@ -1105,6 +1378,13 @@ op_query_adaptor(corm_t* db, const char* sql, corm_value_t* params, int param_co
         return err;
     }
     return db->backend->query(db, sql, params, param_count, (corm_result_t**)out);
+}
+
+corm_err_t
+corm_query_sql_recorded(
+    corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out)
+{
+    return corm_exec_scaffold(db, sql, params, param_count, op_query_adaptor, out);
 }
 
 corm_err_t

@@ -177,10 +177,14 @@ corm_create_batch(
             }
         }
 
-        corm_err_t err =
-            (sb_err == CORM_OK)
-                ? db->backend->exec(db, corm_strbuf_cstr(&sql), q->params, q->param_count)
-                : sb_err;
+        corm_err_t err;
+        if (sb_err == CORM_OK) {
+            err = corm_exec_write_recorded(
+                db, corm_strbuf_cstr(&sql), q->params, q->param_count, NULL, NULL);
+        } else {
+            err = sb_err;
+            corm_record_op_result(db, err, NULL, 0);
+        }
         corm_strbuf_free(&sql);
         corm_query_free(q);
 
@@ -340,6 +344,7 @@ corm_delete_batch_fast(corm_t*       db,
         if (sb_err != CORM_OK) {
             corm_strbuf_free(&sql);
             corm_free(params);
+            corm_record_op_result(db, sb_err, NULL, 0);
             if (started_tx) {
                 corm_rollback(db);
             }
@@ -349,23 +354,13 @@ corm_delete_batch_fast(corm_t*       db,
             return sb_err;
         }
 
-        pthread_mutex_lock(&db->backend_lock);
         int        got_affected = 0;
-        corm_err_t err;
-        if (db->backend->exec2 != NULL) {
-            err = db->backend->exec2(
-                db, corm_strbuf_cstr(&sql), params, param_idx, NULL, &got_affected);
-        } else {
-            err = db->backend->exec(db, corm_strbuf_cstr(&sql), params, param_idx);
-            if (err == CORM_OK) {
-                got_affected = db->backend->rows_affected(db);
-            }
-        }
+        corm_err_t err = corm_exec_write_recorded(
+            db, corm_strbuf_cstr(&sql), params, param_idx, NULL, &got_affected);
         corm_strbuf_free(&sql);
         corm_free(params);
 
         if (err != CORM_OK) {
-            pthread_mutex_unlock(&db->backend_lock);
             if (started_tx) {
                 corm_rollback(db);
             }
@@ -375,7 +370,6 @@ corm_delete_batch_fast(corm_t*       db,
             return err;
         }
         total_affected += got_affected;
-        pthread_mutex_unlock(&db->backend_lock);
         i += current_batch;
     }
 

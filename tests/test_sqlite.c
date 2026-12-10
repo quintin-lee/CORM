@@ -475,6 +475,7 @@ test_sqlite_constraint_error_mapping(void)
     /* Unique violation -> CORM_ERR_DUP */
     assert(corm_exec(db, "INSERT INTO p11_child(id, email, pid) VALUES (2, 'a@b.c', 1)") ==
            CORM_ERR_DUP);
+    assert(corm_get_error(db)->os_errno != 0);
 
     /* NOT NULL violation -> CORM_ERR_NOTNULL */
     assert(corm_exec(db, "INSERT INTO p11_child(id, email, pid) VALUES (3, NULL, 1)") ==

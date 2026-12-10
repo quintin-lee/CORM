@@ -21,6 +21,39 @@ void* corm_calloc(size_t num, size_t size);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+static inline uint64_t
+corm_elapsed_us_monot(struct timespec start, struct timespec end)
+{
+    int64_t sec_diff = (int64_t)end.tv_sec - (int64_t)start.tv_sec;
+    int64_t nsec_diff = (int64_t)end.tv_nsec - (int64_t)start.tv_nsec;
+    if (sec_diff < 0) {
+        return 0;
+    }
+    if (sec_diff > (INT64_MAX - 1000000) / 1000000) {
+        return (uint64_t)INT64_MAX;
+    }
+    int64_t total_us = sec_diff * 1000000 + nsec_diff / 1000;
+    return total_us > 0 ? (uint64_t)total_us : 0;
+}
+
+typedef corm_err_t (*corm_recorded_op_fn)(corm_t* db, void* ctx);
+
+void corm_record_op_begin(corm_t* db);
+void corm_record_op_begin_locked(corm_t* db);
+void corm_record_op_finish_locked(
+    corm_t* db, corm_err_t err, const char* sql, corm_logger_fn* out_fn, void** out_ud);
+void       corm_record_op_result(corm_t* db, corm_err_t err, const char* sql, uint64_t elapsed_us);
+corm_err_t corm_query_sql_recorded(
+    corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out);
+corm_err_t corm_exec_write_recorded(corm_t*       db,
+                                    const char*   sql,
+                                    corm_value_t* params,
+                                    int           param_count,
+                                    int64_t*      out_last_id,
+                                    int*          out_affected);
+corm_err_t corm_exec_op_recorded(corm_t* db, corm_recorded_op_fn fn, void* ctx);
 
 static inline int64_t
 corm_safe_double_to_i64(double f)

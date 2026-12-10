@@ -104,6 +104,76 @@ preload_coerce_key(const corm_value_t* src, corm_field_type_t target_type, corm_
 
 /* ── Execution ── */
 
+struct corm_find_op_ctx {
+    const corm_query_t* q;
+    corm_result_t**     out;
+};
+
+static corm_err_t
+op_find_query_cb(corm_t* db, void* ctx)
+{
+    struct corm_find_op_ctx* c = (struct corm_find_op_ctx*)ctx;
+    return db->backend->find_query(db, c->q, c->out);
+}
+
+struct corm_insert_op_ctx {
+    const corm_model_t* model;
+    const void*         record;
+    int64_t*            out_id;
+};
+
+static corm_err_t
+op_insert_record_cb(corm_t* db, void* ctx)
+{
+    struct corm_insert_op_ctx* c = (struct corm_insert_op_ctx*)ctx;
+    return db->backend->insert_record(db, c->model, c->record, c->out_id);
+}
+
+struct corm_affected_op_ctx {
+    const corm_query_t* q;
+    int*                out_affected;
+    bool                is_delete;
+};
+
+static corm_err_t
+op_affected_query_cb(corm_t* db, void* ctx)
+{
+    struct corm_affected_op_ctx* c = (struct corm_affected_op_ctx*)ctx;
+    if (c->is_delete) {
+        return db->backend->delete_query(db, c->q, c->out_affected);
+    }
+    return db->backend->update_query(db, c->q, c->out_affected);
+}
+
+struct corm_agg_op_ctx {
+    const corm_query_t* q;
+    corm_agg_op_t       op;
+    const char*         field;
+    corm_value_t*       out_val;
+};
+
+static corm_err_t
+op_agg_query_cb(corm_t* db, void* ctx)
+{
+    struct corm_agg_op_ctx* c = (struct corm_agg_op_ctx*)ctx;
+    return db->backend->aggregate_query(db, c->q, c->op, c->field, c->out_val);
+}
+
+static corm_err_t
+exec_aggregate_recorded(corm_query_t* q, corm_agg_op_t op, const char* field, corm_value_t* out_val)
+{
+    if (q->build_err != CORM_OK) {
+        corm_record_op_result(q->db, q->build_err, NULL, 0);
+        return q->build_err;
+    }
+    if (field && !corm_is_valid_identifier(field)) {
+        corm_record_op_result(q->db, CORM_ERR_TYPE, NULL, 0);
+        return CORM_ERR_TYPE;
+    }
+    struct corm_agg_op_ctx ctx = {q, op, field, out_val};
+    return corm_exec_op_recorded(q->db, op_agg_query_cb, &ctx);
+}
+
 static corm_err_t
 query_exec(corm_query_t* q, corm_strbuf_t* sql)
 {
@@ -122,6 +192,7 @@ corm_find(corm_query_t* q, corm_result_t** out)
         return CORM_ERR_NULL;
     }
     if (q->build_err != CORM_OK) {
+        corm_record_op_result(q->db, q->build_err, NULL, 0);
         return q->build_err;
     }
     q->op = CORM_OP_SELECT;
@@ -132,26 +203,31 @@ corm_find(corm_query_t* q, corm_result_t** out)
     if (use_cache) {
         corm_err_t cerr = corm_cache_query_get(q->db, q, out);
         if (cerr == CORM_OK) {
+            corm_record_op_begin(q->db);
             return CORM_OK;
         }
         if (cerr != CORM_ERR_NOTFOUND) {
+            corm_record_op_result(q->db, cerr, NULL, 0);
             return cerr;
         }
     }
 
     corm_err_t err;
     if (q->db->backend->find_query != NULL) {
-        err = q->db->backend->find_query(q->db, q, out);
+        struct corm_find_op_ctx ctx = {q, out};
+        err = corm_exec_op_recorded(q->db, op_find_query_cb, &ctx);
     } else {
         corm_strbuf_t sql;
         corm_strbuf_init(&sql);
         err = query_exec(q, &sql);
         if (err) {
             corm_strbuf_free(&sql);
+            corm_record_op_result(q->db, err, NULL, 0);
             return err;
         }
 
-        err = q->db->backend->query(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, out);
+        err =
+            corm_query_sql_recorded(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, out);
         corm_strbuf_free(&sql);
     }
     if (err != CORM_OK) {
@@ -215,6 +291,7 @@ corm_find(corm_query_t* q, corm_result_t** out)
                             corm_free(pk_vals);
                             corm_result_release(result);
                             *out = NULL;
+                            corm_record_op_result(q->db, CORM_ERR_TYPE, NULL, 0);
                             return CORM_ERR_TYPE;
                         }
                         int found = 0;
@@ -246,6 +323,7 @@ corm_find(corm_query_t* q, corm_result_t** out)
                                 corm_free(pk_vals);
                                 corm_result_release(result);
                                 *out = NULL;
+                                corm_record_op_result(q->db, CORM_ERR_NOMEM, NULL, 0);
                                 return CORM_ERR_NOMEM;
                             }
                             pk_count++;
@@ -273,7 +351,7 @@ corm_find(corm_query_t* q, corm_result_t** out)
                         corm_strbuf_append(&psql, ")");
 
                         corm_result_t* batch = NULL;
-                        q->db->backend->query(
+                        (void)corm_query_sql_recorded(
                             q->db, corm_strbuf_cstr(&psql), pk_vals, pk_count, &batch);
                         corm_strbuf_free(&psql);
 
@@ -402,12 +480,14 @@ corm_create(corm_query_t* q, void* record, int64_t* insert_id)
         return CORM_ERR_NULL;
     }
     if (q->build_err != CORM_OK) {
+        corm_record_op_result(q->db, q->build_err, NULL, 0);
         return q->build_err;
     }
 
     if (q->model->before_create) {
         corm_err_t hook_err = q->model->before_create(q->db, record);
         if (hook_err != CORM_OK) {
+            corm_record_op_result(q->db, hook_err, NULL, 0);
             return hook_err;
         }
     }
@@ -415,7 +495,8 @@ corm_create(corm_query_t* q, void* record, int64_t* insert_id)
     corm_err_t err;
     int64_t    got_id = 0;
     if (q->db->backend->insert_record != NULL) {
-        err = q->db->backend->insert_record(q->db, q->model, record, &got_id);
+        struct corm_insert_op_ctx ctx = {q->model, record, &got_id};
+        err = corm_exec_op_recorded(q->db, op_insert_record_cb, &ctx);
     } else {
         corm_strbuf_t sql;
         corm_strbuf_init(&sql);
@@ -433,23 +514,13 @@ corm_create(corm_query_t* q, void* record, int64_t* insert_id)
         err = query_exec(q, &sql);
         if (err) {
             corm_strbuf_free(&sql);
+            corm_record_op_result(q->db, err, NULL, 0);
             return err;
         }
 
-        /* Hold the lock across exec->getter: another thread's exec must not land
-         * between them or last_insert_id would be attributed to the wrong row. */
-        pthread_mutex_lock(&q->db->backend_lock);
-        if (q->db->backend->exec2 != NULL) {
-            err = q->db->backend->exec2(
-                q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, &got_id, NULL);
-        } else {
-            err = q->db->backend->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
-            if (err == CORM_OK) {
-                got_id = q->db->backend->last_insert_id(q->db);
-            }
-        }
+        err = corm_exec_write_recorded(
+            q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, &got_id, NULL);
         corm_strbuf_free(&sql);
-        pthread_mutex_unlock(&q->db->backend_lock);
     }
 
     if (err == CORM_OK) {
@@ -484,11 +555,13 @@ corm_update_internal(corm_query_t* q, int* affected, void* record)
         return CORM_ERR_NULL;
     }
     if (q->build_err != CORM_OK) {
+        corm_record_op_result(q->db, q->build_err, NULL, 0);
         return q->build_err;
     }
     if (q->model && q->model->before_update) {
         corm_err_t hook_err = q->model->before_update(q->db, record);
         if (hook_err != CORM_OK) {
+            corm_record_op_result(q->db, hook_err, NULL, 0);
             return hook_err;
         }
     }
@@ -497,28 +570,21 @@ corm_update_internal(corm_query_t* q, int* affected, void* record)
     int        got_affected = 0;
     q->op = CORM_OP_UPDATE;
     if (q->db->backend->update_query != NULL) {
-        err = q->db->backend->update_query(q->db, q, &got_affected);
+        struct corm_affected_op_ctx ctx = {q, &got_affected, false};
+        err = corm_exec_op_recorded(q->db, op_affected_query_cb, &ctx);
     } else {
         corm_strbuf_t sql;
         corm_strbuf_init(&sql);
         err = query_exec(q, &sql);
         if (err) {
             corm_strbuf_free(&sql);
+            corm_record_op_result(q->db, err, NULL, 0);
             return err;
         }
 
-        pthread_mutex_lock(&q->db->backend_lock);
-        if (q->db->backend->exec2 != NULL) {
-            err = q->db->backend->exec2(
-                q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, NULL, &got_affected);
-        } else {
-            err = q->db->backend->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
-            if (err == CORM_OK) {
-                got_affected = q->db->backend->rows_affected(q->db);
-            }
-        }
+        err = corm_exec_write_recorded(
+            q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, NULL, &got_affected);
         corm_strbuf_free(&sql);
-        pthread_mutex_unlock(&q->db->backend_lock);
     }
 
     if (err == CORM_OK) {
@@ -549,6 +615,7 @@ corm_delete_internal(corm_query_t* q, int* affected, void* record)
         return CORM_ERR_NULL;
     }
     if (q->build_err != CORM_OK) {
+        corm_record_op_result(q->db, q->build_err, NULL, 0);
         return q->build_err;
     }
     if (q->model && !q->unscoped) {
@@ -557,6 +624,7 @@ corm_delete_internal(corm_query_t* q, int* affected, void* record)
                 if (q->model->before_delete) {
                     corm_err_t hook_err = q->model->before_delete(q->db, record);
                     if (hook_err != CORM_OK) {
+                        corm_record_op_result(q->db, hook_err, NULL, 0);
                         return hook_err;
                     }
                 }
@@ -584,33 +652,25 @@ corm_delete_internal(corm_query_t* q, int* affected, void* record)
                 int        got_affected = 0;
                 q->op = CORM_OP_UPDATE;
                 if (q->db->backend->update_query != NULL) {
-                    err = q->db->backend->update_query(q->db, q, &got_affected);
+                    struct corm_affected_op_ctx ctx = {q, &got_affected, false};
+                    err = corm_exec_op_recorded(q->db, op_affected_query_cb, &ctx);
                 } else {
                     corm_strbuf_t sql;
                     corm_strbuf_init(&sql);
                     err = query_exec(q, &sql);
                     if (err) {
                         corm_strbuf_free(&sql);
+                        corm_record_op_result(q->db, err, NULL, 0);
                         return err;
                     }
 
-                    pthread_mutex_lock(&q->db->backend_lock);
-                    if (q->db->backend->exec2 != NULL) {
-                        err = q->db->backend->exec2(q->db,
-                                                    corm_strbuf_cstr(&sql),
-                                                    q->params,
-                                                    q->param_count,
-                                                    NULL,
-                                                    &got_affected);
-                    } else {
-                        err = q->db->backend->exec(
-                            q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
-                        if (err == CORM_OK) {
-                            got_affected = q->db->backend->rows_affected(q->db);
-                        }
-                    }
+                    err = corm_exec_write_recorded(q->db,
+                                                   corm_strbuf_cstr(&sql),
+                                                   q->params,
+                                                   q->param_count,
+                                                   NULL,
+                                                   &got_affected);
                     corm_strbuf_free(&sql);
-                    pthread_mutex_unlock(&q->db->backend_lock);
                 }
 
                 if (err == CORM_OK) {
@@ -630,6 +690,7 @@ corm_delete_internal(corm_query_t* q, int* affected, void* record)
     if (q && q->model && q->model->before_delete) {
         corm_err_t hook_err = q->model->before_delete(q->db, record);
         if (hook_err != CORM_OK) {
+            corm_record_op_result(q->db, hook_err, NULL, 0);
             return hook_err;
         }
     }
@@ -638,28 +699,21 @@ corm_delete_internal(corm_query_t* q, int* affected, void* record)
     int        got_affected = 0;
     q->op = CORM_OP_DELETE;
     if (q->db->backend->delete_query != NULL) {
-        err = q->db->backend->delete_query(q->db, q, &got_affected);
+        struct corm_affected_op_ctx ctx = {q, &got_affected, true};
+        err = corm_exec_op_recorded(q->db, op_affected_query_cb, &ctx);
     } else {
         corm_strbuf_t sql;
         corm_strbuf_init(&sql);
         err = query_exec(q, &sql);
         if (err) {
             corm_strbuf_free(&sql);
+            corm_record_op_result(q->db, err, NULL, 0);
             return err;
         }
 
-        pthread_mutex_lock(&q->db->backend_lock);
-        if (q->db->backend->exec2 != NULL) {
-            err = q->db->backend->exec2(
-                q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, NULL, &got_affected);
-        } else {
-            err = q->db->backend->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
-            if (err == CORM_OK) {
-                got_affected = q->db->backend->rows_affected(q->db);
-            }
-        }
+        err = corm_exec_write_recorded(
+            q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, NULL, &got_affected);
         corm_strbuf_free(&sql);
-        pthread_mutex_unlock(&q->db->backend_lock);
     }
 
     if (err == CORM_OK) {
@@ -857,11 +911,12 @@ corm_query_count(corm_query_t* q, int64_t* out_count)
         return CORM_ERR_NULL;
     }
     if (q->build_err != CORM_OK) {
+        corm_record_op_result(q->db, q->build_err, NULL, 0);
         return q->build_err;
     }
     if (q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
         corm_value_t val = {0};
-        corm_err_t   err = q->db->backend->aggregate_query(q->db, q, CORM_AGG_COUNT, NULL, &val);
+        corm_err_t   err = exec_aggregate_recorded(q, CORM_AGG_COUNT, NULL, &val);
         if (err != CORM_OK) {
             return err;
         }
@@ -876,6 +931,7 @@ corm_query_count(corm_query_t* q, int64_t* out_count)
     }
     if (!res || res->row_count == 0) {
         corm_result_release(res);
+        corm_record_op_result(q->db, CORM_ERR_NOTFOUND, NULL, 0);
         return CORM_ERR_NOTFOUND;
     }
     *out_count = corm_result_int(res, 0, 0);
@@ -890,6 +946,7 @@ corm_query_aggregate(corm_query_t* q, const char* func, const char* field, corm_
         return CORM_ERR_NULL;
     }
     if (!corm_is_valid_identifier(field)) {
+        corm_record_op_result(q->db, CORM_ERR_TYPE, NULL, 0);
         return CORM_ERR_TYPE;
     }
     char sel[128];
@@ -905,11 +962,8 @@ corm_query_sum(corm_query_t* q, const char* field, double* out)
         return CORM_ERR_NULL;
     }
     if (q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
-        if (!corm_is_valid_identifier(field)) {
-            return CORM_ERR_TYPE;
-        }
         corm_value_t val = {0};
-        corm_err_t   err = q->db->backend->aggregate_query(q->db, q, CORM_AGG_SUM, field, &val);
+        corm_err_t   err = exec_aggregate_recorded(q, CORM_AGG_SUM, field, &val);
         if (err != CORM_OK) {
             return err;
         }
@@ -938,11 +992,8 @@ corm_query_avg(corm_query_t* q, const char* field, double* out)
         return CORM_ERR_NULL;
     }
     if (q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
-        if (!corm_is_valid_identifier(field)) {
-            return CORM_ERR_TYPE;
-        }
         corm_value_t val = {0};
-        corm_err_t   err = q->db->backend->aggregate_query(q->db, q, CORM_AGG_AVG, field, &val);
+        corm_err_t   err = exec_aggregate_recorded(q, CORM_AGG_AVG, field, &val);
         if (err != CORM_OK) {
             return err;
         }
@@ -971,11 +1022,8 @@ corm_query_min(corm_query_t* q, const char* field, int64_t* out)
         return CORM_ERR_NULL;
     }
     if (q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
-        if (!corm_is_valid_identifier(field)) {
-            return CORM_ERR_TYPE;
-        }
         corm_value_t val = {0};
-        corm_err_t   err = q->db->backend->aggregate_query(q->db, q, CORM_AGG_MIN, field, &val);
+        corm_err_t   err = exec_aggregate_recorded(q, CORM_AGG_MIN, field, &val);
         if (err != CORM_OK) {
             return err;
         }
@@ -1004,11 +1052,8 @@ corm_query_max(corm_query_t* q, const char* field, int64_t* out)
         return CORM_ERR_NULL;
     }
     if (q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
-        if (!corm_is_valid_identifier(field)) {
-            return CORM_ERR_TYPE;
-        }
         corm_value_t val = {0};
-        corm_err_t   err = q->db->backend->aggregate_query(q->db, q, CORM_AGG_MAX, field, &val);
+        corm_err_t   err = exec_aggregate_recorded(q, CORM_AGG_MAX, field, &val);
         if (err != CORM_OK) {
             return err;
         }
