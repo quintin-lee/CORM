@@ -461,9 +461,10 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
         return CORM_ERR_NULL;
     }
 
-    /* Clear the owning_pool reference if this db belongs to this pool */
-    if (db->owning_pool == pool) {
-        db->owning_pool = NULL;
+    pthread_mutex_lock(&db->backend_lock);
+    if (db->async_inflight > 0) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_BUSY;
     }
 
     pthread_mutex_lock(&pool->lock);
@@ -471,7 +472,13 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
     /* Reject double-release / foreign dbs before touching any counters */
     if (!pool_untrack_active(pool, db)) {
         pthread_mutex_unlock(&pool->lock);
+        pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_NOTFOUND;
+    }
+
+    /* Clear the owning_pool reference only for verified owned connections */
+    if (db->owning_pool == pool) {
+        db->owning_pool = NULL;
     }
 
     atomic_fetch_sub_explicit(&pool->active_count, 1, memory_order_relaxed);
@@ -482,19 +489,17 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
         atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
         pthread_cond_signal(&pool->cond);
         pthread_mutex_unlock(&pool->lock);
+        pthread_mutex_unlock(&db->backend_lock);
         corm_close(db);
         return CORM_OK;
     }
 
-    /* Release pool->lock while sanitizing any open transaction so backend I/O
-     * cannot stall other acquirers or invert lock ordering. */
+    /* Release pool->lock while sanitizing open transactions/state so backend I/O
+     * cannot stall other acquirers. db->backend_lock remains held. */
     pthread_mutex_unlock(&pool->lock);
 
     bool discard_conn = false;
-    pthread_mutex_lock(&db->backend_lock);
-    if (db->async_inflight > 0) {
-        discard_conn = true;
-    } else if (db->tx_depth > 0) {
+    if (db->tx_depth > 0) {
         corm_err_t rerr = corm_rollback(db);
         if (rerr != CORM_OK || db->tx_depth > 0) {
             db->tx_depth = 0;
@@ -503,6 +508,16 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
             corm_cache_on_tx_rollback(db);
             discard_conn = true;
         }
+    }
+    if (!discard_conn) {
+        db->last_err = CORM_OK;
+        db->err_msg[0] = '\0';
+        db->err_sql[0] = '\0';
+        db->last_error_sql = NULL;
+        db->os_errno = 0;
+        db->logger = NULL;
+        db->logger_user_data = NULL;
+        corm_detach_cache(db);
     }
     pthread_mutex_unlock(&db->backend_lock);
 

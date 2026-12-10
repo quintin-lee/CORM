@@ -256,6 +256,64 @@ test_pool_destroy_waiter_drain(void)
     printf("test_pool_destroy_waiter_drain PASSED\n");
 }
 
+static void
+sec55_dummy_logger(corm_log_level_t lvl, const char* sql, unsigned long us, void* ud)
+{
+    (void)lvl;
+    (void)sql;
+    (void)us;
+    (void)ud;
+}
+
+static void
+test_sec55_release_busy_and_scrub(void)
+{
+    corm_config_t cfg = {.max_open_conns = 1, .max_idle_conns = 1, .timeout_ms = 5000};
+    corm_pool_t*  pool = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+
+    corm_t* db1 = NULL;
+    assert(corm_pool_acquire(pool, &db1) == CORM_OK);
+
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+    corm_cache_config_t ccfg = CORM_CACHE_DEFAULT_CONFIG;
+    assert(corm_attach_cache(db1, cache, ccfg) == CORM_OK);
+    corm_set_logger(db1, sec55_dummy_logger, (void*)0x1234);
+    assert(corm_exec(db1, "INVALID SQL SYNTAX") != CORM_OK);
+    assert(corm_get_error(db1)->code != CORM_OK);
+
+    /* Release while async_inflight > 0 must fail with CORM_ERR_BUSY and stay tracked */
+    pthread_mutex_lock(&db1->backend_lock);
+    db1->async_inflight = 1;
+    pthread_mutex_unlock(&db1->backend_lock);
+
+    assert(corm_pool_release(pool, db1) == CORM_ERR_BUSY);
+    assert(db1->owning_pool == pool);
+    corm_pool_stats_t st;
+    corm_pool_get_stats(pool, &st);
+    assert(st.active == 1);
+
+    pthread_mutex_lock(&db1->backend_lock);
+    db1->async_inflight = 0;
+    pthread_mutex_unlock(&db1->backend_lock);
+
+    assert(corm_pool_release(pool, db1) == CORM_OK);
+
+    /* Re-acquire recycled connection and verify per-borrower state was scrubbed */
+    corm_t* db2 = NULL;
+    assert(corm_pool_acquire(pool, &db2) == CORM_OK);
+    assert(db2 == db1);
+    assert(corm_get_error(db2)->code == CORM_OK);
+    assert(corm_get_error(db2)->message == NULL && corm_get_error(db2)->sql == NULL);
+    assert(db2->logger == NULL && db2->logger_user_data == NULL && db2->cache == NULL);
+
+    assert(corm_pool_release(pool, db2) == CORM_OK);
+    assert(corm_pool_destroy(pool) == CORM_OK);
+    corm_cache_close(cache);
+    printf("test_sec55_release_busy_and_scrub PASSED\n");
+}
+
 int
 main(void)
 {
@@ -268,5 +326,6 @@ main(void)
     test_pool_stats();
     test_pool_dirty_tx_cleanup();
     test_pool_destroy_waiter_drain();
+    test_sec55_release_busy_and_scrub();
     return 0;
 }
