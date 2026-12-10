@@ -2071,6 +2071,21 @@ test_sec60_backend_escape_safety(void)
     printf("PASS\n");
 }
 
+static void
+test_sec61_mysql_timeout_rounding(void)
+{
+    printf("  TEST: [SEC-61] MySQL sub-second timeout ceiling rounding ... ");
+    assert(corm_mysql_timeout_sec(0) == 30);
+    assert(corm_mysql_timeout_sec(-50) == 30);
+    assert(corm_mysql_timeout_sec(1) == 1);
+    assert(corm_mysql_timeout_sec(500) == 1);
+    assert(corm_mysql_timeout_sec(1000) == 1);
+    assert(corm_mysql_timeout_sec(1001) == 2);
+    assert(corm_mysql_timeout_sec(INT_MAX) ==
+           (unsigned int)(((uint64_t)INT_MAX + 999ULL) / 1000ULL));
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2117,6 +2132,7 @@ main(void)
     test_sec58_having_and_dialect_scanner();
     test_sec59_savepoint_validation();
     test_sec60_backend_escape_safety();
+    test_sec61_mysql_timeout_rounding();
 
     printf("All security tests passed!\n");
     return 0;

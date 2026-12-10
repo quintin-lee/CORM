@@ -273,8 +273,9 @@ corm_err_t corm_update_internal(corm_query_t* q, int* affected, void* record);
 corm_err_t corm_delete_internal(corm_query_t* q, int* affected, void* record);
 void       corm_query_free_structured_fields(corm_query_t* q);
 
-corm_err_t corm_mysql_escape_ident(const char* name, char* out, size_t out_sz);
-corm_err_t corm_mysql_check_param_count(unsigned long expected, int param_count);
+corm_err_t   corm_mysql_escape_ident(const char* name, char* out, size_t out_sz);
+corm_err_t   corm_mysql_check_param_count(unsigned long expected, int param_count);
+unsigned int corm_mysql_timeout_sec(int timeout_ms);
 
 typedef enum corm_mysql_ssl_mode {
     CORM_MYSQL_SSL_UNSET = 0,

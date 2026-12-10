@@ -47,6 +47,16 @@ corm_mysql_check_param_count(unsigned long expected, int param_count)
     return CORM_OK;
 }
 
+unsigned int
+corm_mysql_timeout_sec(int timeout_ms)
+{
+    if (timeout_ms <= 0) {
+        return 30;
+    }
+    uint64_t secs = ((uint64_t)timeout_ms + 999ULL) / 1000ULL;
+    return secs > UINT_MAX ? UINT_MAX : (unsigned int)secs;
+}
+
 static bool
 mysql_ci_eq(const char* a, const char* b)
 {
@@ -291,8 +301,7 @@ mysql_open(corm_t* db, const char* dsn)
         goto cleanup;
     }
 
-    unsigned int conn_timeout =
-        db->config.timeout_ms > 0 ? (unsigned int)(db->config.timeout_ms / 1000) : 30;
+    unsigned int conn_timeout = corm_mysql_timeout_sec(db->config.timeout_ms);
     mysql_options(handle, MYSQL_OPT_CONNECT_TIMEOUT, &conn_timeout);
 
     if (parsed.ssl_mode != CORM_MYSQL_SSL_UNSET) {
@@ -497,10 +506,8 @@ mysql_bind_params(corm_value_t* params, int param_count, MYSQL_BIND** out_bind)
                 bind[i].buffer_length = (unsigned long)params[i].v.blob.len;
                 break;
             default:
-                bind[i].buffer_type = MYSQL_TYPE_STRING;
-                bind[i].buffer = params[i].v.s;
-                bind[i].buffer_length = params[i].v.s ? (unsigned long)strlen(params[i].v.s) : 0;
-                break;
+                mysql_free_bind(bind, params, i);
+                return CORM_ERR_TYPE;
             }
         }
     }
