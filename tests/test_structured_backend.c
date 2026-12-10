@@ -448,6 +448,61 @@ test_mock_structured_backend_dispatch(void)
     printf("  TEST: mock structured backend dispatch & locking ... PASS\n");
 }
 
+static void
+test_prod22_mongo_model_and_update_validation(void)
+{
+    /* Empty model / NULL fields rejected */
+    corm_model_t empty_m = {.table_name = "empty_tbl", .field_count = 0, .fields = NULL};
+    assert(corm_mongo_validate_model(&empty_m) == CORM_ERR_TYPE);
+
+    /* Duplicate field names rejected */
+    corm_field_t dup_fields[] = {
+        {.name = "id", .type = CORM_INT64, .flags = CORM_FLAG_PRIMARY},
+        {.name = "id", .type = CORM_TEXT},
+    };
+    corm_model_t dup_m = {.table_name = "dup_tbl", .field_count = 2, .fields = dup_fields};
+    assert(corm_mongo_validate_model(&dup_m) == CORM_ERR_DUP);
+
+    /* Explicit _id + separate CORM_FLAG_PRIMARY field rejected to prevent duplicate _id BSON */
+    corm_field_t oid_conflict[] = {
+        {.name = "_id", .type = CORM_INT64},
+        {.name = "pk", .type = CORM_INT64, .flags = CORM_FLAG_PRIMARY},
+    };
+    corm_model_t conflict_m = {.table_name = "oid_tbl", .field_count = 2, .fields = oid_conflict};
+    assert(corm_mongo_validate_model(&conflict_m) == CORM_ERR_DUP);
+
+    /* Explicit _id as primary key is valid */
+    corm_field_t oid_pk[] = {
+        {.name = "_id", .type = CORM_INT64, .flags = CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC},
+        {.name = "name", .type = CORM_TEXT},
+    };
+    corm_model_t valid_oid_m = {.table_name = "oid_ok", .field_count = 2, .fields = oid_pk};
+    assert(corm_mongo_validate_model(&valid_oid_m) == CORM_OK);
+
+    /* Update validation: rejects updating _id and rejects duplicate SET fields */
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_query_t* q = corm_query_new(db, &item_model);
+    corm_query_set(q, "_id", (corm_value_t){.type = CORM_INT64, .v.i = 1});
+    assert(corm_mongo_validate_update_query(db, q) == CORM_ERR_TYPE);
+    corm_query_free(q);
+
+    q = corm_query_new(db, &item_model);
+    corm_query_set(q, "name", (corm_value_t){.type = CORM_TEXT, .v.s = "a"});
+    corm_query_set(q, "name", (corm_value_t){.type = CORM_TEXT, .v.s = "b"});
+    assert(corm_mongo_validate_update_query(db, q) == CORM_ERR_DUP);
+    corm_query_free(q);
+
+    q = corm_query_new(db, &item_model);
+    corm_query_set(q, "name", (corm_value_t){.type = CORM_TEXT, .v.s = "ok"});
+    assert(corm_mongo_validate_update_query(db, q) == CORM_OK);
+    corm_query_free(q);
+
+    corm_close(db);
+    printf("  TEST: [PROD-22] mongo model/update duplicate-_id guards ... PASS\n");
+}
+
 int
 main(void)
 {
@@ -456,6 +511,7 @@ main(void)
     test_expr_in_and_double();
     test_query_structured_metadata();
     test_mock_structured_backend_dispatch();
+    test_prod22_mongo_model_and_update_validation();
     printf("\nAll structured backend tests passed!\n");
     return 0;
 }
