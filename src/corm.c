@@ -120,6 +120,40 @@ corm_open(const char* dsn, corm_t** out)
 /* Serialize backend traffic on one handle: async workers and sync callers
  * share db->conn, db->stmt_cache and db error state. Recursive: backend
  * begin/commit call back into exec. */
+
+/*
+ * Macro to generate a locked wrapper for a corm_err_t-returning backend
+ * hook that takes only (corm_t* db). Acquires db->backend_lock around the
+ * call so concurrent exec/query and attribution getters cannot interleave.
+ */
+#define CORM_LOCKED_ERR_FUNC1(name, fn)                                           \
+    static corm_err_t                                                             \
+    name(corm_t* db)                                                              \
+    {                                                                             \
+        if (!db || !db->backend_real || !db->backend_real->fn)                    \
+            return CORM_ERR_NULL;                                                 \
+        pthread_mutex_lock(&db->backend_lock);                                    \
+        corm_err_t err = db->backend_real->fn(db);                                \
+        pthread_mutex_unlock(&db->backend_lock);                                  \
+        return err;                                                               \
+    }
+
+/*
+ * Macro to generate a locked wrapper for a value-returning backend hook
+ * that takes only (corm_t* db). Returns null_val when db or fn is NULL.
+ */
+#define CORM_LOCKED_VAL_FUNC1(name, ret_type, fn, null_val)                       \
+    static ret_type                                                               \
+    name(corm_t* db)                                                              \
+    {                                                                             \
+        if (!db || !db->backend_real || !db->backend_real->fn)                    \
+            return (null_val);                                                    \
+        pthread_mutex_lock(&db->backend_lock);                                    \
+        ret_type v = db->backend_real->fn(db);                                    \
+        pthread_mutex_unlock(&db->backend_lock);                                  \
+        return v;                                                                 \
+    }
+
 static corm_err_t
 corm_locked_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 {
@@ -163,44 +197,13 @@ corm_locked_query(
     return err;
 }
 
-static corm_err_t
-corm_locked_ping(corm_t* db)
-{
-    if (!db || !db->backend_real || !db->backend_real->ping) {
-        return CORM_ERR_NULL;
-    }
-    pthread_mutex_lock(&db->backend_lock);
-    corm_err_t err = db->backend_real->ping(db);
-    pthread_mutex_unlock(&db->backend_lock);
-    return err;
-}
+CORM_LOCKED_ERR_FUNC1(corm_locked_ping, ping);
 
 /* Attribution getters run under the same lock so a value can never be read
  * while another thread's exec is in flight (see exec->getter pairing at the
  * call sites, which extends this critical section across both calls). */
-static int64_t
-corm_locked_last_id(corm_t* db)
-{
-    if (!db || !db->backend_real || !db->backend_real->last_insert_id) {
-        return 0;
-    }
-    pthread_mutex_lock(&db->backend_lock);
-    int64_t id = db->backend_real->last_insert_id(db);
-    pthread_mutex_unlock(&db->backend_lock);
-    return id;
-}
-
-static int
-corm_locked_affected(corm_t* db)
-{
-    if (!db || !db->backend_real || !db->backend_real->rows_affected) {
-        return 0;
-    }
-    pthread_mutex_lock(&db->backend_lock);
-    int n = db->backend_real->rows_affected(db);
-    pthread_mutex_unlock(&db->backend_lock);
-    return n;
-}
+CORM_LOCKED_VAL_FUNC1(corm_locked_last_id, int64_t, last_insert_id, 0);
+CORM_LOCKED_VAL_FUNC1(corm_locked_affected, int, rows_affected, 0);
 
 static corm_err_t
 corm_locked_find_query(corm_t* db, const struct corm_query* q, struct corm_result** out)
@@ -294,41 +297,9 @@ corm_locked_ensure_model(corm_t* db, const struct corm_model* model)
     return err;
 }
 
-static corm_err_t
-corm_locked_begin(corm_t* db)
-{
-    if (!db || !db->backend_real || !db->backend_real->begin) {
-        return CORM_ERR_NULL;
-    }
-    pthread_mutex_lock(&db->backend_lock);
-    corm_err_t err = db->backend_real->begin(db);
-    pthread_mutex_unlock(&db->backend_lock);
-    return err;
-}
-
-static corm_err_t
-corm_locked_commit(corm_t* db)
-{
-    if (!db || !db->backend_real || !db->backend_real->commit) {
-        return CORM_ERR_NULL;
-    }
-    pthread_mutex_lock(&db->backend_lock);
-    corm_err_t err = db->backend_real->commit(db);
-    pthread_mutex_unlock(&db->backend_lock);
-    return err;
-}
-
-static corm_err_t
-corm_locked_rollback(corm_t* db)
-{
-    if (!db || !db->backend_real || !db->backend_real->rollback) {
-        return CORM_ERR_NULL;
-    }
-    pthread_mutex_lock(&db->backend_lock);
-    corm_err_t err = db->backend_real->rollback(db);
-    pthread_mutex_unlock(&db->backend_lock);
-    return err;
-}
+CORM_LOCKED_ERR_FUNC1(corm_locked_begin, begin);
+CORM_LOCKED_ERR_FUNC1(corm_locked_commit, commit);
+CORM_LOCKED_ERR_FUNC1(corm_locked_rollback, rollback);
 
 static size_t
 corm_locked_escape_string(corm_t* db, char* dst, const char* src, size_t len)
