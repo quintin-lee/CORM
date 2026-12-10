@@ -425,11 +425,11 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
         return CORM_ERR_NULL;
     }
 
-    corm_t*          db   = NULL;
-    corm_err_t       err  = CORM_OK;
-    bool             lock_init = false;
-    bool             reg_init  = false;
-    bool             cache_created = false;
+    corm_t*    db = NULL;
+    corm_err_t err = CORM_OK;
+    bool       lock_init = false;
+    bool       reg_init = false;
+    bool       cache_created = false;
 
     db = (corm_t*)corm_calloc(1, sizeof(corm_t));
     if (!db) {
