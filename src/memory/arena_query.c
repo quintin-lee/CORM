@@ -21,19 +21,21 @@ arena_query_free_param(corm_value_t* val)
 corm_arena_query_t*
 corm_arena_query_new(corm_t* db, corm_model_t* model, size_t initial_arena_cap)
 {
-    corm_arena_t* arena;
+    corm_arena_t* arena = NULL;
     if (corm_arena_create(initial_arena_cap, &arena) != 0) {
         return NULL;
     }
 
-    /* Allocate the struct from the arena so it survives arena destroy */
-    corm_arena_query_t* aq =
-        (corm_arena_query_t*)corm_arena_calloc(arena, 1, sizeof(corm_arena_query_t));
+    /* Allocate the wrapper outside the arena so corm_arena_reset() never
+     * invalidates aq itself, and keep dynamic strbufs/params heap-backed so
+     * corm_realloc() never receives an interior pointer into the arena. */
+    corm_arena_query_t* aq = (corm_arena_query_t*)corm_calloc(1, sizeof(corm_arena_query_t));
     if (!aq) {
         corm_arena_destroy(arena);
         return NULL;
     }
     aq->arena = arena;
+    (void)corm_arena_alloc(arena, 64);
 
     corm_query_t* q = &aq->base;
     q->db = db;
@@ -43,59 +45,23 @@ corm_arena_query_new(corm_t* db, corm_model_t* model, size_t initial_arena_cap)
     q->offset = 0;
     q->param_count = 0;
     q->param_cap = 0;
+    q->params = NULL;
     q->distinct = false;
     q->unscoped = false;
+    q->no_cache = false;
+    q->expr_where = NULL;
     q->preload_rel[0] = '\0';
 
-    /* Allocate all strbuf buffers from arena (64 bytes each to start) */
-    q->select_cols.buf = (char*)corm_arena_alloc(arena, 64);
-    q->select_cols.len = 0;
-    q->select_cols.cap = 64;
-
-    q->where.buf = (char*)corm_arena_alloc(arena, 64);
-    q->where.len = 0;
-    q->where.cap = 64;
-
-    q->order.buf = (char*)corm_arena_alloc(arena, 64);
-    q->order.len = 0;
-    q->order.cap = 64;
-
-    q->group.buf = (char*)corm_arena_alloc(arena, 64);
-    q->group.len = 0;
-    q->group.cap = 64;
-
-    q->having.buf = (char*)corm_arena_alloc(arena, 64);
-    q->having.len = 0;
-    q->having.cap = 64;
-
-    q->joins.buf = (char*)corm_arena_alloc(arena, 64);
-    q->joins.len = 0;
-    q->joins.cap = 64;
-
-    q->set_clause.buf = (char*)corm_arena_alloc(arena, 64);
-    q->set_clause.len = 0;
-    q->set_clause.cap = 64;
-
-    q->conflict_cols.buf = (char*)corm_arena_alloc(arena, 64);
-    q->conflict_cols.len = 0;
-    q->conflict_cols.cap = 64;
-
-    q->conflict_action.buf = (char*)corm_arena_alloc(arena, 64);
-    q->conflict_action.len = 0;
-    q->conflict_action.cap = 64;
-
-    q->returning.buf = (char*)corm_arena_alloc(arena, 64);
-    q->returning.len = 0;
-    q->returning.cap = 64;
-
-    /* Allocate params array (8 slots to start) */
-    q->params = (corm_value_t*)corm_arena_alloc(arena, 8 * sizeof(corm_value_t));
-    if (!q->params) {
-        corm_arena_destroy(arena);
-        return NULL;
-    }
-    q->param_cap = 8;
-    q->param_count = 0;
+    corm_strbuf_init(&q->select_cols);
+    corm_strbuf_init(&q->where);
+    corm_strbuf_init(&q->order);
+    corm_strbuf_init(&q->group);
+    corm_strbuf_init(&q->having);
+    corm_strbuf_init(&q->joins);
+    corm_strbuf_init(&q->set_clause);
+    corm_strbuf_init(&q->conflict_cols);
+    corm_strbuf_init(&q->conflict_action);
+    corm_strbuf_init(&q->returning);
 
     return aq;
 }
@@ -106,19 +72,30 @@ corm_arena_query_free(corm_arena_query_t* aq)
     if (!aq) {
         return;
     }
-    /* Free expression tree if present (may be from global heap, not arena) */
     corm_query_t* q = &aq->base;
+    corm_strbuf_free(&q->select_cols);
+    corm_strbuf_free(&q->where);
+    corm_strbuf_free(&q->order);
+    corm_strbuf_free(&q->group);
+    corm_strbuf_free(&q->having);
+    corm_strbuf_free(&q->joins);
+    corm_strbuf_free(&q->set_clause);
+    corm_strbuf_free(&q->conflict_cols);
+    corm_strbuf_free(&q->conflict_action);
+    corm_strbuf_free(&q->returning);
     corm_expr_free(q->expr_where);
     q->expr_where = NULL;
-    /* Free deep-copied param strings (allocated via global corm_strdup in
-    * corm_query_bind) to avoid leaks. */
     for (int i = 0; i < q->param_count; i++) {
         arena_query_free_param(&q->params[i]);
     }
+    corm_free(q->params);
+    q->params = NULL;
+    q->param_count = 0;
+    q->param_cap = 0;
     corm_query_free_structured_fields(q);
-    /* Reset arena for strbufs and params array (O(1)) */
     corm_arena_reset(aq->arena);
     corm_arena_destroy(aq->arena);
+    corm_free(aq);
 }
 
 void
@@ -135,32 +112,26 @@ corm_arena_query_reset(corm_arena_query_t* aq)
     q->unscoped = false;
     q->no_cache = false;
     q->preload_rel[0] = '\0';
+
+    corm_expr_free(q->expr_where);
+    q->expr_where = NULL;
+    for (int i = 0; i < q->param_count; i++) {
+        arena_query_free_param(&q->params[i]);
+    }
     q->param_count = 0;
     corm_query_free_structured_fields(q);
 
-    /* Clear all strbufs — just reset lengths, no malloc/free */
-    q->select_cols.len = 0;
-    q->select_cols.buf[0] = '\0';
-    q->where.len = 0;
-    q->where.buf[0] = '\0';
-    q->order.len = 0;
-    q->order.buf[0] = '\0';
-    q->group.len = 0;
-    q->group.buf[0] = '\0';
-    q->having.len = 0;
-    q->having.buf[0] = '\0';
-    q->joins.len = 0;
-    q->joins.buf[0] = '\0';
-    q->set_clause.len = 0;
-    q->set_clause.buf[0] = '\0';
-    q->conflict_cols.len = 0;
-    q->conflict_cols.buf[0] = '\0';
-    q->conflict_action.len = 0;
-    q->conflict_action.buf[0] = '\0';
-    q->returning.len = 0;
-    q->returning.buf[0] = '\0';
+    corm_strbuf_clear(&q->select_cols);
+    corm_strbuf_clear(&q->where);
+    corm_strbuf_clear(&q->order);
+    corm_strbuf_clear(&q->group);
+    corm_strbuf_clear(&q->having);
+    corm_strbuf_clear(&q->joins);
+    corm_strbuf_clear(&q->set_clause);
+    corm_strbuf_clear(&q->conflict_cols);
+    corm_strbuf_clear(&q->conflict_action);
+    corm_strbuf_clear(&q->returning);
 
-    /* Reset arena to reclaim deep-copied param strings */
     corm_arena_reset(aq->arena);
 }
 

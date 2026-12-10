@@ -307,6 +307,39 @@ test_arena_query_basic(void)
     corm_arena_query_free(aq3);
     corm_close(db);
     PASS();
+
+    TEST("arena query large clauses (>1KB) & >16 params & reset reuse");
+    err = corm_open("sqlite3://:memory:", &db);
+    assert(err == CORM_OK);
+    corm_exec(db,
+              "CREATE TABLE test_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, "
+              "age INTEGER)");
+    corm_exec(db, "INSERT INTO test_users (name, age) VALUES ('User0', 25)");
+
+    corm_arena_query_t* aq4 = corm_arena_query_new(db, &test_user_model, 64);
+    assert(aq4 != NULL);
+    for (int round = 0; round < 2; round++) {
+        for (int i = 0; i < 40; i++) {
+            corm_query_where(&aq4->base, "age > ? AND length(name) >= 0");
+            corm_query_bind(&aq4->base, (corm_value_t){.type = CORM_INT, .v.i = 10 + (i % 5)});
+        }
+        assert(aq4->base.where.len > 1024);
+        assert(aq4->base.param_count == 40);
+        corm_result_t* r4 = NULL;
+        assert(corm_arena_query_find(aq4, &r4) == CORM_OK);
+        assert(r4 != NULL && r4->row_count == 1);
+        corm_result_release(r4);
+
+        corm_query_where_expr(&aq4->base,
+                              corm_expr_eq(corm_expr_column("name"), corm_expr_text("User0")));
+        corm_arena_query_reset(aq4);
+        assert(aq4->base.param_count == 0);
+        assert(aq4->base.where.len == 0);
+        assert(aq4->base.expr_where == NULL);
+    }
+    corm_arena_query_free(aq4);
+    corm_close(db);
+    PASS();
 }
 
 /* ═══════════════════════════════════════════════════════════════
