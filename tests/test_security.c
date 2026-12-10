@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <limits.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1229,6 +1230,91 @@ test_sec37_result_release_pointer_ub(void)
     printf("PASS\n");
 }
 
+static void
+sec42_noop_logger(corm_log_level_t level, const char* sql, uint64_t elapsed_us, void* user_data)
+{
+    (void)level;
+    (void)sql;
+    (void)elapsed_us;
+    int* tag = (int*)user_data;
+    assert(*tag == 42 || *tag == 43);
+}
+
+typedef struct {
+    corm_t*       db;
+    corm_model_t* models;
+    int           model_count;
+    int           tid;
+} sec42_ctx_t;
+
+static void*
+sec42_worker(void* arg)
+{
+    sec42_ctx_t* ctx = (sec42_ctx_t*)arg;
+    static int   ud1 = 42, ud2 = 43;
+    char         ebuf[128];
+    for (int i = 0; i < 40; i++) {
+        (void)corm_ping(ctx->db);
+        (void)corm_exec(ctx->db, (i % 3 == 0) ? "INVALID SQL ?" : "SELECT 1");
+        corm_set_logger(ctx->db, (i & 1) ? sec42_noop_logger : NULL, (i & 1) ? &ud1 : &ud2);
+        (void)corm_last_error(ctx->db, ebuf, sizeof(ebuf));
+        int idx = (ctx->tid * 40 + i) % ctx->model_count;
+        (void)corm_register_model(ctx->db, &ctx->models[idx]);
+        (void)corm_find_model(ctx->db, ctx->models[idx].table_name);
+    }
+    return NULL;
+}
+
+static void
+test_sec42_shared_handle_concurrency(void)
+{
+    printf("  TEST: [SEC-42] shared corm_t concurrency under backend_lock ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    /* Guard NULL ping fn ptr cleanly */
+    corm_backend_t  no_ping = *db->backend;
+    corm_backend_t* orig_bt = db->backend;
+    no_ping.ping = NULL;
+    db->backend = &no_ping;
+    assert(corm_ping(db) == CORM_ERR_UNSUPPORTED);
+    db->backend = orig_bt;
+
+    /* Prepare enough models to trigger hash table rehash concurrently with lookups */
+    enum { NMODELS = 48 };
+    static corm_field_t f42 = {.name = "id",
+                               .type = CORM_INT,
+                               .offset = 0,
+                               .size = sizeof(int),
+                               .flags = CORM_FLAG_PRIMARY};
+    char                names[NMODELS][24];
+    corm_model_t        models[NMODELS];
+    for (int i = 0; i < NMODELS; i++) {
+        snprintf(names[i], sizeof(names[i]), "sec42_m_%d", i);
+        models[i] = (corm_model_t){
+            .table_name = names[i],
+            .struct_size = sizeof(int),
+            .fields = &f42,
+            .field_count = 1,
+            .primary_key = &f42,
+        };
+    }
+
+    pthread_t   threads[4];
+    sec42_ctx_t ctxs[4];
+    for (int t = 0; t < 4; t++) {
+        ctxs[t] = (sec42_ctx_t){.db = db, .models = models, .model_count = NMODELS, .tid = t};
+        assert(pthread_create(&threads[t], NULL, sec42_worker, &ctxs[t]) == 0);
+    }
+    for (int t = 0; t < 4; t++) {
+        pthread_join(threads[t], NULL);
+    }
+
+    corm_set_logger(db, NULL, NULL);
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1260,6 +1346,7 @@ main(void)
     test_sec35_datetime_to_iso_bounds();
     test_sec36_is_null_param_safety();
     test_sec37_result_release_pointer_ub();
+    test_sec42_shared_handle_concurrency();
 
     printf("All security tests passed!\n");
     return 0;

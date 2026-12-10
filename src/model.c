@@ -98,7 +98,10 @@ corm_register_model(corm_t* db, corm_model_t* model)
     if (err != CORM_OK) {
         return err;
     }
-    return corm_hash_insert(&db->registry.models_by_table, model->table_name, model);
+    pthread_mutex_lock(&db->backend_lock);
+    err = corm_hash_insert(&db->registry.models_by_table, model->table_name, model);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
 }
 
 corm_model_t*
@@ -107,7 +110,10 @@ corm_find_model(corm_t* db, const char* table_name)
     if (!db || !table_name) {
         return NULL;
     }
-    return (corm_model_t*)corm_hash_find(&db->registry.models_by_table, table_name);
+    pthread_mutex_lock(&db->backend_lock);
+    corm_model_t* found = (corm_model_t*)corm_hash_find(&db->registry.models_by_table, table_name);
+    pthread_mutex_unlock(&db->backend_lock);
+    return found;
 }
 
 corm_field_t*

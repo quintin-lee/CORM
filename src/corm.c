@@ -154,6 +154,15 @@ corm_locked_query(
     return err;
 }
 
+static corm_err_t
+corm_locked_ping(corm_t* db)
+{
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->ping(db);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
 /* Attribution getters run under the same lock so a value can never be read
  * while another thread's exec is in flight (see exec->getter pairing at the
  * call sites, which extends this critical section across both calls). */
@@ -339,6 +348,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     db->backend_ops.aggregate_query =
         db->backend_real->aggregate_query ? corm_locked_aggregate_query : NULL;
     db->backend_ops.ensure_model = db->backend_real->ensure_model ? corm_locked_ensure_model : NULL;
+    db->backend_ops.ping = db->backend_real->ping ? corm_locked_ping : NULL;
     db->backend = &db->backend_ops;
 
     if (!db->backend->open) {
@@ -411,7 +421,13 @@ corm_ping(corm_t* db)
     if (!db || !db->backend) {
         return CORM_ERR_NULL;
     }
-    return db->backend->ping(db);
+    if (!db->backend->ping) {
+        return CORM_ERR_UNSUPPORTED;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t rc = db->backend->ping(db);
+    pthread_mutex_unlock(&db->backend_lock);
+    return rc;
 }
 
 /* ── Transaction API ── */
@@ -832,8 +848,10 @@ corm_set_logger(corm_t* db, corm_logger_fn logger, void* user_data)
     if (!db) {
         return;
     }
+    pthread_mutex_lock(&db->backend_lock);
     db->logger = logger;
     db->logger_user_data = user_data;
+    pthread_mutex_unlock(&db->backend_lock);
 }
 
 typedef corm_err_t (*corm_backend_op_fn)(
@@ -860,6 +878,7 @@ corm_exec_scaffold(corm_t*            db,
     uint64_t elapsed_us = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000 +
                           (uint64_t)(end.tv_nsec - start.tv_nsec) / 1000;
 
+    pthread_mutex_lock(&db->backend_lock);
     if (err) {
         db->last_err = err;
         db->os_errno = 0;
@@ -874,10 +893,13 @@ corm_exec_scaffold(corm_t*            db,
         db->last_error_sql = NULL;
         db->os_errno = 0;
     }
+    corm_logger_fn log_fn = db->logger;
+    void*          log_ud = db->logger_user_data;
+    pthread_mutex_unlock(&db->backend_lock);
 
-    if (db->logger) {
+    if (log_fn) {
         corm_log_level_t lvl = err ? CORM_LOG_ERROR : CORM_LOG_INFO;
-        db->logger(lvl, sql, elapsed_us, db->logger_user_data);
+        log_fn(lvl, sql, elapsed_us, log_ud);
     }
 
     return err;
@@ -1009,6 +1031,8 @@ corm_err_string(corm_err_t err)
 /* Internal: builds the static corm_error_t result on first call per thread.
  * Reuses a thread-local buffer to avoid allocation. */
 static _Thread_local corm_error_t corm_error_storage;
+static _Thread_local char         corm_error_msg_tls[512];
+static _Thread_local char         corm_error_sql_tls[1024];
 
 const corm_error_t*
 corm_get_error(const corm_t* db)
@@ -1018,11 +1042,25 @@ corm_get_error(const corm_t* db)
     }
 
     corm_error_t* e = &corm_error_storage;
+    pthread_mutex_lock((pthread_mutex_t*)&db->backend_lock);
     e->code = db->last_err;
-    e->message = db->err_msg[0] ? db->err_msg : NULL;
-    e->sql = db->last_error_sql;
+    if (db->err_msg[0]) {
+        snprintf(corm_error_msg_tls, sizeof(corm_error_msg_tls), "%s", db->err_msg);
+        e->message = corm_error_msg_tls;
+    } else {
+        corm_error_msg_tls[0] = '\0';
+        e->message = NULL;
+    }
+    if (db->last_error_sql) {
+        snprintf(corm_error_sql_tls, sizeof(corm_error_sql_tls), "%s", db->last_error_sql);
+        e->sql = corm_error_sql_tls;
+    } else {
+        corm_error_sql_tls[0] = '\0';
+        e->sql = NULL;
+    }
     e->backend = db->backend ? db->backend->name : NULL;
     e->os_errno = db->os_errno;
+    pthread_mutex_unlock((pthread_mutex_t*)&db->backend_lock);
     return e;
 }
 
