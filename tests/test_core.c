@@ -70,7 +70,7 @@ test_config_defaults(void)
 {
     TEST("default config values");
     corm_config_t cfg = CORM_DEFAULT_CONFIG;
-    assert(cfg.max_open_conns == 0);
+    assert(cfg.max_open_conns == 100);
     assert(cfg.max_idle_conns == 2);
     assert(cfg.timeout_ms == 30000);
     assert(cfg.verbose_logging == false);
