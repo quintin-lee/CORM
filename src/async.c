@@ -616,8 +616,9 @@ corm_future_free(corm_future_t* future)
         &future->query_copy->conflict_cols,
         &future->query_copy->conflict_action,
         &future->query_copy->returning,
+        &future->query_copy->last_build_sql,
     };
-    strbuf_free_all(sbs, 10);
+    strbuf_free_all(sbs, 11);
     for (int i = 0; i < future->query_copy->set_count; i++) {
         corm_free(future->query_copy->set_items[i].field);
         corm_param_free(&future->query_copy->set_items[i].value);
