@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
+#include <math.h>
 
 /* ── Internal node allocation ── */
 
@@ -440,13 +441,13 @@ corm_expr_is_not_null(corm_expr_t* operand)
 /* ── SQL generation ── */
 
 /* Render a single corm_value_t (either inlined or ?/$N placeholder). */
-static void
+static corm_err_t
 expr_render_value(const corm_value_t* v, corm_strbuf_t* sql, corm_backend_type_t bt, int* param_idx)
 {
     char ph_buf[16];
     if (v->is_null) {
         corm_strbuf_append(sql, "NULL");
-        return;
+        return CORM_OK;
     }
     switch (v->type) {
     case CORM_INT64:
@@ -454,9 +455,15 @@ expr_render_value(const corm_value_t* v, corm_strbuf_t* sql, corm_backend_type_t
         corm_strbuf_appendf(sql, "%" PRId64, v->v.i);
         break;
     case CORM_FLOAT:
+        if (!isfinite(v->v.f)) {
+            return CORM_ERR_TYPE;
+        }
         corm_strbuf_appendf(sql, "%g", (double)v->v.f);
         break;
     case CORM_DOUBLE:
+        if (!isfinite(v->v.f)) {
+            return CORM_ERR_TYPE;
+        }
         corm_strbuf_appendf(sql, "%g", v->v.f);
         break;
     case CORM_BOOL:
@@ -482,6 +489,7 @@ expr_render_value(const corm_value_t* v, corm_strbuf_t* sql, corm_backend_type_t
         corm_strbuf_append(sql, "NULL");
         break;
     }
+    return CORM_OK;
 }
 
 /* Recursive visitor: render expr → sql strbuf with ?/$N placeholders */
@@ -501,16 +509,23 @@ expr_render(
         corm_append_quoted_ident(sql, bt, e->data.col.name);
         break;
     }
-    case CORM_EXPR_LITERAL:
-        expr_render_value(&e->data.lit.value, sql, bt, param_idx);
+    case CORM_EXPR_LITERAL: {
+        corm_err_t err = expr_render_value(&e->data.lit.value, sql, bt, param_idx);
+        if (err) {
+            return err;
+        }
         break;
+    }
     case CORM_EXPR_LIST:
         corm_strbuf_append(sql, "(");
         for (int i = 0; i < e->data.list.count; i++) {
             if (i > 0) {
                 corm_strbuf_append(sql, ", ");
             }
-            expr_render_value(&e->data.list.items[i], sql, bt, param_idx);
+            corm_err_t err = expr_render_value(&e->data.list.items[i], sql, bt, param_idx);
+            if (err) {
+                return err;
+            }
         }
         corm_strbuf_append(sql, ")");
         break;

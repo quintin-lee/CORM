@@ -2,6 +2,7 @@
 #include "corm_pub.h"
 #include <assert.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -721,6 +722,43 @@ test_sec27_sqlite_bind_checks(void)
     printf("PASS\n");
 }
 
+static void
+test_sec28_nonfinite_float_rejection(void)
+{
+    printf("  TEST: [SEC-28] reject non-finite NaN/Inf floats in SQL expr rendering ... ");
+    double bad_vals[3] = {(double)NAN, (double)INFINITY, -(double)INFINITY};
+    for (int i = 0; i < 3; i++) {
+        corm_expr_t*  e = corm_expr_eq(corm_expr_column("score"), corm_expr_double(bad_vals[i]));
+        corm_strbuf_t sql;
+        corm_strbuf_init(&sql);
+        int pi = 0;
+        assert(corm_expr_render(e, &sql, CORM_BACKEND_SQLITE, &pi) == CORM_ERR_TYPE);
+        corm_strbuf_free(&sql);
+        corm_expr_free(e);
+    }
+
+    corm_value_t list_vals[2] = {
+        {.type = CORM_DOUBLE, .v.f = 1.5        },
+        {.type = CORM_FLOAT,  .v.f = (double)NAN},
+    };
+    corm_expr_t*  list_expr = corm_expr_in(corm_expr_column("score"), list_vals, 2);
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    int pi = 0;
+    assert(corm_expr_render(list_expr, &sql, CORM_BACKEND_POSTGRES, &pi) == CORM_ERR_TYPE);
+    corm_strbuf_free(&sql);
+    corm_expr_free(list_expr);
+
+    corm_expr_t* ok_expr = corm_expr_gt(corm_expr_column("score"), corm_expr_double(3.5));
+    corm_strbuf_init(&sql);
+    pi = 0;
+    assert(corm_expr_render(ok_expr, &sql, CORM_BACKEND_SQLITE, &pi) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "3.5") != NULL);
+    corm_strbuf_free(&sql);
+    corm_expr_free(ok_expr);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -743,6 +781,7 @@ main(void)
     test_sec22_dsn_at_password_and_scrub();
     test_sec24_expr_max_depth();
     test_sec27_sqlite_bind_checks();
+    test_sec28_nonfinite_float_rejection();
 
     printf("All security tests passed!\n");
     return 0;
