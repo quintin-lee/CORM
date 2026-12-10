@@ -116,8 +116,10 @@ corm_find(corm_query_t* q, corm_result_t** out)
         return CORM_ERR_NULL;
     }
     q->op = CORM_OP_SELECT;
+    pthread_mutex_lock(&q->db->backend_lock);
     bool use_cache = (q->db->cache != NULL && q->model != NULL && !q->no_cache &&
                       q->db->tx_depth == 0 && q->preload_rel[0] == '\0');
+    pthread_mutex_unlock(&q->db->backend_lock);
     if (use_cache) {
         corm_err_t cerr = corm_cache_query_get(q->db, q, out);
         if (cerr == CORM_OK) {

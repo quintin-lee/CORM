@@ -342,6 +342,7 @@ corm_param_free(corm_value_t* val)
 int corm_expr_bind_params(corm_expr_t* expr, corm_query_t* q);
 
 /* ── Internal query cache hooks ── */
+void       corm_cache_lifecycle_init(corm_cache_t* cache);
 corm_err_t corm_cache_query_get(corm_t* db, const corm_query_t* q, corm_result_t** out);
 void       corm_cache_query_put(corm_t* db, const corm_query_t* q, const corm_result_t* res);
 void       corm_cache_on_table_write(corm_t* db, const char* table_name);

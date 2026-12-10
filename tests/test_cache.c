@@ -377,6 +377,96 @@ test_memory_lru_eviction(void)
     printf("  TEST: memory cache bounded LRU eviction ... PASS\n");
 }
 
+typedef struct {
+    corm_t*       db;
+    corm_model_t* model;
+    corm_cache_t* cache;
+    int           tid;
+} sec43_ctx_t;
+
+static void*
+sec43_worker(void* arg)
+{
+    sec43_ctx_t* ctx = (sec43_ctx_t*)arg;
+    for (int i = 0; i < 30; i++) {
+        corm_query_t*  q = corm_query_new(ctx->db, ctx->model);
+        corm_result_t* r = NULL;
+        (void)corm_find(q, &r);
+        corm_result_release(r);
+        corm_query_free(q);
+
+        if ((ctx->tid + i) % 3 == 0) {
+            corm_query_t* uq = corm_query_new(ctx->db, ctx->model);
+            corm_query_set(uq, "name", (corm_value_t){.type = CORM_TEXT, .v.s = "b"});
+            corm_query_where(uq, "id = ?");
+            corm_query_bind(uq, (corm_value_t){.type = CORM_INT, .v.i = 1});
+            int aff = 0;
+            (void)corm_update(uq, &aff);
+            corm_query_free(uq);
+        } else if ((ctx->tid + i) % 5 == 0) {
+            corm_detach_cache(ctx->db);
+            corm_cache_config_t cfg = CORM_CACHE_DEFAULT_CONFIG;
+            cfg.key_prefix = "sec43";
+            corm_attach_cache(ctx->db, ctx->cache, cfg);
+        }
+    }
+    return NULL;
+}
+
+static void
+test_cache_sec43_concurrency(void)
+{
+    printf("  TEST: [SEC-43] concurrent cache attach/detach, tx dirty_tables, and find ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE sec43_tbl (id INTEGER PRIMARY KEY, name TEXT)") == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO sec43_tbl (id, name) VALUES (1, 'a')") == CORM_OK);
+
+    typedef struct {
+        int   id;
+        char* name;
+    } rec43_t;
+    static corm_field_t f43[] = {
+        {.name = "id",
+         .type = CORM_INT,
+         .offset = 0,
+         .size = sizeof(int),
+         .flags = CORM_FLAG_PRIMARY},
+        {.name = "name", .type = CORM_TEXT, .offset = sizeof(int), .size = sizeof(char*)},
+    };
+    static corm_model_t m43 = {
+        .table_name = "sec43_tbl",
+        .struct_size = sizeof(rec43_t),
+        .fields = f43,
+        .field_count = 2,
+        .primary_key = &f43[0],
+    };
+
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+    corm_cache_config_t cfg = CORM_CACHE_DEFAULT_CONFIG;
+    cfg.key_prefix = "sec43";
+    assert(corm_attach_cache(db, cache, cfg) == CORM_OK);
+
+    /* Concurrent writes & reads during an active transaction + attach/detach */
+    assert(corm_begin(db) == CORM_OK);
+    pthread_t   threads[4];
+    sec43_ctx_t ctxs[4];
+    for (int t = 0; t < 4; t++) {
+        ctxs[t] = (sec43_ctx_t){.db = db, .model = &m43, .cache = cache, .tid = t};
+        assert(pthread_create(&threads[t], NULL, sec43_worker, &ctxs[t]) == 0);
+    }
+    for (int t = 0; t < 4; t++) {
+        pthread_join(threads[t], NULL);
+    }
+    assert(corm_commit(db) == CORM_OK);
+
+    corm_detach_cache(db);
+    corm_cache_close(cache);
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -385,6 +475,7 @@ main(void)
     test_query_caching_and_invalidation();
     test_distributed_locks();
     test_memory_lru_eviction();
+    test_cache_sec43_concurrency();
     printf("\nAll cache & lock tests passed!\n");
     return 0;
 }

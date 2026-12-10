@@ -522,6 +522,51 @@ static const corm_cache_ops_t g_mem_cache_ops = {
     .close = mem_close,
 };
 
+void
+corm_cache_lifecycle_init(corm_cache_t* cache)
+{
+    if (!cache || cache->life_init) {
+        return;
+    }
+    pthread_mutex_init(&cache->life_mu, NULL);
+    pthread_cond_init(&cache->life_cond, NULL);
+    cache->inflight = 0;
+    cache->closing = false;
+    cache->life_init = true;
+}
+
+static bool
+cache_retain(corm_cache_t* cache)
+{
+    if (!cache || !cache->ops) {
+        return false;
+    }
+    if (!cache->life_init) {
+        return true; /* Caller/stack-allocated mock handle */
+    }
+    pthread_mutex_lock(&cache->life_mu);
+    bool ok = !cache->closing;
+    if (ok) {
+        cache->inflight++;
+    }
+    pthread_mutex_unlock(&cache->life_mu);
+    return ok;
+}
+
+static void
+cache_release(corm_cache_t* cache)
+{
+    if (!cache || !cache->life_init) {
+        return;
+    }
+    pthread_mutex_lock(&cache->life_mu);
+    cache->inflight--;
+    if (cache->inflight == 0 && cache->closing) {
+        pthread_cond_broadcast(&cache->life_cond);
+    }
+    pthread_mutex_unlock(&cache->life_mu);
+}
+
 corm_err_t
 corm_cache_memory_open(corm_cache_t** out)
 {
@@ -543,6 +588,7 @@ corm_cache_memory_open(corm_cache_t** out)
     cache->name = "memory";
     cache->ops = &g_mem_cache_ops;
     cache->impl = impl;
+    corm_cache_lifecycle_init(cache);
     *out = cache;
     return CORM_OK;
 }
@@ -555,7 +601,12 @@ corm_cache_ping(corm_cache_t* cache)
     if (!cache || !cache->ops || !cache->ops->ping) {
         return CORM_ERR_NULL;
     }
-    return cache->ops->ping(cache->impl);
+    if (!cache_retain(cache)) {
+        return CORM_ERR_CLOSED;
+    }
+    corm_err_t err = cache->ops->ping(cache->impl);
+    cache_release(cache);
+    return err;
 }
 
 void
@@ -563,6 +614,17 @@ corm_cache_close(corm_cache_t* cache)
 {
     if (!cache) {
         return;
+    }
+    if (cache->life_init) {
+        pthread_mutex_lock(&cache->life_mu);
+        cache->closing = true;
+        while (cache->inflight > 0) {
+            pthread_cond_wait(&cache->life_cond, &cache->life_mu);
+        }
+        pthread_mutex_unlock(&cache->life_mu);
+        pthread_mutex_destroy(&cache->life_mu);
+        pthread_cond_destroy(&cache->life_cond);
+        cache->life_init = false;
     }
     if (cache->ops && cache->ops->close && cache->impl) {
         cache->ops->close(cache->impl);
@@ -578,7 +640,12 @@ corm_cache_get(corm_cache_t* cache, const char* key, void** out_data, size_t* ou
     }
     *out_data = NULL;
     *out_len = 0;
-    return cache->ops->get(cache->impl, key, out_data, out_len);
+    if (!cache_retain(cache)) {
+        return CORM_ERR_CLOSED;
+    }
+    corm_err_t err = cache->ops->get(cache->impl, key, out_data, out_len);
+    cache_release(cache);
+    return err;
 }
 
 corm_err_t
@@ -587,7 +654,12 @@ corm_cache_set(corm_cache_t* cache, const char* key, const void* data, size_t le
     if (!cache || !cache->ops || !cache->ops->set || !key || (len > 0 && !data)) {
         return CORM_ERR_NULL;
     }
-    return cache->ops->set(cache->impl, key, data, len, ttl_ms);
+    if (!cache_retain(cache)) {
+        return CORM_ERR_CLOSED;
+    }
+    corm_err_t err = cache->ops->set(cache->impl, key, data, len, ttl_ms);
+    cache_release(cache);
+    return err;
 }
 
 corm_err_t
@@ -596,7 +668,12 @@ corm_cache_del(corm_cache_t* cache, const char* key)
     if (!cache || !cache->ops || !cache->ops->del || !key) {
         return CORM_ERR_NULL;
     }
-    return cache->ops->del(cache->impl, key);
+    if (!cache_retain(cache)) {
+        return CORM_ERR_CLOSED;
+    }
+    corm_err_t err = cache->ops->del(cache->impl, key);
+    cache_release(cache);
+    return err;
 }
 
 corm_err_t
@@ -611,9 +688,13 @@ corm_lock_acquire(corm_cache_t*      cache,
     if (strlen(key) >= sizeof(out_token->key)) {
         return CORM_ERR_BOUNDS;
     }
+    if (!cache_retain(cache)) {
+        return CORM_ERR_CLOSED;
+    }
     int64_t lease = ttl_ms > 0 ? ttl_ms : 10000;
     char    tok[64];
     if (!generate_lock_token(tok)) {
+        cache_release(cache);
         return CORM_ERR_GENERIC;
     }
     corm_err_t err = cache->ops->lock_acquire(cache->impl, key, tok, lease);
@@ -621,6 +702,7 @@ corm_lock_acquire(corm_cache_t*      cache,
         snprintf(out_token->key, sizeof(out_token->key), "%s", key);
         snprintf(out_token->token, sizeof(out_token->token), "%s", tok);
     }
+    cache_release(cache);
     return err;
 }
 
@@ -631,7 +713,12 @@ corm_lock_release(corm_cache_t* cache, const corm_lock_token_t* token)
         !token->token[0]) {
         return CORM_ERR_NULL;
     }
-    return cache->ops->lock_release(cache->impl, token->key, token->token);
+    if (!cache_retain(cache)) {
+        return CORM_ERR_CLOSED;
+    }
+    corm_err_t err = cache->ops->lock_release(cache->impl, token->key, token->token);
+    cache_release(cache);
+    return err;
 }
 
 corm_err_t
@@ -641,8 +728,13 @@ corm_lock_renew(corm_cache_t* cache, const corm_lock_token_t* token, int64_t ttl
         !token->token[0]) {
         return CORM_ERR_NULL;
     }
-    int64_t lease = ttl_ms > 0 ? ttl_ms : 10000;
-    return cache->ops->lock_renew(cache->impl, token->key, token->token, lease);
+    if (!cache_retain(cache)) {
+        return CORM_ERR_CLOSED;
+    }
+    int64_t    lease = ttl_ms > 0 ? ttl_ms : 10000;
+    corm_err_t err = cache->ops->lock_renew(cache->impl, token->key, token->token, lease);
+    cache_release(cache);
+    return err;
 }
 
 /* ── Binary Result Set Codec ── */
@@ -1296,9 +1388,9 @@ hash_query_sha256(const corm_t* db, const corm_query_t* q, char out_hex[65])
 }
 
 static corm_err_t
-format_ver_key(const corm_t* db, const char* table_name, char* buf, size_t bufsz)
+format_ver_key_prefix(const char* prefix, const char* table_name, char* buf, size_t bufsz)
 {
-    int n = snprintf(buf, bufsz, "%s:ver:%s", db->cache_prefix, table_name);
+    int n = snprintf(buf, bufsz, "%s:ver:%s", prefix, table_name);
     if (n < 0 || (size_t)n >= bufsz) {
         return CORM_ERR_BOUNDS;
     }
@@ -1306,17 +1398,22 @@ format_ver_key(const corm_t* db, const char* table_name, char* buf, size_t bufsz
 }
 
 static corm_err_t
-build_query_cache_key(corm_t* db, const corm_query_t* q, char* key_buf, size_t key_bufsz)
+build_query_cache_key_with(const corm_t*       db,
+                           corm_cache_t*       c,
+                           const char*         prefix,
+                           const corm_query_t* q,
+                           char*               key_buf,
+                           size_t              key_bufsz)
 {
     char       ver_key[256];
-    corm_err_t kerr = format_ver_key(db, q->model->table_name, ver_key, sizeof(ver_key));
+    corm_err_t kerr = format_ver_key_prefix(prefix, q->model->table_name, ver_key, sizeof(ver_key));
     if (kerr != CORM_OK) {
         return kerr;
     }
 
     void*      vdata = NULL;
     size_t     vlen = 0;
-    corm_err_t verr = db->cache->ops->get(db->cache->impl, ver_key, &vdata, &vlen);
+    corm_err_t verr = c->ops->get(c->impl, ver_key, &vdata, &vlen);
     char       ver_str[32] = "0";
     if (verr == CORM_OK && vdata && vlen > 0 && vlen < sizeof(ver_str)) {
         memcpy(ver_str, vdata, vlen);
@@ -1333,17 +1430,33 @@ build_query_cache_key(corm_t* db, const corm_query_t* q, char* key_buf, size_t k
     if (!hash_query_sha256(db, q, qhex)) {
         return CORM_ERR_BOUNDS;
     }
-    int n = snprintf(key_buf,
-                     key_bufsz,
-                     "%s:q:%s:v%s:%s",
-                     db->cache_prefix,
-                     q->model->table_name,
-                     ver_str,
-                     qhex);
+    int n =
+        snprintf(key_buf, key_bufsz, "%s:q:%s:v%s:%s", prefix, q->model->table_name, ver_str, qhex);
     if (n < 0 || (size_t)n >= key_bufsz) {
         return CORM_ERR_BOUNDS;
     }
     return CORM_OK;
+}
+
+static corm_err_t
+cache_invalidate_with_snapshot(corm_cache_t* c,
+                               const char*   prefix,
+                               bool          fail_open,
+                               const char*   table_name)
+{
+    if (!c || !c->ops || !c->ops->incr) {
+        return CORM_OK;
+    }
+    char ver_key[256];
+    if (format_ver_key_prefix(prefix, table_name, ver_key, sizeof(ver_key)) != CORM_OK) {
+        return CORM_ERR_BOUNDS;
+    }
+    int64_t    ver = 0;
+    corm_err_t err = c->ops->incr(c->impl, ver_key, &ver);
+    if (err != CORM_OK && fail_open) {
+        return CORM_OK;
+    }
+    return err;
 }
 
 /* ── DB Attachment & Lifecycle Hooks ── */
@@ -1354,6 +1467,7 @@ corm_attach_cache(corm_t* db, corm_cache_t* cache, corm_cache_config_t cfg)
     if (!db || !cache || !cache->ops) {
         return CORM_ERR_NULL;
     }
+    pthread_mutex_lock(&db->backend_lock);
     db->cache = cache;
     db->cache_cfg = cfg;
     if (db->cache_cfg.default_ttl_ms <= 0) {
@@ -1364,6 +1478,7 @@ corm_attach_cache(corm_t* db, corm_cache_t* cache, corm_cache_config_t cfg)
     }
     const char* pfx = (cfg.key_prefix && cfg.key_prefix[0]) ? cfg.key_prefix : "corm";
     snprintf(db->cache_prefix, sizeof(db->cache_prefix), "%s", pfx);
+    pthread_mutex_unlock(&db->backend_lock);
     return CORM_OK;
 }
 
@@ -1373,8 +1488,10 @@ corm_detach_cache(corm_t* db)
     if (!db) {
         return;
     }
+    pthread_mutex_lock(&db->backend_lock);
     db->cache = NULL;
     corm_cache_on_tx_rollback(db);
+    pthread_mutex_unlock(&db->backend_lock);
 }
 
 corm_err_t
@@ -1383,48 +1500,63 @@ corm_cache_invalidate_table(corm_t* db, const char* table_name)
     if (!db || !table_name) {
         return CORM_ERR_NULL;
     }
-    if (!db->cache || !db->cache->ops || !db->cache->ops->incr) {
+    pthread_mutex_lock(&db->backend_lock);
+    corm_cache_t* c = db->cache;
+    bool          fail_open = db->cache_cfg.fail_open;
+    char          prefix[64];
+    memcpy(prefix, db->cache_prefix, sizeof(prefix));
+    bool retained = cache_retain(c);
+    pthread_mutex_unlock(&db->backend_lock);
+
+    if (!retained) {
         return CORM_OK;
     }
-    char ver_key[256];
-    if (format_ver_key(db, table_name, ver_key, sizeof(ver_key)) != CORM_OK) {
-        return CORM_ERR_BOUNDS;
-    }
-    int64_t    ver = 0;
-    corm_err_t err = db->cache->ops->incr(db->cache->impl, ver_key, &ver);
-    if (err != CORM_OK && db->cache_cfg.fail_open) {
-        return CORM_OK;
-    }
+    corm_err_t err = cache_invalidate_with_snapshot(c, prefix, fail_open, table_name);
+    cache_release(c);
     return err;
 }
 
 corm_err_t
 corm_cache_query_get(corm_t* db, const corm_query_t* q, corm_result_t** out)
 {
-    if (!db || !db->cache || !q || !q->model || !out) {
+    if (!db || !q || !q->model || !out) {
         return CORM_ERR_NOTFOUND;
     }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_cache_t* c = db->cache;
+    bool          fail_open = db->cache_cfg.fail_open;
+    char          prefix[64];
+    memcpy(prefix, db->cache_prefix, sizeof(prefix));
+    bool retained = (c && c->ops && c->ops->get && cache_retain(c));
+    pthread_mutex_unlock(&db->backend_lock);
+
+    if (!retained) {
+        return CORM_ERR_NOTFOUND;
+    }
+
     char       qkey[320];
-    corm_err_t err = build_query_cache_key(db, q, qkey, sizeof(qkey));
+    corm_err_t err = build_query_cache_key_with(db, c, prefix, q, qkey, sizeof(qkey));
     if (err != CORM_OK) {
-        return db->cache_cfg.fail_open ? CORM_ERR_NOTFOUND : err;
+        cache_release(c);
+        return fail_open ? CORM_ERR_NOTFOUND : err;
     }
 
     void*  raw = NULL;
     size_t raw_len = 0;
-    err = db->cache->ops->get(db->cache->impl, qkey, &raw, &raw_len);
+    err = c->ops->get(c->impl, qkey, &raw, &raw_len);
+    cache_release(c);
     if (err != CORM_OK) {
         corm_free(raw);
         if (err == CORM_ERR_NOTFOUND) {
             return CORM_ERR_NOTFOUND;
         }
-        return db->cache_cfg.fail_open ? CORM_ERR_NOTFOUND : err;
+        return fail_open ? CORM_ERR_NOTFOUND : err;
     }
 
     corm_err_t derr = result_decode((const uint8_t*)raw, raw_len, out);
     corm_free(raw);
     if (derr != CORM_OK) {
-        return db->cache_cfg.fail_open ? CORM_ERR_NOTFOUND : derr;
+        return fail_open ? CORM_ERR_NOTFOUND : derr;
     }
     return CORM_OK;
 }
@@ -1432,35 +1564,65 @@ corm_cache_query_get(corm_t* db, const corm_query_t* q, corm_result_t** out)
 void
 corm_cache_query_put(corm_t* db, const corm_query_t* q, const corm_result_t* res)
 {
-    if (!db || !db->cache || !db->cache->ops || !db->cache->ops->set || !q || !q->model || !res) {
+    if (!db || !q || !q->model || !res) {
         return;
     }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_cache_t* c = db->cache;
+    int64_t       ttl_ms = db->cache_cfg.default_ttl_ms;
+    char          prefix[64];
+    memcpy(prefix, db->cache_prefix, sizeof(prefix));
+    bool retained = (c && c->ops && c->ops->get && c->ops->set && cache_retain(c));
+    pthread_mutex_unlock(&db->backend_lock);
+
+    if (!retained) {
+        return;
+    }
+
     char qkey[320];
-    if (build_query_cache_key(db, q, qkey, sizeof(qkey)) != CORM_OK) {
+    if (build_query_cache_key_with(db, c, prefix, q, qkey, sizeof(qkey)) != CORM_OK) {
+        cache_release(c);
         return;
     }
     uint8_t* raw = NULL;
     size_t   raw_len = 0;
     if (!result_encode(res, &raw, &raw_len)) {
+        cache_release(c);
         return;
     }
-    (void)db->cache->ops->set(db->cache->impl, qkey, raw, raw_len, db->cache_cfg.default_ttl_ms);
+    (void)c->ops->set(c->impl, qkey, raw, raw_len, ttl_ms);
     corm_free(raw);
+    cache_release(c);
 }
 
 void
 corm_cache_on_table_write(corm_t* db, const char* table_name)
 {
-    if (!db || !db->cache || !table_name || !table_name[0]) {
+    if (!db || !table_name || !table_name[0]) {
+        return;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    if (!db->cache) {
+        pthread_mutex_unlock(&db->backend_lock);
         return;
     }
     if (db->tx_depth == 0) {
-        (void)corm_cache_invalidate_table(db, table_name);
+        corm_cache_t* c = db->cache;
+        bool          fail_open = db->cache_cfg.fail_open;
+        char          prefix[64];
+        memcpy(prefix, db->cache_prefix, sizeof(prefix));
+        bool retained = cache_retain(c);
+        pthread_mutex_unlock(&db->backend_lock);
+        if (retained) {
+            (void)cache_invalidate_with_snapshot(c, prefix, fail_open, table_name);
+            cache_release(c);
+        }
         return;
     }
     /* Defer invalidation until outer transaction commits */
     for (int i = 0; i < db->cache_dirty_count; i++) {
         if (strcmp(db->cache_dirty_tables[i], table_name) == 0) {
+            pthread_mutex_unlock(&db->backend_lock);
             return;
         }
     }
@@ -1468,6 +1630,7 @@ corm_cache_on_table_write(corm_t* db, const char* table_name)
         int    ncap = db->cache_dirty_cap == 0 ? 4 : db->cache_dirty_cap * 2;
         char** next = (char**)corm_realloc(db->cache_dirty_tables, (size_t)ncap * sizeof(char*));
         if (!next) {
+            pthread_mutex_unlock(&db->backend_lock);
             return;
         }
         db->cache_dirty_tables = next;
@@ -1477,6 +1640,7 @@ corm_cache_on_table_write(corm_t* db, const char* table_name)
     if (copy) {
         db->cache_dirty_tables[db->cache_dirty_count++] = copy;
     }
+    pthread_mutex_unlock(&db->backend_lock);
 }
 
 void
@@ -1485,13 +1649,29 @@ corm_cache_on_tx_commit(corm_t* db)
     if (!db) {
         return;
     }
-    for (int i = 0; i < db->cache_dirty_count; i++) {
-        if (db->cache) {
-            (void)corm_cache_invalidate_table(db, db->cache_dirty_tables[i]);
-        }
-        corm_free(db->cache_dirty_tables[i]);
-    }
+    pthread_mutex_lock(&db->backend_lock);
+    char** dirty = db->cache_dirty_tables;
+    int    dirty_count = db->cache_dirty_count;
+    db->cache_dirty_tables = NULL;
     db->cache_dirty_count = 0;
+    db->cache_dirty_cap = 0;
+    corm_cache_t* c = db->cache;
+    bool          fail_open = db->cache_cfg.fail_open;
+    char          prefix[64];
+    memcpy(prefix, db->cache_prefix, sizeof(prefix));
+    bool retained = cache_retain(c);
+    pthread_mutex_unlock(&db->backend_lock);
+
+    for (int i = 0; i < dirty_count; i++) {
+        if (retained && dirty[i]) {
+            (void)cache_invalidate_with_snapshot(c, prefix, fail_open, dirty[i]);
+        }
+        corm_free(dirty[i]);
+    }
+    corm_free(dirty);
+    if (retained) {
+        cache_release(c);
+    }
 }
 
 void
@@ -1500,8 +1680,10 @@ corm_cache_on_tx_rollback(corm_t* db)
     if (!db) {
         return;
     }
+    pthread_mutex_lock(&db->backend_lock);
     for (int i = 0; i < db->cache_dirty_count; i++) {
         corm_free(db->cache_dirty_tables[i]);
     }
     db->cache_dirty_count = 0;
+    pthread_mutex_unlock(&db->backend_lock);
 }

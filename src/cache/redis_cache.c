@@ -484,6 +484,7 @@ corm_cache_redis_open(const char* dsn, corm_cache_t** out)
     cache->name = "redis";
     cache->ops = &g_redis_cache_ops;
     cache->impl = rc;
+    corm_cache_lifecycle_init(cache);
     *out = cache;
     return CORM_OK;
 }

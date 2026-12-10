@@ -3,6 +3,7 @@
 
 #include "result.h"
 #include "types.h"
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -47,6 +48,11 @@ typedef struct corm_cache {
     const char*             name;
     const corm_cache_ops_t* ops;
     void*                   impl;
+    bool                    life_init; /**< True when initialized by corm_cache_*_open */
+    bool                    closing;   /**< Set by corm_cache_close to drain in-flight ops */
+    int                     inflight;  /**< Active cache operations retaining this handle */
+    pthread_mutex_t         life_mu;
+    pthread_cond_t          life_cond;
 } corm_cache_t;
 
 /* ── Cache & Lock Provider Lifecycle ── */
