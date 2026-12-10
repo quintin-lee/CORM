@@ -1484,6 +1484,42 @@ test_sec45_fail_closed_where_builder(void)
     printf("PASS\n");
 }
 
+static void
+test_sec46_mongo_fail_closed_filter(void)
+{
+    printf("  TEST: [SEC-46] MongoDB fail-closed filter validation ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    /* Query with build_err must fail closed even without raw SQL WHERE */
+    corm_query_t* q_err = corm_query_new(db, NULL);
+    corm_query_where_null(q_err, "bad id");
+    assert(q_err->build_err == CORM_ERR_TYPE);
+    assert(corm_mongo_validate_filter_query(db, q_err) == CORM_ERR_TYPE);
+    corm_query_free(q_err);
+
+    /* Query with BOTH expr_where and raw SQL where must NOT silently drop raw WHERE */
+    corm_query_t* q_mix = corm_query_new(db, NULL);
+    corm_expr_t*  eq = corm_expr_eq(corm_expr_column("age"), corm_expr_int(42));
+    assert(eq != NULL);
+    corm_query_where_expr(q_mix, eq);
+    corm_query_where(q_mix, "role = ?");
+    assert(corm_mongo_validate_filter_query(db, q_mix) == CORM_ERR_UNSUPPORTED);
+    corm_query_free(q_mix);
+
+    /* Valid expr_where-only query succeeds */
+    corm_query_t* q_ok = corm_query_new(db, NULL);
+    corm_expr_t*  eq2 = corm_expr_eq(corm_expr_column("age"), corm_expr_int(42));
+    assert(eq2 != NULL);
+    corm_query_where_expr(q_ok, eq2);
+    assert(corm_mongo_validate_filter_query(db, q_ok) == CORM_OK);
+    corm_query_free(q_ok);
+
+    assert(corm_mongo_validate_filter_query(NULL, NULL) == CORM_OK);
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1518,6 +1554,7 @@ main(void)
     test_sec42_shared_handle_concurrency();
     test_sec44_backend_blob_bounds();
     test_sec45_fail_closed_where_builder();
+    test_sec46_mongo_fail_closed_filter();
 
     printf("All security tests passed!\n");
     return 0;

@@ -54,6 +54,35 @@ corm_mongo_like_to_regex(const char* pattern, corm_strbuf_t* out)
     return CORM_OK;
 }
 
+corm_err_t
+corm_mongo_validate_filter_query(corm_t* db, const corm_query_t* q)
+{
+    if (!q) {
+        return CORM_OK;
+    }
+    if (q->build_err != CORM_OK) {
+        if (db) {
+            corm_set_err_msg(db, "MongoDB query has predicate build error");
+        }
+        return q->build_err;
+    }
+    if (q->joins.len > 0 || q->having.len > 0 || q->group.len > 0) {
+        if (db) {
+            corm_set_err_msg(db, "MongoDB backend does not support SQL JOIN/GROUP/HAVING");
+        }
+        return CORM_ERR_UNSUPPORTED;
+    }
+    if (q->where.len > 0) {
+        if (db) {
+            corm_set_err_msg(db,
+                             "MongoDB backend requires expression-tree WHERE "
+                             "(corm_query_where_expr)");
+        }
+        return CORM_ERR_UNSUPPORTED;
+    }
+    return CORM_OK;
+}
+
 #ifdef CORM_HAVE_MONGODB
 
 static pthread_once_t g_mongo_once = PTHREAD_ONCE_INIT;
@@ -319,7 +348,7 @@ static corm_err_t
 mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out, int depth)
 {
     if (!e) {
-        return CORM_OK;
+        return CORM_ERR_NULL;
     }
     if (depth > CORM_EXPR_MAX_DEPTH) {
         corm_set_err_msg(db, "MongoDB expression nesting exceeds maximum depth");
@@ -502,16 +531,10 @@ mongo_build_filter(corm_t* db, const corm_query_t* q, bson_t* filter)
     if (!q) {
         return CORM_OK;
     }
-    if (q->joins.len > 0 || q->having.len > 0 || q->group.len > 0) {
-        corm_set_err_msg(db, "MongoDB backend does not support SQL JOIN/GROUP/HAVING");
+    corm_err_t verr = corm_mongo_validate_filter_query(db, q);
+    if (verr != CORM_OK) {
         bson_destroy(filter);
-        return CORM_ERR_UNSUPPORTED;
-    }
-    if (q->where.len > 0 && !q->expr_where) {
-        corm_set_err_msg(db,
-                         "MongoDB backend requires expression-tree WHERE (corm_query_where_expr)");
-        bson_destroy(filter);
-        return CORM_ERR_UNSUPPORTED;
+        return verr;
     }
 
     const char* sd_field = NULL;

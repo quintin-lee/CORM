@@ -284,6 +284,7 @@ corm_err_t corm_pg_build_conninfo(
     const char* dsn, char* conninfo, size_t conninfo_sz, char* err_buf, size_t err_buf_sz);
 
 corm_err_t corm_mongo_like_to_regex(const char* pattern, corm_strbuf_t* out);
+corm_err_t corm_mongo_validate_filter_query(corm_t* db, const corm_query_t* q);
 
 /** Deep-copy string/blob ownership into val. On OOM, clears borrowed pointers
  *  and marks val->is_null = true so cleanup never frees caller-owned memory. */
