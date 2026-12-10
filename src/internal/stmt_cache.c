@@ -94,7 +94,11 @@ lru_move_to_head(corm_stmt_cache_t* cache, corm_stmt_entry_t* entry)
 corm_err_t
 corm_stmt_cache_create(size_t capacity, corm_stmt_cache_t** out_cache)
 {
-    if (!out_cache || capacity == 0) {
+    if (!out_cache) {
+        return CORM_ERR_NULL;
+    }
+    *out_cache = NULL;
+    if (capacity == 0) {
         return CORM_ERR_NULL;
     }
     corm_stmt_cache_t* cache = calloc(1, sizeof(corm_stmt_cache_t));
@@ -103,7 +107,10 @@ corm_stmt_cache_create(size_t capacity, corm_stmt_cache_t** out_cache)
     }
 
     cache->capacity = capacity;
-    pthread_mutex_init(&cache->lock, NULL);
+    if (pthread_mutex_init(&cache->lock, NULL) != 0) {
+        free(cache);
+        return CORM_ERR_NOMEM;
+    }
     *out_cache = cache;
     return CORM_OK;
 }
@@ -143,27 +150,26 @@ corm_stmt_cache_put(corm_stmt_cache_t* cache, const char* sql, void* stmt)
 
     pthread_mutex_lock(&cache->lock);
 
-    // Check if exists
-    void* existing = corm_stmt_cache_get_unlocked(cache, sql);
+    if (cache->capacity == 0) {
+        pthread_mutex_unlock(&cache->lock);
+        return CORM_ERR_BOUNDS;
+    }
+
+    /* Update existing key cleanly without leaking old or new stmt. */
+    corm_stmt_entry_t* existing = hash_find(cache, sql);
     if (existing) {
+        lru_move_to_head(cache, existing);
+        if (existing->stmt != stmt) {
+            if (cache->entry_destroy_fn && existing->stmt) {
+                cache->entry_destroy_fn(existing->stmt);
+            }
+            existing->stmt = stmt;
+        }
         pthread_mutex_unlock(&cache->lock);
         return CORM_OK;
     }
 
-    // Evict tail if full
-    if (cache->size >= cache->capacity && cache->tail) {
-        corm_stmt_entry_t* evict = cache->tail;
-        lru_unlink(cache, evict);
-        hash_remove(cache, evict);
-
-        if (cache->entry_destroy_fn && evict->stmt) {
-            cache->entry_destroy_fn(evict->stmt);
-        }
-        free(evict->sql);
-        free(evict);
-        cache->size--;
-    }
-
+    /* Allocate before eviction so OOM leaves existing entries intact. */
     corm_stmt_entry_t* entry = calloc(1, sizeof(corm_stmt_entry_t));
     if (!entry) {
         pthread_mutex_unlock(&cache->lock);
@@ -177,6 +183,20 @@ corm_stmt_cache_put(corm_stmt_cache_t* cache, const char* sql, void* stmt)
         return CORM_ERR_NOMEM;
     }
     entry->stmt = stmt;
+
+    /* Evict tail if full */
+    while (cache->size >= cache->capacity && cache->tail) {
+        corm_stmt_entry_t* evict = cache->tail;
+        lru_unlink(cache, evict);
+        hash_remove(cache, evict);
+
+        if (cache->entry_destroy_fn && evict->stmt) {
+            cache->entry_destroy_fn(evict->stmt);
+        }
+        free(evict->sql);
+        free(evict);
+        cache->size--;
+    }
 
     /* Insert at LRU head */
     entry->next = cache->head;
@@ -239,10 +259,15 @@ corm_stmt_cache_destroy(corm_stmt_cache_t* cache)
     }
     pthread_mutex_lock(&cache->lock);
     corm_stmt_entry_t* curr = cache->head;
+    void (*destroy_fn)(void*) = cache->entry_destroy_fn;
+    cache->head = NULL;
+    cache->tail = NULL;
+    cache->size = 0;
+    memset(cache->buckets, 0, sizeof(cache->buckets));
     while (curr) {
         corm_stmt_entry_t* next = curr->next;
-        if (cache->entry_destroy_fn && curr->stmt) {
-            cache->entry_destroy_fn(curr->stmt);
+        if (destroy_fn && curr->stmt) {
+            destroy_fn(curr->stmt);
         }
         free(curr->sql);
         free(curr);

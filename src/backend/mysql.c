@@ -516,21 +516,8 @@ mysql_bind_params(corm_value_t* params, int param_count, MYSQL_BIND** out_bind)
 }
 
 static corm_err_t
-mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
+mysql_get_or_prepare_stmt(corm_t* db, MYSQL* handle, const char* sql, MYSQL_STMT** out_stmt)
 {
-    MYSQL* handle = (MYSQL*)db->conn;
-
-    if (param_count == 0) {
-        if (mysql_query(handle, sql) != 0) {
-            corm_set_err_msg(db, "%s", mysql_error(handle));
-            return CORM_ERR_BACKEND;
-        }
-        db->last_insert_id_val = (int64_t)mysql_insert_id(handle);
-        db->rows_affected_val = (int)mysql_affected_rows(handle);
-        return CORM_OK;
-    }
-
-    /* Check statement cache */
     MYSQL_STMT* stmt = (MYSQL_STMT*)corm_stmt_cache_get(db->stmt_cache, sql);
     if (!stmt) {
         stmt = mysql_stmt_init(handle);
@@ -545,7 +532,36 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
             return CORM_ERR_BACKEND;
         }
 
-        corm_stmt_cache_put(db->stmt_cache, sql, stmt);
+        corm_err_t cerr = corm_stmt_cache_put(db->stmt_cache, sql, stmt);
+        if (cerr != CORM_OK) {
+            mysql_stmt_close(stmt);
+            corm_set_err_msg(db, "Failed to cache prepared statement");
+            return cerr == CORM_ERR_NOMEM ? CORM_ERR_NOMEM : CORM_ERR_BACKEND;
+        }
+    }
+    *out_stmt = stmt;
+    return CORM_OK;
+}
+
+static corm_err_t
+mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
+{
+    MYSQL* handle = (MYSQL*)db->conn;
+
+    if (param_count == 0) {
+        if (mysql_query(handle, sql) != 0) {
+            corm_set_err_msg(db, "%s", mysql_error(handle));
+            return CORM_ERR_BACKEND;
+        }
+        db->last_insert_id_val = (int64_t)mysql_insert_id(handle);
+        db->rows_affected_val = (int)mysql_affected_rows(handle);
+        return CORM_OK;
+    }
+
+    MYSQL_STMT* stmt = NULL;
+    corm_err_t  perr = mysql_get_or_prepare_stmt(db, handle, sql, &stmt);
+    if (perr != CORM_OK) {
+        return perr;
     }
 
     unsigned long expected = mysql_stmt_param_count(stmt);
@@ -695,21 +711,10 @@ mysql_stmt_query(corm_t*         db,
                  int             param_count,
                  corm_result_t** out)
 {
-    MYSQL_STMT* stmt = (MYSQL_STMT*)corm_stmt_cache_get(db->stmt_cache, sql);
-    if (!stmt) {
-        stmt = mysql_stmt_init(handle);
-        if (!stmt) {
-            corm_set_err_msg(db, "mysql_stmt_init failed");
-            return CORM_ERR_NOMEM;
-        }
-
-        if (mysql_stmt_prepare(stmt, sql, (unsigned long)strlen(sql)) != 0) {
-            corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-            mysql_stmt_close(stmt);
-            return CORM_ERR_BACKEND;
-        }
-
-        corm_stmt_cache_put(db->stmt_cache, sql, stmt);
+    MYSQL_STMT* stmt = NULL;
+    corm_err_t  perr = mysql_get_or_prepare_stmt(db, handle, sql, &stmt);
+    if (perr != CORM_OK) {
+        return perr;
     }
 
     unsigned long expected = mysql_stmt_param_count(stmt);

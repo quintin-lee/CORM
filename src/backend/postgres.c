@@ -264,20 +264,27 @@ typedef struct {
 static _Atomic uint64_t g_pg_stmt_seq = 0;
 
 static void
+pg_deallocate_stmt_name(PGconn* conn, const char* name)
+{
+    if (conn && name && PQstatus(conn) == CONNECTION_OK &&
+        PQtransactionStatus(conn) != PQTRANS_INERROR) {
+        char dealloc[96];
+        snprintf(dealloc, sizeof(dealloc), "DEALLOCATE %s", name);
+        PGresult* dr = PQexec(conn, dealloc);
+        if (dr) {
+            PQclear(dr);
+        }
+    }
+}
+
+static void
 pg_destroy_cached_stmt(void* p)
 {
     pg_cached_stmt_t* entry = (pg_cached_stmt_t*)p;
     if (!entry) {
         return;
     }
-    if (entry->conn && entry->name && PQstatus(entry->conn) == CONNECTION_OK) {
-        char dealloc[96];
-        snprintf(dealloc, sizeof(dealloc), "DEALLOCATE %s", entry->name);
-        PGresult* dr = PQexec(entry->conn, dealloc);
-        if (dr) {
-            PQclear(dr);
-        }
-    }
+    pg_deallocate_stmt_name(entry->conn, entry->name);
     corm_free(entry->name);
     corm_free(entry);
 }
@@ -308,12 +315,14 @@ pg_get_or_prepare_stmt(
 
     pg_cached_stmt_t* entry = (pg_cached_stmt_t*)corm_malloc(sizeof(pg_cached_stmt_t));
     if (!entry) {
+        pg_deallocate_stmt_name(handle, stmt_name);
         return CORM_ERR_NOMEM;
     }
     entry->conn = handle;
     entry->name = corm_strdup(stmt_name);
     if (!entry->name) {
         corm_free(entry);
+        pg_deallocate_stmt_name(handle, stmt_name);
         return CORM_ERR_NOMEM;
     }
 

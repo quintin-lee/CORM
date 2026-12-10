@@ -95,7 +95,12 @@ sqlite_get_stmt(corm_t* db, sqlite3* handle, const char* sql)
         corm_set_err_msg(db, "%s", sqlite3_errmsg(handle));
         return NULL;
     }
-    corm_stmt_cache_put(db->stmt_cache, sql, stmt);
+    corm_err_t cerr = corm_stmt_cache_put(db->stmt_cache, sql, stmt);
+    if (cerr != CORM_OK) {
+        sqlite3_finalize(stmt);
+        corm_set_err_msg(db, "Failed to cache prepared statement");
+        return NULL;
+    }
     return stmt;
 }
 
