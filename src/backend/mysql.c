@@ -13,6 +13,31 @@
 
 /* ── MySQL backend ── */
 
+corm_err_t
+corm_mysql_escape_ident(const char* name, char* out, size_t out_sz)
+{
+    if (!name || !out) {
+        return CORM_ERR_NULL;
+    }
+    if (!name[0] || out_sz == 0) {
+        return CORM_ERR_BOUNDS;
+    }
+    size_t j = 0;
+    for (const char* p = name; *p; p++) {
+        size_t need = (*p == '`') ? 2 : 1;
+        if (j + need >= out_sz) {
+            out[0] = '\0';
+            return CORM_ERR_BOUNDS;
+        }
+        if (*p == '`') {
+            out[j++] = '`';
+        }
+        out[j++] = *p;
+    }
+    out[j] = '\0';
+    return CORM_OK;
+}
+
 #ifdef CORM_HAVE_MYSQL
 
 /* Adapter matching corm_stmt_cache destroy_fn signature; all call sites
@@ -746,19 +771,23 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
     if (!table_name) {
         return CORM_ERR_NULL;
     }
-
-    /* mysql_real_escape_string can double every byte; escaped[256] fits
-     * names up to 127 chars plus the NUL. */
-    size_t name_len = strlen(table_name);
-    if (name_len > 127) {
-        corm_set_err_msg(db, "table name too long (%zu bytes)", name_len);
-        return CORM_ERR_BOUNDS;
+    if (!corm_is_valid_identifier(table_name)) {
+        corm_set_err_msg(db, "invalid table identifier");
+        return CORM_ERR_TYPE;
     }
-    char escaped[256];
-    mysql_real_escape_string(handle, escaped, table_name, (unsigned long)name_len);
+
+    char       escaped[256];
+    corm_err_t eerr = corm_mysql_escape_ident(table_name, escaped, sizeof(escaped));
+    if (eerr != CORM_OK) {
+        corm_set_err_msg(db, "table name too long");
+        return eerr;
+    }
 
     char sql[512];
-    snprintf(sql, sizeof(sql), "SHOW COLUMNS FROM `%s`", escaped);
+    int  sn = snprintf(sql, sizeof(sql), "SHOW COLUMNS FROM `%s`", escaped);
+    if (sn < 0 || (size_t)sn >= sizeof(sql)) {
+        return CORM_ERR_BOUNDS;
+    }
 
     if (mysql_query(handle, sql) != 0) {
         corm_set_err_msg(db, "%s", mysql_error(handle));
@@ -816,17 +845,23 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
     if (!table_name || !out || !count) {
         return CORM_ERR_NULL;
     }
-
-    size_t name_len = strlen(table_name);
-    if (name_len > 127) {
-        corm_set_err_msg(db, "table name too long (%zu bytes)", name_len);
-        return CORM_ERR_BOUNDS;
+    if (!corm_is_valid_identifier(table_name)) {
+        corm_set_err_msg(db, "invalid table identifier");
+        return CORM_ERR_TYPE;
     }
-    char escaped[256];
-    mysql_real_escape_string(handle, escaped, table_name, (unsigned long)name_len);
+
+    char       escaped[256];
+    corm_err_t eerr = corm_mysql_escape_ident(table_name, escaped, sizeof(escaped));
+    if (eerr != CORM_OK) {
+        corm_set_err_msg(db, "table name too long");
+        return eerr;
+    }
 
     char sql[512];
-    snprintf(sql, sizeof(sql), "SHOW INDEX FROM `%s`", escaped);
+    int  sn = snprintf(sql, sizeof(sql), "SHOW INDEX FROM `%s`", escaped);
+    if (sn < 0 || (size_t)sn >= sizeof(sql)) {
+        return CORM_ERR_BOUNDS;
+    }
 
     if (mysql_query(handle, sql) != 0) {
         corm_set_err_msg(db, "%s", mysql_error(handle));

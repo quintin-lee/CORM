@@ -415,6 +415,10 @@ if(CORM_BUILD_TESTS)
         set_target_properties(test_async PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         add_test(NAME test_async COMMAND test_async)
 
+        add_executable(test_security tests/test_security.c)
+        target_link_libraries(test_security corm ${CORM_EXTRA_LIBS} pthread)
+        add_test(NAME test_security COMMAND test_security)
+
 # ── Code generator tests ──
 add_executable(test_corm_gen tests/test_corm_gen.c)
 target_compile_definitions(test_corm_gen PRIVATE CORM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
