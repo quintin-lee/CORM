@@ -205,14 +205,16 @@ Assembles SQL from fragments stored in `corm_strbuf_t` members:
 
 Provides backend-specific SQL fragments:
 
-| Function | SQLite | MySQL | PostgreSQL |
-|---|---|---|---|
-| `corm_dialect_quote()` | `"` | `` ` `` | `"` |
-| `corm_dialect_placeholder_str()` | `?` | `?` | `$n` |
-| `corm_dialect_autoinc()` | `INTEGER PRIMARY KEY AUTOINCREMENT` | `AUTO_INCREMENT` | `SERIAL PRIMARY KEY` |
-| (inlined in `builder.c`) | `LIMIT %d OFFSET %d` (all backends use literal integers; no standalone dialect helper) | | |
-| `corm_dialect_if_not_exists()` | `IF NOT EXISTS` (all) | `IF NOT EXISTS` (all) | `IF NOT EXISTS` (all) |
-| `corm_dialect_type_name_str()` | INTEGER/REAL/TEXT/BLOB | INT/BIGINT/FLOAT/VARCHAR(n)/TEXT/BLOB/TINYINT(1)/DATETIME/JSON | INTEGER/BIGINT/REAL/DOUBLE PRECISION/VARCHAR(n)/TEXT/BYTEA/BOOLEAN/TIMESTAMP/JSONB |
+| Function | SQLite | MySQL | PostgreSQL | MongoDB |
+|---|---|---|---|---|
+| `corm_dialect_quote()` | `"` | `` ` `` | `"` | (empty — not used) |
+| `corm_dialect_placeholder_str()` | `?` | `?` | `$n` | n/a (structured hooks) |
+| `corm_dialect_autoinc()` | `INTEGER PRIMARY KEY AUTOINCREMENT` | `INTEGER AUTO_INCREMENT` | `BIGSERIAL PRIMARY KEY` | (empty — not used) |
+| (inlined in `builder.c`) | `LIMIT %d OFFSET %d` (all backends use literal integers; no standalone dialect helper) | | | n/a |
+| `corm_dialect_if_not_exists()` | `IF NOT EXISTS` | `IF NOT EXISTS` | `IF NOT EXISTS` | n/a (no DDL) |
+| `corm_dialect_type_name_str()` | INTEGER/REAL/TEXT/BLOB/DATETIME | INT/BIGINT/FLOAT/DOUBLE/VARCHAR(n)/TEXT/BLOB/TINYINT(1)/DATETIME/JSON | INTEGER/BIGINT/REAL/DOUBLE PRECISION/VARCHAR(n)/TEXT/BYTEA/BOOLEAN/TIMESTAMP/JSONB | n/a (BSON types below) |
+
+The full per-field mapping for all 11 `corm_field_type_t` values (including `CORM_JSONB`) is in README.md §"Supported Types". MongoDB uses structured BSON hooks rather than SQL DDL: values are stored as BSON int64 (`CORM_INT`/`CORM_INT64`/`CORM_DATETIME`), double (`CORM_FLOAT`/`CORM_DOUBLE`), bool, UTF-8 string (`CORM_STRING`/`CORM_TEXT`/`CORM_JSON`/`CORM_JSONB`), or binary (`CORM_BLOB`) — see `src/backend/mongodb.c:485` and `src/backend/mongodb.c:1120`. On read, SQL backends infer `corm_value_t.type`: SQLite/MySQL return `CORM_INT64` for BOOL columns, and JSON/JSONB returns as `CORM_JSON` (PostgreSQL/MySQL) or `CORM_TEXT` (SQLite).
 
 ### 7. Backend Vtable Pattern
 
