@@ -42,6 +42,60 @@ corm_value_equal(const corm_value_t* a, const corm_value_t* b)
     }
 }
 
+/** Validate union payload compatibility before coercing a preload join key to
+ *  target_type. Prevents interpreting integers as pointers (or pointers as ints)
+ *  across SQLite dynamic typing or mismatched relation schemas. */
+static bool
+preload_coerce_key(const corm_value_t* src, corm_field_type_t target_type, corm_value_t* dst)
+{
+    if (!src || !dst || src->is_null) {
+        return false;
+    }
+    memset(dst, 0, sizeof(*dst));
+    dst->type = target_type;
+    dst->is_null = false;
+
+    bool src_int = (src->type == CORM_INT || src->type == CORM_INT64 || src->type == CORM_DATETIME);
+    bool dst_int =
+        (target_type == CORM_INT || target_type == CORM_INT64 || target_type == CORM_DATETIME);
+    bool src_str = (src->type == CORM_STRING || src->type == CORM_TEXT || src->type == CORM_JSON ||
+                    src->type == CORM_JSONB);
+    bool dst_str = (target_type == CORM_STRING || target_type == CORM_TEXT ||
+                    target_type == CORM_JSON || target_type == CORM_JSONB);
+    bool src_flt = (src->type == CORM_FLOAT || src->type == CORM_DOUBLE);
+    bool dst_flt = (target_type == CORM_FLOAT || target_type == CORM_DOUBLE);
+
+    if (src_int && dst_int) {
+        dst->v.i = src->v.i;
+        return true;
+    }
+    if (src->type == CORM_BOOL && dst_int) {
+        dst->v.i = src->v.b ? 1 : 0;
+        return true;
+    }
+    if (src_int && target_type == CORM_BOOL) {
+        dst->v.b = (src->v.i != 0);
+        return true;
+    }
+    if (src->type == CORM_BOOL && target_type == CORM_BOOL) {
+        dst->v.b = src->v.b;
+        return true;
+    }
+    if (src_flt && dst_flt) {
+        dst->v.f = src->v.f;
+        return true;
+    }
+    if (src_str && dst_str) {
+        dst->v.s = src->v.s;
+        return true;
+    }
+    if (src->type == CORM_BLOB && target_type == CORM_BLOB) {
+        dst->v.blob = src->v.blob;
+        return true;
+    }
+    return false;
+}
+
 /* ── Execution ── */
 
 static corm_err_t
@@ -142,9 +196,19 @@ corm_find(corm_query_t* q, corm_result_t** out)
                         if (pk_val->is_null) {
                             continue;
                         }
+                        corm_value_t coerced;
+                        if (!preload_coerce_key(pk_val, target_match_field->type, &coerced)) {
+                            for (int k = 0; k < pk_count; k++) {
+                                corm_param_free(&pk_vals[k]);
+                            }
+                            corm_free(pk_vals);
+                            corm_result_release(result);
+                            *out = NULL;
+                            return CORM_ERR_TYPE;
+                        }
                         int found = 0;
                         for (int k = 0; k < pk_count; k++) {
-                            if (corm_value_equal(&pk_vals[k], pk_val)) {
+                            if (corm_value_equal(&pk_vals[k], &coerced)) {
                                 found = 1;
                                 break;
                             }
@@ -163,9 +227,16 @@ corm_find(corm_query_t* q, corm_result_t** out)
                                 }
                                 pk_vals = tmp;
                             }
-                            pk_vals[pk_count] = *pk_val;
-                            pk_vals[pk_count].type = target_match_field->type;
-                            corm_param_deep_copy(&pk_vals[pk_count]);
+                            pk_vals[pk_count] = coerced;
+                            if (!corm_param_deep_copy(&pk_vals[pk_count])) {
+                                for (int k = 0; k < pk_count; k++) {
+                                    corm_param_free(&pk_vals[k]);
+                                }
+                                corm_free(pk_vals);
+                                corm_result_release(result);
+                                *out = NULL;
+                                return CORM_ERR_NOMEM;
+                            }
                             pk_count++;
                         }
                     }

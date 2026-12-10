@@ -891,6 +891,140 @@ test_sec30_result_decode_zero_cols(void)
     printf("PASS\n");
 }
 
+static void
+test_sec31_preload_union_type_confusion(void)
+{
+    printf("  TEST: [SEC-31] preload union type confusion guard ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE sec31_parents (id INTEGER PRIMARY KEY)") == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE sec31_children (id INTEGER PRIMARY KEY, pid TEXT)") ==
+           CORM_OK);
+    /* Parent id = 0x41414141 (invalid pointer if confused with TEXT) */
+    assert(corm_exec(db, "INSERT INTO sec31_parents (id) VALUES (1094795585)") == CORM_OK);
+
+    typedef struct {
+        int64_t id;
+    } p31_t;
+    typedef struct {
+        int   id;
+        char* pid;
+    } c31_t;
+
+    static corm_field_t pf31[] = {
+        {.name = "id",
+         .type = CORM_INT64,
+         .offset = 0,
+         .size = sizeof(int64_t),
+         .flags = CORM_FLAG_PRIMARY},
+    };
+    static corm_relation_t pr31[] = {
+        {.name = "children",
+         .type = CORM_REL_HAS_MANY,
+         .target_table = "sec31_children",
+         .foreign_key = "pid"},
+    };
+    static corm_model_t pm31 = {
+        .table_name = "sec31_parents",
+        .struct_size = sizeof(p31_t),
+        .fields = pf31,
+        .field_count = 1,
+        .primary_key = &pf31[0],
+        .relations = pr31,
+        .relation_count = 1,
+    };
+
+    static corm_field_t cf31[] = {
+        {.name = "id",
+         .type = CORM_INT,
+         .offset = 0,
+         .size = sizeof(int),
+         .flags = CORM_FLAG_PRIMARY                                                             },
+        {.name = "pid", .type = CORM_TEXT, .offset = offsetof(c31_t, pid), .size = sizeof(char*)},
+    };
+    static corm_model_t cm31 = {
+        .table_name = "sec31_children",
+        .struct_size = sizeof(c31_t),
+        .fields = cf31,
+        .field_count = 2,
+        .primary_key = &cf31[0],
+    };
+    assert(corm_register_model(db, &pm31) == CORM_OK);
+    assert(corm_register_model(db, &cm31) == CORM_OK);
+
+    corm_query_t* q = corm_query_new(db, &pm31);
+    corm_query_preload(q, "children");
+    corm_result_t* res = NULL;
+    assert(corm_find(q, &res) == CORM_ERR_TYPE);
+    assert(res == NULL);
+    corm_query_free(q);
+
+    /* Reverse: TEXT parent key into INT64 target column must fail with CORM_ERR_TYPE */
+    assert(corm_exec(db, "CREATE TABLE sec31_str_parents (id TEXT PRIMARY KEY)") == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE sec31_int_children (id INTEGER PRIMARY KEY, pid INTEGER)") ==
+           CORM_OK);
+    assert(corm_exec(db, "INSERT INTO sec31_str_parents (id) VALUES ('not_an_int')") == CORM_OK);
+
+    typedef struct {
+        char* id;
+    } sp31_t;
+    typedef struct {
+        int     id;
+        int64_t pid;
+    } ic31_t;
+    static corm_field_t spf31[] = {
+        {.name = "id",
+         .type = CORM_TEXT,
+         .offset = 0,
+         .size = sizeof(char*),
+         .flags = CORM_FLAG_PRIMARY},
+    };
+    static corm_relation_t spr31[] = {
+        {.name = "int_children",
+         .type = CORM_REL_HAS_MANY,
+         .target_table = "sec31_int_children",
+         .foreign_key = "pid"},
+    };
+    static corm_model_t spm31 = {
+        .table_name = "sec31_str_parents",
+        .struct_size = sizeof(sp31_t),
+        .fields = spf31,
+        .field_count = 1,
+        .primary_key = &spf31[0],
+        .relations = spr31,
+        .relation_count = 1,
+    };
+    static corm_field_t icf31[] = {
+        {.name = "id",
+         .type = CORM_INT,
+         .offset = 0,
+         .size = sizeof(int),
+         .flags = CORM_FLAG_PRIMARY},
+        {.name = "pid",
+         .type = CORM_INT64,
+         .offset = offsetof(ic31_t, pid),
+         .size = sizeof(int64_t)   },
+    };
+    static corm_model_t icm31 = {
+        .table_name = "sec31_int_children",
+        .struct_size = sizeof(ic31_t),
+        .fields = icf31,
+        .field_count = 2,
+        .primary_key = &icf31[0],
+    };
+    assert(corm_register_model(db, &spm31) == CORM_OK);
+    assert(corm_register_model(db, &icm31) == CORM_OK);
+
+    q = corm_query_new(db, &spm31);
+    corm_query_preload(q, "int_children");
+    assert(corm_find(q, &res) == CORM_ERR_TYPE);
+    assert(res == NULL);
+    corm_query_free(q);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -916,6 +1050,7 @@ main(void)
     test_sec28_nonfinite_float_rejection();
     test_sec29_placeholder_scanner();
     test_sec30_result_decode_zero_cols();
+    test_sec31_preload_union_type_confusion();
 
     printf("All security tests passed!\n");
     return 0;
