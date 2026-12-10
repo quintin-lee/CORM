@@ -169,6 +169,7 @@ corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
             if (em_err != CORM_OK) {
                 return em_err;
             }
+            (void)corm_cache_on_table_write(db, m->table_name);
             continue;
         }
         corm_err_t ct_err = create_table(db, backend, m);
@@ -330,6 +331,7 @@ corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
                 }
             }
         }
+        (void)corm_cache_on_table_write(db, m->table_name);
     }
 
     return CORM_OK;
@@ -374,6 +376,9 @@ corm_create_index(
 
     corm_err_t err = corm_exec(db, corm_strbuf_cstr(&sql));
     corm_strbuf_free(&sql);
+    if (err == CORM_OK) {
+        (void)corm_cache_on_table_write(db, table);
+    }
     return err;
 }
 
@@ -394,5 +399,8 @@ corm_drop_index(corm_t* db, const char* name)
 
     corm_err_t err = corm_exec(db, corm_strbuf_cstr(&sql));
     corm_strbuf_free(&sql);
+    if (err == CORM_OK) {
+        (void)corm_cache_invalidate_all_registered(db);
+    }
     return err;
 }

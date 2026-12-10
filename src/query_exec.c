@@ -197,8 +197,13 @@ corm_find(corm_query_t* q, corm_result_t** out)
     }
     q->op = CORM_OP_SELECT;
     pthread_mutex_lock(&q->db->backend_lock);
+    bool has_join_or_subq =
+        (q->joins.len > 0 ||
+         (q->where.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->where))) ||
+         (q->having.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->having))) ||
+         (q->select_cols.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->select_cols))));
     bool     use_cache = (q->db->cache != NULL && q->model != NULL && !q->no_cache &&
-                      q->db->tx_depth == 0 && q->preload_rel[0] == '\0');
+                      !has_join_or_subq && q->db->tx_depth == 0 && q->preload_rel[0] == '\0');
     uint64_t start_tx_seq = q->db->tx_seq;
     pthread_mutex_unlock(&q->db->backend_lock);
     char ver_snapshot[32] = "";
@@ -554,7 +559,11 @@ corm_create(corm_query_t* q, void* record, int64_t* insert_id)
         if (q->model->after_create) {
             q->model->after_create(q->db, record);
         }
-        corm_cache_on_table_write(q->db, q->model->table_name);
+        corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
+        if (inv_err != CORM_OK) {
+            corm_record_op_result(q->db, inv_err, NULL, 0);
+            return inv_err;
+        }
     }
 
     return err;
@@ -607,7 +616,11 @@ corm_update_internal(corm_query_t* q, int* affected, void* record)
             q->model->after_update(q->db, record);
         }
         if (q && q->model) {
-            corm_cache_on_table_write(q->db, q->model->table_name);
+            corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
+            if (inv_err != CORM_OK) {
+                corm_record_op_result(q->db, inv_err, NULL, 0);
+                return inv_err;
+            }
         }
     }
 
@@ -692,7 +705,11 @@ corm_delete_internal(corm_query_t* q, int* affected, void* record)
                     if (q->model->after_delete) {
                         q->model->after_delete(q->db, record);
                     }
-                    corm_cache_on_table_write(q->db, q->model->table_name);
+                    corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
+                    if (inv_err != CORM_OK) {
+                        corm_record_op_result(q->db, inv_err, NULL, 0);
+                        return inv_err;
+                    }
                 }
                 return err;
             }
@@ -736,7 +753,11 @@ corm_delete_internal(corm_query_t* q, int* affected, void* record)
             q->model->after_delete(q->db, record);
         }
         if (q && q->model) {
-            corm_cache_on_table_write(q->db, q->model->table_name);
+            corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
+            if (inv_err != CORM_OK) {
+                corm_record_op_result(q->db, inv_err, NULL, 0);
+                return inv_err;
+            }
         }
     }
 

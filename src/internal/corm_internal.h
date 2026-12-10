@@ -209,6 +209,7 @@ struct corm {
                       check-then-teardown cannot race a concurrent submit */
 
     /* ── Attached query cache (non-owning) ── */
+    uint8_t             dsn_hash[32];
     corm_cache_t*       cache;
     corm_cache_config_t cache_cfg;
     char                cache_prefix[64];
@@ -587,16 +588,29 @@ corm_validate_param_bounds(corm_backend_type_t bt, const corm_value_t* v)
 int corm_expr_bind_params(corm_expr_t* expr, corm_query_t* q);
 
 /* ── Internal query cache hooks ── */
-void       corm_cache_lifecycle_init(corm_cache_t* cache);
+void corm_cache_lifecycle_init(corm_cache_t* cache);
+typedef struct {
+    corm_cache_t* cache;
+    bool          fail_open;
+    char          prefix[64];
+    char**        tables;
+    int           count;
+} corm_cache_dirty_snap_t;
+
+void       corm_sha256_bytes(const void* data, size_t len, uint8_t out[32]);
+bool       corm_contains_subquery_ci(const char* s);
 corm_err_t corm_cache_query_get(
     corm_t* db, const corm_query_t* q, corm_result_t** out, char* ver_snapshot, size_t ver_sz);
-void corm_cache_query_put(corm_t*              db,
-                          const corm_query_t*  q,
-                          const corm_result_t* res,
-                          const char*          ver_snapshot);
-void corm_cache_on_table_write(corm_t* db, const char* table_name);
-void corm_cache_on_tx_commit(corm_t* db);
-void corm_cache_on_tx_rollback(corm_t* db);
+void       corm_cache_query_put(corm_t*              db,
+                                const corm_query_t*  q,
+                                const corm_result_t* res,
+                                const char*          ver_snapshot);
+corm_err_t corm_cache_on_table_write(corm_t* db, const char* table_name);
+corm_err_t corm_cache_invalidate_all_registered(corm_t* db);
+void       corm_cache_take_dirty_locked(corm_t* db, corm_cache_dirty_snap_t* out);
+corm_err_t corm_cache_flush_dirty_unlocked(corm_cache_dirty_snap_t* snap);
+corm_err_t corm_cache_on_tx_commit(corm_t* db);
+void       corm_cache_on_tx_rollback(corm_t* db);
 
 corm_err_t corm_map_sqlite_err(int extended_rc);
 corm_err_t corm_map_mysql_err(unsigned int myerr);

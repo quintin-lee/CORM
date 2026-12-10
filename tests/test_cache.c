@@ -670,6 +670,202 @@ test_prod14_cache_toctou_and_tx_guard(void)
     printf("PASS\n");
 }
 
+static corm_err_t
+fail_get(void* impl, const char* key, void** out, size_t* out_len)
+{
+    (void)impl;
+    (void)key;
+    (void)out;
+    (void)out_len;
+    return CORM_ERR_BACKEND;
+}
+
+static corm_err_t
+fail_set(void* impl, const char* key, const void* val, size_t len, int64_t ttl)
+{
+    (void)impl;
+    (void)key;
+    (void)val;
+    (void)len;
+    (void)ttl;
+    return CORM_ERR_BACKEND;
+}
+
+static corm_err_t
+fail_del(void* impl, const char* key)
+{
+    (void)impl;
+    (void)key;
+    return CORM_ERR_BACKEND;
+}
+
+static corm_err_t
+fail_incr(void* impl, const char* key, int64_t* out_val)
+{
+    (void)impl;
+    (void)key;
+    (void)out_val;
+    return CORM_ERR_BACKEND;
+}
+
+static void
+fail_close(void* impl)
+{
+    (void)impl;
+}
+
+static const corm_cache_ops_t g_fail_cache_ops = {
+    .get = fail_get,
+    .set = fail_set,
+    .del = fail_del,
+    .incr = fail_incr,
+    .close = fail_close,
+};
+
+static void
+test_prod15_isolation_lru_ver_and_fail_closed(void)
+{
+    printf("  TEST: [PROD-15] JOIN/subquery skip, DSN hash, ver LRU isolation, !fail_open & "
+           "migrations ... ");
+
+    /* 1. JOIN / subquery skipping */
+    corm_t* db1 = NULL;
+    assert(corm_open("sqlite3:///tmp/p15_db1.sqlite", &db1) == CORM_OK);
+    assert(corm_exec(db1, "DROP TABLE IF EXISTS p15_u; DROP TABLE IF EXISTS p15_o") == CORM_OK);
+    assert(corm_exec(db1, "CREATE TABLE p15_u (id INTEGER PRIMARY KEY, name TEXT)") == CORM_OK);
+    assert(corm_exec(db1, "CREATE TABLE p15_o (id INTEGER PRIMARY KEY, uid INT, note TEXT)") ==
+           CORM_OK);
+    assert(corm_exec(db1, "INSERT INTO p15_u VALUES (1, 'Alice')") == CORM_OK);
+    assert(corm_exec(db1, "INSERT INTO p15_o VALUES (1, 1, 'old')") == CORM_OK);
+
+    typedef struct {
+        int  id;
+        char name[32];
+    } p15_u_t;
+    corm_field_t uf[] = {
+        CORM_FIELD(p15_u_t, id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+        CORM_FIELD(p15_u_t, name, CORM_STRING, 0, NULL),
+    };
+    corm_model_t um = {
+        .table_name = "p15_u",
+        .struct_size = sizeof(p15_u_t),
+        .fields = uf,
+        .field_count = 2,
+        .primary_key = &uf[0],
+    };
+    assert(corm_register_model(db1, &um) == CORM_OK);
+
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+    corm_cache_memory_set_limits(cache, 4, 1024 * 1024);
+    corm_cache_config_t cfg = CORM_CACHE_DEFAULT_CONFIG;
+    cfg.key_prefix = "p15";
+    assert(corm_attach_cache(db1, cache, cfg) == CORM_OK);
+
+    /* Subquery WHERE must NOT cache */
+    corm_query_t* q_sub = corm_query_new(db1, &um);
+    corm_query_where(q_sub, "id IN (SELECT uid FROM p15_o WHERE note = 'old')");
+    corm_result_t* r = NULL;
+    assert(corm_find(q_sub, &r) == CORM_OK);
+    assert(r->row_count == 1);
+    corm_result_release(r);
+    assert(corm_exec(db1, "UPDATE p15_o SET note = 'new' WHERE id = 1") == CORM_OK);
+    assert(corm_find(q_sub, &r) == CORM_OK);
+    assert(r->row_count == 0);
+    corm_result_release(r);
+    corm_query_free(q_sub);
+
+    /* JOIN must NOT cache */
+    assert(corm_exec(db1, "UPDATE p15_o SET note = 'old' WHERE id = 1") == CORM_OK);
+    corm_query_t* q_join = corm_query_new(db1, &um);
+    corm_query_join(q_join, "INNER JOIN p15_o ON p15_o.uid = p15_u.id AND p15_o.note = 'old'");
+    assert(corm_find(q_join, &r) == CORM_OK);
+    assert(r->row_count == 1);
+    corm_result_release(r);
+    assert(corm_exec(db1, "UPDATE p15_o SET note = 'new' WHERE id = 1") == CORM_OK);
+    assert(corm_find(q_join, &r) == CORM_OK);
+    assert(r->row_count == 0);
+    corm_result_release(r);
+    corm_query_free(q_join);
+
+    /* 2. Two different DSNs sharing one cache must not collide */
+    corm_t* db2 = NULL;
+    assert(corm_open("sqlite3:///tmp/p15_db2.sqlite", &db2) == CORM_OK);
+    assert(corm_exec(db2, "DROP TABLE IF EXISTS p15_u") == CORM_OK);
+    assert(corm_exec(db2, "CREATE TABLE p15_u (id INTEGER PRIMARY KEY, name TEXT)") == CORM_OK);
+    assert(corm_exec(db2, "INSERT INTO p15_u VALUES (1, 'Bob')") == CORM_OK);
+    assert(corm_register_model(db2, &um) == CORM_OK);
+    assert(corm_attach_cache(db2, cache, cfg) == CORM_OK);
+
+    corm_query_t* q1 = corm_query_new(db1, &um);
+    corm_query_t* q2 = corm_query_new(db2, &um);
+    assert(corm_find(q1, &r) == CORM_OK);
+    assert(strcmp(corm_result_string(r, 0, 1), "Alice") == 0);
+    corm_result_release(r);
+    assert(corm_find(q2, &r) == CORM_OK);
+    assert(strcmp(corm_result_string(r, 0, 1), "Bob") == 0);
+    corm_result_release(r);
+
+    /* 3. Memory cache LRU eviction must NOT evict table version counter */
+    assert(corm_cache_invalidate_table(db1, "p15_u") == CORM_OK);
+    void*  vdata = NULL;
+    size_t vlen = 0;
+    assert(corm_cache_get(cache, "p15:ver:p15_u", &vdata, &vlen) == CORM_OK);
+    corm_free(vdata);
+    for (int i = 0; i < 16; i++) {
+        char k[32];
+        snprintf(k, sizeof(k), "lru_flood_%d", i);
+        assert(corm_cache_set(cache, k, "payload", 7, 0) == CORM_OK);
+    }
+    assert(corm_cache_get(cache, "p15:ver:p15_u", &vdata, &vlen) == CORM_OK);
+    assert(vlen == 1 && ((char*)vdata)[0] == '1');
+    corm_free(vdata);
+
+    /* 4. !fail_open invalidation errors propagate on write and tx commit */
+    corm_cache_t* fail_cache = (corm_cache_t*)corm_calloc(1, sizeof(corm_cache_t));
+    assert(fail_cache != NULL);
+    fail_cache->name = "failing";
+    fail_cache->ops = &g_fail_cache_ops;
+    fail_cache->impl = (void*)0x1;
+    corm_cache_lifecycle_init(fail_cache);
+
+    corm_t* dbf = NULL;
+    assert(corm_open("sqlite3://:memory:", &dbf) == CORM_OK);
+    assert(corm_exec(dbf, "CREATE TABLE p15_u (id INTEGER PRIMARY KEY, name TEXT)") == CORM_OK);
+    assert(corm_register_model(dbf, &um) == CORM_OK);
+    corm_cache_config_t strict_cfg = CORM_CACHE_DEFAULT_CONFIG;
+    strict_cfg.fail_open = false;
+    strict_cfg.key_prefix = "p15f";
+    assert(corm_attach_cache(dbf, fail_cache, strict_cfg) == CORM_OK);
+
+    p15_u_t rec = {.id = 1, .name = "FailTest"};
+    assert(corm_create_one(dbf, &um, &rec, NULL) == CORM_ERR_BACKEND);
+
+    assert(corm_begin(dbf) == CORM_OK);
+    p15_u_t rec2 = {.id = 2, .name = "TxCommitFail"};
+    assert(corm_create_one(dbf, &um, &rec2, NULL) == CORM_OK); /* deferred inside tx */
+    assert(corm_commit(dbf) == CORM_ERR_BACKEND); /* commit invalidation fails closed */
+
+    corm_detach_cache(dbf);
+    corm_cache_close(fail_cache);
+    corm_close(dbf);
+
+    corm_query_free(q1);
+    corm_query_free(q2);
+    corm_detach_cache(db1);
+    corm_detach_cache(db2);
+    corm_cache_close(cache);
+    corm_close(db1);
+    corm_close(db2);
+    remove("/tmp/p15_db1.sqlite");
+    remove("/tmp/p15_db1.sqlite-wal");
+    remove("/tmp/p15_db1.sqlite-shm");
+    remove("/tmp/p15_db2.sqlite");
+    remove("/tmp/p15_db2.sqlite-wal");
+    remove("/tmp/p15_db2.sqlite-shm");
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -683,6 +879,7 @@ main(void)
     test_sec54_ttl_saturating_add();
     test_sec72_prefix_and_lock_token_hardening();
     test_prod14_cache_toctou_and_tx_guard();
+    test_prod15_isolation_lru_ver_and_fail_closed();
     printf("\nAll cache & lock tests passed!\n");
     return 0;
 }

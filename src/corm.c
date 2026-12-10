@@ -428,6 +428,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     db->tx_depth = 0;
     db->sp_count = 0;
     db->sp_seq = 0;
+    corm_sha256_bytes(dsn, strlen(dsn), db->dsn_hash);
 
     /* Init model registry */
     corm_err_t err = corm_model_registry_init(&db->registry);
@@ -676,12 +677,13 @@ corm_commit(corm_t* db)
         return CORM_ERR_UNSUPPORTED;
     }
     corm_record_op_begin_locked(db);
-    corm_err_t err = db->backend->commit(db);
+    corm_err_t              err = db->backend->commit(db);
+    corm_cache_dirty_snap_t snap = {0};
     if (err == CORM_OK) {
         db->tx_depth = 0;
         db->sp_count = 0;
         db->sp_seq = 0;
-        corm_cache_on_tx_commit(db);
+        corm_cache_take_dirty_locked(db, &snap);
     } else if (db->backend->type == CORM_BACKEND_MONGODB) {
         /* MongoDB commit aborts and clears mc->in_tx even on failure */
         db->tx_depth = 0;
@@ -691,6 +693,13 @@ corm_commit(corm_t* db)
     }
     corm_record_op_finish_locked(db, err, NULL, NULL, NULL);
     pthread_mutex_unlock(&db->backend_lock);
+    if (err == CORM_OK) {
+        corm_err_t inv_err = corm_cache_flush_dirty_unlocked(&snap);
+        if (inv_err != CORM_OK) {
+            corm_record_op_result(db, inv_err, NULL, 0);
+            return inv_err;
+        }
+    }
     return err;
 }
 
@@ -968,7 +977,8 @@ corm_tx_commit(corm_tx_t* tx)
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_TX;
     }
-    corm_err_t err;
+    corm_err_t              err;
+    corm_cache_dirty_snap_t snap = {0};
     if (db->tx_depth == 1) {
         /* Top-level: COMMIT */
         if (!db->backend->commit) {
@@ -982,7 +992,7 @@ corm_tx_commit(corm_tx_t* tx)
             db->tx_depth = 0;
             db->sp_count = 0;
             db->sp_seq = 0;
-            corm_cache_on_tx_commit(db);
+            corm_cache_take_dirty_locked(db, &snap);
             tx->finished = true;
         } else if (db->backend->type == CORM_BACKEND_MONGODB) {
             /* MongoDB commit aborts and clears mc->in_tx even on failure */
@@ -1007,12 +1017,19 @@ corm_tx_commit(corm_tx_t* tx)
             if (db->tx_depth == 0) {
                 db->sp_count = 0;
                 db->sp_seq = 0;
-                corm_cache_on_tx_commit(db);
+                corm_cache_take_dirty_locked(db, &snap);
             }
             tx->finished = true;
         }
     }
     pthread_mutex_unlock(&db->backend_lock);
+    if (err == CORM_OK) {
+        corm_err_t inv_err = corm_cache_flush_dirty_unlocked(&snap);
+        if (inv_err != CORM_OK) {
+            corm_record_op_result(db, inv_err, NULL, 0);
+            return inv_err;
+        }
+    }
     return err;
 }
 

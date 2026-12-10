@@ -164,7 +164,10 @@ corm_future_worker(void* arg)
     if (err == CORM_OK &&
         (q->op == CORM_OP_INSERT || q->op == CORM_OP_UPDATE || q->op == CORM_OP_DELETE) &&
         q->model && q->model->table_name) {
-        corm_cache_on_table_write(q->db, q->model->table_name);
+        corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
+        if (inv_err != CORM_OK) {
+            err = inv_err;
+        }
     }
 
 done:

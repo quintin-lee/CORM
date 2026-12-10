@@ -215,6 +215,9 @@ corm_migrator_up(corm_migrator_t* m, int steps)
     corm_strbuf_free(&insert_sql);
     corm_err_t commit_err = corm_commit(m->db);
     unlock_migrations(m->db);
+    if (commit_err == CORM_OK && applied > 0) {
+        (void)corm_cache_invalidate_all_registered(m->db);
+    }
     return commit_err;
 }
 
@@ -321,6 +324,9 @@ corm_migrator_down(corm_migrator_t* m, int steps)
     corm_result_release(res);
     corm_err_t commit_err = corm_commit(m->db);
     unlock_migrations(m->db);
+    if (commit_err == CORM_OK) {
+        (void)corm_cache_invalidate_all_registered(m->db);
+    }
     return commit_err;
 }
 

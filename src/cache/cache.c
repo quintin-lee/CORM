@@ -115,6 +115,7 @@ generate_lock_token(char out[64])
 /* ── In-memory cache & distributed lock provider (bounded LRU + hash index) ── */
 
 #define MEM_CACHE_BUCKETS 1024
+#define MEM_VER_BUCKETS 256
 #define MEM_CACHE_MAX_ENTRIES 4096
 #define MEM_CACHE_MAX_BYTES (64ULL * 1024ULL * 1024ULL)
 
@@ -138,6 +139,7 @@ typedef struct mem_lock_entry {
 typedef struct {
     pthread_mutex_t   mu;
     mem_kv_entry_t*   buckets[MEM_CACHE_BUCKETS];
+    mem_kv_entry_t*   ver_buckets[MEM_VER_BUCKETS];
     mem_kv_entry_t*   lru_head;
     mem_kv_entry_t*   lru_tail;
     size_t            entry_count;
@@ -148,14 +150,60 @@ typedef struct {
 } mem_cache_impl_t;
 
 static size_t
-mem_hash_key(const char* key)
+mem_hash_key_raw(const char* key)
 {
     uint64_t h = 14695981039346656037ULL;
     for (const unsigned char* p = (const unsigned char*)key; *p; p++) {
         h ^= *p;
         h *= 1099511628211ULL;
     }
-    return (size_t)(h & (MEM_CACHE_BUCKETS - 1));
+    return (size_t)h;
+}
+
+static size_t
+mem_hash_key(const char* key)
+{
+    return mem_hash_key_raw(key) & (MEM_CACHE_BUCKETS - 1);
+}
+
+static bool
+is_table_ver_key(const char* key)
+{
+    if (!key || !key[0]) {
+        return false;
+    }
+    const char* colon = strchr(key, ':');
+    return colon && colon > key && strncmp(colon, ":ver:", 5) == 0 && colon[5] != '\0';
+}
+
+static mem_kv_entry_t*
+mem_find_ver(mem_cache_impl_t* mc, const char* key)
+{
+    size_t idx = mem_hash_key_raw(key) & (MEM_VER_BUCKETS - 1);
+    for (mem_kv_entry_t* e = mc->ver_buckets[idx]; e; e = e->hash_next) {
+        if (strcmp(e->key, key) == 0) {
+            return e;
+        }
+    }
+    return NULL;
+}
+
+static void
+mem_del_ver(mem_cache_impl_t* mc, const char* key)
+{
+    size_t           idx = mem_hash_key_raw(key) & (MEM_VER_BUCKETS - 1);
+    mem_kv_entry_t** pp = &mc->ver_buckets[idx];
+    while (*pp) {
+        if (strcmp((*pp)->key, key) == 0) {
+            mem_kv_entry_t* doomed = *pp;
+            *pp = doomed->hash_next;
+            corm_free(doomed->key);
+            corm_free(doomed->data);
+            corm_free(doomed);
+            return;
+        }
+        pp = &(*pp)->hash_next;
+    }
 }
 
 static void
@@ -265,6 +313,25 @@ mem_get(void* impl, const char* key, void** out_data, size_t* out_len)
     mem_cache_impl_t* mc = (mem_cache_impl_t*)impl;
     int64_t           now = cache_now_ms();
     pthread_mutex_lock(&mc->mu);
+    if (is_table_ver_key(key)) {
+        mem_kv_entry_t* ve = mem_find_ver(mc, key);
+        if (!ve) {
+            pthread_mutex_unlock(&mc->mu);
+            return CORM_ERR_NOTFOUND;
+        }
+        void* copy = corm_malloc(ve->len > 0 ? ve->len : 1);
+        if (!copy) {
+            pthread_mutex_unlock(&mc->mu);
+            return CORM_ERR_NOMEM;
+        }
+        if (ve->len > 0) {
+            memcpy(copy, ve->data, ve->len);
+        }
+        *out_data = copy;
+        *out_len = ve->len;
+        pthread_mutex_unlock(&mc->mu);
+        return CORM_OK;
+    }
     mem_kv_entry_t* e = mem_find_kv(mc, key);
     if (!e) {
         pthread_mutex_unlock(&mc->mu);
@@ -295,7 +362,7 @@ static corm_err_t
 mem_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_ms)
 {
     mem_cache_impl_t* mc = (mem_cache_impl_t*)impl;
-    if (len > mc->max_bytes) {
+    if (len > mc->max_bytes && !is_table_ver_key(key)) {
         return CORM_ERR_BOUNDS;
     }
     uint8_t* buf = NULL;
@@ -311,6 +378,33 @@ mem_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_m
     int64_t exp = cache_add_ttl_ms(now, ttl_ms);
 
     pthread_mutex_lock(&mc->mu);
+    if (is_table_ver_key(key)) {
+        mem_kv_entry_t* ve = mem_find_ver(mc, key);
+        if (ve) {
+            corm_free(ve->data);
+            ve->data = buf;
+            ve->len = len;
+            ve->expires_at_ms = 0;
+        } else {
+            ve = (mem_kv_entry_t*)corm_calloc(1, sizeof(mem_kv_entry_t));
+            char* kcopy = corm_strdup(key);
+            if (!ve || !kcopy) {
+                corm_free(ve);
+                corm_free(kcopy);
+                corm_free(buf);
+                pthread_mutex_unlock(&mc->mu);
+                return CORM_ERR_NOMEM;
+            }
+            ve->key = kcopy;
+            ve->data = buf;
+            ve->len = len;
+            size_t idx = mem_hash_key_raw(key) & (MEM_VER_BUCKETS - 1);
+            ve->hash_next = mc->ver_buckets[idx];
+            mc->ver_buckets[idx] = ve;
+        }
+        pthread_mutex_unlock(&mc->mu);
+        return CORM_OK;
+    }
     mem_prune_expired_kv_tail(mc, now);
     mem_kv_entry_t* e = mem_find_kv(mc, key);
     if (e) {
@@ -360,6 +454,11 @@ mem_del(void* impl, const char* key)
 {
     mem_cache_impl_t* mc = (mem_cache_impl_t*)impl;
     pthread_mutex_lock(&mc->mu);
+    if (is_table_ver_key(key)) {
+        mem_del_ver(mc, key);
+        pthread_mutex_unlock(&mc->mu);
+        return CORM_OK;
+    }
     mem_kv_entry_t* e = mem_find_kv(mc, key);
     if (e) {
         mem_evict_entry(mc, e);
@@ -373,7 +472,61 @@ mem_incr(void* impl, const char* key, int64_t* out_val)
 {
     mem_cache_impl_t* mc = (mem_cache_impl_t*)impl;
     int64_t           now = cache_now_ms();
+    bool              is_ver = is_table_ver_key(key);
     pthread_mutex_lock(&mc->mu);
+    if (is_ver) {
+        mem_kv_entry_t* ve = mem_find_ver(mc, key);
+        int64_t         cur = 0;
+        if (ve && ve->data && ve->len > 0 && ve->len < 64) {
+            char num_buf[64];
+            memcpy(num_buf, ve->data, ve->len);
+            num_buf[ve->len] = '\0';
+            cur = strtoll(num_buf, NULL, 10);
+        }
+        if (cur == INT64_MAX) {
+            pthread_mutex_unlock(&mc->mu);
+            return CORM_ERR_BOUNDS;
+        }
+        cur++;
+        char next_str[32];
+        int  slen = snprintf(next_str, sizeof(next_str), "%" PRId64, cur);
+        if (slen <= 0) {
+            pthread_mutex_unlock(&mc->mu);
+            return CORM_ERR_BOUNDS;
+        }
+        uint8_t* nbuf = (uint8_t*)corm_malloc((size_t)slen);
+        if (!nbuf) {
+            pthread_mutex_unlock(&mc->mu);
+            return CORM_ERR_NOMEM;
+        }
+        memcpy(nbuf, next_str, (size_t)slen);
+        if (ve) {
+            corm_free(ve->data);
+            ve->data = nbuf;
+            ve->len = (size_t)slen;
+        } else {
+            ve = (mem_kv_entry_t*)corm_calloc(1, sizeof(mem_kv_entry_t));
+            char* kcopy = corm_strdup(key);
+            if (!ve || !kcopy) {
+                corm_free(ve);
+                corm_free(kcopy);
+                corm_free(nbuf);
+                pthread_mutex_unlock(&mc->mu);
+                return CORM_ERR_NOMEM;
+            }
+            ve->key = kcopy;
+            ve->data = nbuf;
+            ve->len = (size_t)slen;
+            size_t idx = mem_hash_key_raw(key) & (MEM_VER_BUCKETS - 1);
+            ve->hash_next = mc->ver_buckets[idx];
+            mc->ver_buckets[idx] = ve;
+        }
+        if (out_val) {
+            *out_val = cur;
+        }
+        pthread_mutex_unlock(&mc->mu);
+        return CORM_OK;
+    }
     mem_prune_expired_kv_tail(mc, now);
     mem_kv_entry_t* e = mem_find_kv(mc, key);
     if (e && e->expires_at_ms > 0 && now >= e->expires_at_ms) {
@@ -550,6 +703,17 @@ mem_close(void* impl)
         corm_free(kv->data);
         corm_free(kv);
         kv = next;
+    }
+    for (size_t b = 0; b < MEM_VER_BUCKETS; b++) {
+        mem_kv_entry_t* ve = mc->ver_buckets[b];
+        while (ve) {
+            mem_kv_entry_t* next = ve->hash_next;
+            corm_free(ve->key);
+            corm_free(ve->data);
+            corm_free(ve);
+            ve = next;
+        }
+        mc->ver_buckets[b] = NULL;
     }
     mem_lock_entry_t* lk = mc->lock_head;
     while (lk) {
@@ -1418,6 +1582,9 @@ hash_query_sha256(const corm_t* db, const corm_query_t* q, char out_hex[65])
 {
     corm_sha256_ctx_t ctx;
     sha256_init(&ctx);
+    if (db) {
+        sha256_update(&ctx, db->dsn_hash, sizeof(db->dsn_hash));
+    }
     uint32_t bt = (db && db->backend) ? (uint32_t)db->backend->type : 0xFFFFFFFFu;
     sha256_update(&ctx, &bt, sizeof(bt));
     sha256_str(&ctx, q->model ? q->model->table_name : NULL);
@@ -1633,6 +1800,97 @@ corm_cache_invalidate_table(corm_t* db, const char* table_name)
     return err;
 }
 
+static int
+ascii_tolower_ch(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (c + ('a' - 'A')) : c;
+}
+
+static bool
+is_sql_word_ch(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+bool
+corm_contains_subquery_ci(const char* s)
+{
+    if (!s) {
+        return false;
+    }
+    bool in_sq = false;
+    for (size_t i = 0; s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (in_sq) {
+            if (c == '\'' && s[i + 1] == '\'') {
+                i++;
+            } else if (c == '\'') {
+                in_sq = false;
+            }
+            continue;
+        }
+        if (c == '\'') {
+            in_sq = true;
+            continue;
+        }
+        if (i == 0 || !is_sql_word_ch((unsigned char)s[i - 1])) {
+            int lc = ascii_tolower_ch(c);
+            if (lc == 's') {
+                const char* kw = "select";
+                size_t      k = 0;
+                while (kw[k] && s[i + k] && ascii_tolower_ch((unsigned char)s[i + k]) == kw[k]) {
+                    k++;
+                }
+                if (k == 6 && !is_sql_word_ch((unsigned char)s[i + 6])) {
+                    return true;
+                }
+            } else if (lc == 'j') {
+                const char* kw = "join";
+                size_t      k = 0;
+                while (kw[k] && s[i + k] && ascii_tolower_ch((unsigned char)s[i + k]) == kw[k]) {
+                    k++;
+                }
+                if (k == 4 && !is_sql_word_ch((unsigned char)s[i + 4])) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void
+corm_sha256_bytes(const void* data, size_t len, uint8_t out[32])
+{
+    corm_sha256_ctx_t ctx;
+    sha256_init(&ctx);
+    if (data && len > 0) {
+        sha256_update(&ctx, data, len);
+    }
+    sha256_final(&ctx, out);
+}
+
+static bool
+query_uses_uncacheable_multi_table(const corm_query_t* q)
+{
+    if (!q) {
+        return true;
+    }
+    if (q->joins.len > 0) {
+        return true;
+    }
+    if (q->where.len > 0 && corm_contains_subquery_ci(q->where.buf)) {
+        return true;
+    }
+    if (q->having.len > 0 && corm_contains_subquery_ci(q->having.buf)) {
+        return true;
+    }
+    if (q->select_cols.len > 0 && corm_contains_subquery_ci(q->select_cols.buf)) {
+        return true;
+    }
+    return false;
+}
+
 corm_err_t
 corm_cache_query_get(
     corm_t* db, const corm_query_t* q, corm_result_t** out, char* ver_snapshot, size_t ver_sz)
@@ -1640,7 +1898,7 @@ corm_cache_query_get(
     if (ver_snapshot && ver_sz > 0) {
         ver_snapshot[0] = '\0';
     }
-    if (!db || !q || !q->model || !out) {
+    if (!db || !q || !q->model || !out || query_uses_uncacheable_multi_table(q)) {
         return CORM_ERR_NOTFOUND;
     }
     pthread_mutex_lock(&db->backend_lock);
@@ -1692,7 +1950,8 @@ corm_cache_query_put(corm_t*              db,
                      const corm_result_t* res,
                      const char*          ver_snapshot)
 {
-    if (!db || !q || !q->model || !res || !ver_snapshot || !ver_snapshot[0]) {
+    if (!db || !q || !q->model || !res || !ver_snapshot || !ver_snapshot[0] ||
+        query_uses_uncacheable_multi_table(q)) {
         return;
     }
     pthread_mutex_lock(&db->backend_lock);
@@ -1737,35 +1996,36 @@ corm_cache_query_put(corm_t*              db,
     cache_release(c);
 }
 
-void
+corm_err_t
 corm_cache_on_table_write(corm_t* db, const char* table_name)
 {
     if (!db || !table_name || !table_name[0]) {
-        return;
+        return CORM_OK;
     }
     pthread_mutex_lock(&db->backend_lock);
     if (!db->cache) {
         pthread_mutex_unlock(&db->backend_lock);
-        return;
+        return CORM_OK;
     }
+    bool fail_open = db->cache_cfg.fail_open;
     if (db->tx_depth == 0) {
         corm_cache_t* c = db->cache;
-        bool          fail_open = db->cache_cfg.fail_open;
         char          prefix[64];
         memcpy(prefix, db->cache_prefix, sizeof(prefix));
         bool retained = cache_retain(c);
         pthread_mutex_unlock(&db->backend_lock);
+        corm_err_t ierr = CORM_OK;
         if (retained) {
-            (void)cache_invalidate_with_snapshot(c, prefix, fail_open, table_name);
+            ierr = cache_invalidate_with_snapshot(c, prefix, fail_open, table_name);
             cache_release(c);
         }
-        return;
+        return fail_open ? CORM_OK : ierr;
     }
     /* Defer invalidation until outer transaction commits */
     for (int i = 0; i < db->cache_dirty_count; i++) {
         if (strcmp(db->cache_dirty_tables[i], table_name) == 0) {
             pthread_mutex_unlock(&db->backend_lock);
-            return;
+            return CORM_OK;
         }
     }
     if (db->cache_dirty_count >= db->cache_dirty_cap) {
@@ -1773,47 +2033,123 @@ corm_cache_on_table_write(corm_t* db, const char* table_name)
         char** next = (char**)corm_realloc(db->cache_dirty_tables, (size_t)ncap * sizeof(char*));
         if (!next) {
             pthread_mutex_unlock(&db->backend_lock);
-            return;
+            return fail_open ? CORM_OK : CORM_ERR_NOMEM;
         }
         db->cache_dirty_tables = next;
         db->cache_dirty_cap = ncap;
     }
     char* copy = corm_strdup(table_name);
-    if (copy) {
-        db->cache_dirty_tables[db->cache_dirty_count++] = copy;
+    if (!copy) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return fail_open ? CORM_OK : CORM_ERR_NOMEM;
+    }
+    db->cache_dirty_tables[db->cache_dirty_count++] = copy;
+    pthread_mutex_unlock(&db->backend_lock);
+    return CORM_OK;
+}
+
+corm_err_t
+corm_cache_invalidate_all_registered(corm_t* db)
+{
+    if (!db) {
+        return CORM_OK;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    if (!db->cache || !db->registry.models_by_table.buckets ||
+        db->registry.models_by_table.count == 0) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_OK;
+    }
+    bool   fail_open = db->cache_cfg.fail_open;
+    size_t max_tables = db->registry.models_by_table.count;
+    char** tables = (char**)corm_calloc(max_tables, sizeof(char*));
+    size_t tcnt = 0;
+    if (!tables) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return fail_open ? CORM_OK : CORM_ERR_NOMEM;
+    }
+    for (size_t b = 0; b < db->registry.models_by_table.size; b++) {
+        for (corm_hash_entry_t* e = db->registry.models_by_table.buckets[b]; e; e = e->next) {
+            if (e->key && tcnt < max_tables) {
+                tables[tcnt] = corm_strdup(e->key);
+                if (tables[tcnt]) {
+                    tcnt++;
+                }
+            }
+        }
     }
     pthread_mutex_unlock(&db->backend_lock);
+
+    corm_err_t first_err = CORM_OK;
+    for (size_t i = 0; i < tcnt; i++) {
+        corm_err_t werr = corm_cache_on_table_write(db, tables[i]);
+        if (werr != CORM_OK && first_err == CORM_OK) {
+            first_err = werr;
+        }
+        corm_free(tables[i]);
+    }
+    corm_free(tables);
+    return fail_open ? CORM_OK : first_err;
 }
 
 void
-corm_cache_on_tx_commit(corm_t* db)
+corm_cache_take_dirty_locked(corm_t* db, corm_cache_dirty_snap_t* out)
 {
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
     if (!db) {
         return;
     }
-    pthread_mutex_lock(&db->backend_lock);
-    char** dirty = db->cache_dirty_tables;
-    int    dirty_count = db->cache_dirty_count;
+    out->tables = db->cache_dirty_tables;
+    out->count = db->cache_dirty_count;
     db->cache_dirty_tables = NULL;
     db->cache_dirty_count = 0;
     db->cache_dirty_cap = 0;
-    corm_cache_t* c = db->cache;
-    bool          fail_open = db->cache_cfg.fail_open;
-    char          prefix[64];
-    memcpy(prefix, db->cache_prefix, sizeof(prefix));
-    bool retained = cache_retain(c);
-    pthread_mutex_unlock(&db->backend_lock);
+    out->fail_open = db->cache_cfg.fail_open;
+    memcpy(out->prefix, db->cache_prefix, sizeof(out->prefix));
+    if (out->count > 0 && cache_retain(db->cache)) {
+        out->cache = db->cache;
+    }
+}
 
-    for (int i = 0; i < dirty_count; i++) {
-        if (retained && dirty[i]) {
-            (void)cache_invalidate_with_snapshot(c, prefix, fail_open, dirty[i]);
+corm_err_t
+corm_cache_flush_dirty_unlocked(corm_cache_dirty_snap_t* snap)
+{
+    if (!snap) {
+        return CORM_OK;
+    }
+    corm_err_t first_err = CORM_OK;
+    for (int i = 0; i < snap->count; i++) {
+        if (snap->cache && snap->tables[i]) {
+            corm_err_t err = cache_invalidate_with_snapshot(
+                snap->cache, snap->prefix, snap->fail_open, snap->tables[i]);
+            if (err != CORM_OK && first_err == CORM_OK) {
+                first_err = err;
+            }
         }
-        corm_free(dirty[i]);
+        corm_free(snap->tables[i]);
     }
-    corm_free(dirty);
-    if (retained) {
-        cache_release(c);
+    corm_free(snap->tables);
+    if (snap->cache) {
+        cache_release(snap->cache);
     }
+    memset(snap, 0, sizeof(*snap));
+    return first_err;
+}
+
+corm_err_t
+corm_cache_on_tx_commit(corm_t* db)
+{
+    if (!db) {
+        return CORM_OK;
+    }
+    corm_cache_dirty_snap_t snap = {0};
+    pthread_mutex_lock(&db->backend_lock);
+    corm_cache_take_dirty_locked(db, &snap);
+    pthread_mutex_unlock(&db->backend_lock);
+    return corm_cache_flush_dirty_unlocked(&snap);
 }
 
 void
