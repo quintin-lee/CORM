@@ -1841,6 +1841,49 @@ test_sec53_redis_keyspace_separation(void)
     printf("PASS\n");
 }
 
+static void
+test_sec56_negative_limit_offset(void)
+{
+    printf("  TEST: [SEC-56] Reject negative LIMIT and OFFSET ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_field_t f = {.name = "id", .type = CORM_INT64, .flags = CORM_FLAG_PRIMARY};
+    corm_model_t m = {.table_name = "sec56_t", .fields = &f, .field_count = 1, .struct_size = 16};
+
+    corm_query_t* q = corm_query_new(db, &m);
+    corm_query_limit(q, -5);
+    assert(q->build_err == CORM_ERR_BOUNDS);
+    assert(q->limit == 0);
+    corm_result_t* res = NULL;
+    assert(corm_find(q, &res) == CORM_ERR_BOUNDS);
+    assert(res == NULL);
+    corm_query_free(q);
+
+    corm_query_t* q2 = corm_query_new(db, &m);
+    corm_query_offset(q2, -1);
+    assert(q2->build_err == CORM_ERR_BOUNDS);
+    assert(q2->offset == 0);
+    corm_query_free(q2);
+
+    /* Direct struct mutation caught in corm_build_sql */
+    corm_query_t* q3 = corm_query_new(db, &m);
+    q3->limit = -10;
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q3, &sql, CORM_BACKEND_SQLITE) == CORM_ERR_BOUNDS);
+    corm_strbuf_free(&sql);
+    q3->limit = 5;
+    q3->offset = -2;
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q3, &sql, CORM_BACKEND_SQLITE) == CORM_ERR_BOUNDS);
+    corm_strbuf_free(&sql);
+    corm_query_free(q3);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1882,6 +1925,7 @@ main(void)
     test_sec50_dsn_authority_and_zeroing();
     test_sec51_mysql_tls_dsn();
     test_sec53_redis_keyspace_separation();
+    test_sec56_negative_limit_offset();
 
     printf("All security tests passed!\n");
     return 0;

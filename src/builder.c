@@ -259,6 +259,9 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             }
             SQL_TRY(corm_strbuf_appendf(sql, " ORDER BY %s", ord));
         }
+        if (q->limit < 0 || q->offset < 0) {
+            return CORM_ERR_BOUNDS;
+        }
         if (q->limit > 0 || q->offset > 0) {
             /* All backends: inline literal numbers — LIMIT/OFFSET are always
        * integers, no injection risk, avoids PG $N placeholder complexity */

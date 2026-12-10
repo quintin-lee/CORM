@@ -1148,6 +1148,13 @@ corm_query_having(corm_query_t* q, const char* condition)
 corm_query_t*
 corm_query_limit(corm_query_t* q, int limit)
 {
+    if (!q) {
+        return NULL;
+    }
+    if (limit < 0) {
+        query_set_err(q, CORM_ERR_BOUNDS);
+        return q;
+    }
     q->limit = limit;
     return q;
 }
@@ -1155,6 +1162,13 @@ corm_query_limit(corm_query_t* q, int limit)
 corm_query_t*
 corm_query_offset(corm_query_t* q, int offset)
 {
+    if (!q) {
+        return NULL;
+    }
+    if (offset < 0) {
+        query_set_err(q, CORM_ERR_BOUNDS);
+        return q;
+    }
     q->offset = offset;
     return q;
 }
