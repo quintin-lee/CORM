@@ -2086,6 +2086,68 @@ test_sec61_mysql_timeout_rounding(void)
     printf("PASS\n");
 }
 
+static size_t g_sec62_fail_malloc_sz = 0;
+static bool   g_sec62_fail_strdup = false;
+
+static void*
+sec62_malloc(size_t sz)
+{
+    if (g_sec62_fail_malloc_sz != 0 && sz == g_sec62_fail_malloc_sz) {
+        g_sec62_fail_malloc_sz = 0;
+        return NULL;
+    }
+    return malloc(sz);
+}
+
+static char*
+sec62_strdup(const char* s)
+{
+    if (g_sec62_fail_strdup && s && strcmp(s, "sec62_payload_text") == 0) {
+        g_sec62_fail_strdup = false;
+        return NULL;
+    }
+    size_t n = strlen(s) + 1;
+    char*  p = (char*)malloc(n);
+    if (p) {
+        memcpy(p, s, n);
+    }
+    return p;
+}
+
+static void
+test_sec62_sqlite_row_oom(void)
+{
+    printf("  TEST: [SEC-62] SQLite fail-closed on BLOB/TEXT row OOM ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE sec62_t (id INTEGER PRIMARY KEY, t TEXT, b BLOB)") ==
+           CORM_OK);
+    assert(corm_exec(db,
+                     "INSERT INTO sec62_t (id, t, b) VALUES (1, 'sec62_payload_text', "
+                     "X'00112233445566778899AABBCCDDEEFF01')") == CORM_OK);
+
+    /* Induce OOM when copying the 17-byte BLOB cell */
+    corm_set_allocator(sec62_malloc, NULL, NULL, sec62_strdup);
+    g_sec62_fail_malloc_sz = 17;
+    corm_result_t* res = NULL;
+    assert(corm_raw(db, "SELECT t, b FROM sec62_t", &res) == CORM_ERR_NOMEM);
+    assert(res == NULL);
+
+    /* Induce OOM when duplicating TEXT cell */
+    g_sec62_fail_strdup = true;
+    assert(corm_raw(db, "SELECT t, b FROM sec62_t", &res) == CORM_ERR_NOMEM);
+    assert(res == NULL);
+    corm_set_allocator(NULL, NULL, NULL, NULL);
+
+    /* Normal execution succeeds afterwards */
+    assert(corm_raw(db, "SELECT t, b FROM sec62_t", &res) == CORM_OK);
+    assert(res != NULL && res->row_count == 1);
+    corm_result_release(res);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2133,6 +2195,7 @@ main(void)
     test_sec59_savepoint_validation();
     test_sec60_backend_escape_safety();
     test_sec61_mysql_timeout_rounding();
+    test_sec62_sqlite_row_oom();
 
     printf("All security tests passed!\n");
     return 0;

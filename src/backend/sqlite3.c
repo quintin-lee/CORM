@@ -326,30 +326,76 @@ sqlite_query(
                 break;
             case CORM_TEXT: {
                 const char* txt = (const char*)sqlite3_column_text(stmt, i);
-                v->v.s = txt ? corm_strdup(txt) : NULL;
+                if (!txt) {
+                    if (sqlite3_errcode(handle) == SQLITE_NOMEM) {
+                        sqlite_free_rows(rows, row_count + 1, col_count);
+                        free(col_types);
+                        sqlite_cleanup_stmt(db, sql);
+                        return CORM_ERR_NOMEM;
+                    }
+                    v->v.s = NULL;
+                } else {
+                    v->v.s = corm_strdup(txt);
+                    if (!v->v.s) {
+                        sqlite_free_rows(rows, row_count + 1, col_count);
+                        free(col_types);
+                        sqlite_cleanup_stmt(db, sql);
+                        return CORM_ERR_NOMEM;
+                    }
+                }
                 break;
             }
             case CORM_DATETIME: {
                 const char* txt = (const char*)sqlite3_column_text(stmt, i);
+                if (!txt && sqlite3_errcode(handle) == SQLITE_NOMEM) {
+                    sqlite_free_rows(rows, row_count + 1, col_count);
+                    free(col_types);
+                    sqlite_cleanup_stmt(db, sql);
+                    return CORM_ERR_NOMEM;
+                }
                 v->v.i = txt ? corm_datetime_from_iso(txt, NULL) : 0;
                 break;
             }
             case CORM_JSON: {
                 const char* txt = (const char*)sqlite3_column_text(stmt, i);
-                v->v.s = txt ? corm_strdup(txt) : NULL;
+                if (!txt) {
+                    if (sqlite3_errcode(handle) == SQLITE_NOMEM) {
+                        sqlite_free_rows(rows, row_count + 1, col_count);
+                        free(col_types);
+                        sqlite_cleanup_stmt(db, sql);
+                        return CORM_ERR_NOMEM;
+                    }
+                    v->v.s = NULL;
+                } else {
+                    v->v.s = corm_strdup(txt);
+                    if (!v->v.s) {
+                        sqlite_free_rows(rows, row_count + 1, col_count);
+                        free(col_types);
+                        sqlite_cleanup_stmt(db, sql);
+                        return CORM_ERR_NOMEM;
+                    }
+                }
                 break;
             }
             case CORM_BLOB: {
-                int n = sqlite3_column_bytes(stmt, i);
+                const void* bdata = sqlite3_column_blob(stmt, i);
+                int         n = sqlite3_column_bytes(stmt, i);
                 if (n > 0) {
-                    v->v.blob.data = corm_malloc((size_t)n);
-                    if (v->v.blob.data) {
-                        const void* bdata = sqlite3_column_blob(stmt, i);
-                        if (bdata) {
-                            memcpy(v->v.blob.data, bdata, (size_t)n);
-                        }
-                        v->v.blob.len = (size_t)n;
+                    if (!bdata) {
+                        sqlite_free_rows(rows, row_count + 1, col_count);
+                        free(col_types);
+                        sqlite_cleanup_stmt(db, sql);
+                        return CORM_ERR_NOMEM;
                     }
+                    v->v.blob.data = corm_malloc((size_t)n);
+                    if (!v->v.blob.data) {
+                        sqlite_free_rows(rows, row_count + 1, col_count);
+                        free(col_types);
+                        sqlite_cleanup_stmt(db, sql);
+                        return CORM_ERR_NOMEM;
+                    }
+                    memcpy(v->v.blob.data, bdata, (size_t)n);
+                    v->v.blob.len = (size_t)n;
                 } else {
                     v->v.blob.data = NULL;
                     v->v.blob.len = 0;
