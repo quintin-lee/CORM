@@ -608,6 +608,40 @@ test_json_comma_nested_and_escapes(void)
     PASS();
 }
 
+static void
+test_sec65_json_scope_nul_and_bounds(void)
+{
+    TEST("[SEC-65] json_find_key single object scope, NUL escape & truncation guards");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+
+    /* Sibling object key must NOT bleed into first object scope */
+    const char* multi_obj = "{\"id\": 1}{\"name\": \"hijacked\"}";
+    assert(corm_model_from_json(&schema_user_model, &u, multi_obj) == CORM_OK);
+    assert(u.id == 1);
+    assert(u.name[0] == '\0');
+
+    /* Embedded \u0000 must fail closed */
+    memset(&u, 0, sizeof(u));
+    const char* nul_json = "{\"name\": \"ab\\u0000cd\"}";
+    assert(corm_model_from_json(&schema_user_model, &u, nul_json) == CORM_ERR_TYPE);
+
+    /* Oversized string (> field->size or >= 512 JSON token) returns CORM_ERR_BOUNDS */
+    char long_str[128];
+    memset(long_str, 'A', sizeof(long_str) - 1);
+    long_str[sizeof(long_str) - 1] = '\0';
+    assert(corm_field_decode(&schema_user_fields[1], &u, long_str) == CORM_ERR_BOUNDS);
+
+    char huge_json[700];
+    snprintf(huge_json, sizeof(huge_json), "{\"name\": \"");
+    size_t pos = strlen(huge_json);
+    memset(huge_json + pos, 'B', 550);
+    snprintf(huge_json + pos + 550, sizeof(huge_json) - pos - 550, "\"}");
+    assert(corm_model_from_json(&schema_user_model, &u, huge_json) == CORM_ERR_BOUNDS);
+
+    PASS();
+}
+
 /* ── Main ── */
 
 int
@@ -647,6 +681,7 @@ main(int argc, char** argv)
     test_model_to_openapi_small_buf();
     test_model_to_openapi_null();
     test_json_comma_nested_and_escapes();
+    test_sec65_json_scope_nul_and_bounds();
 
     printf("\nResults: %d passed, %d failed out of %d\n",
            tests_passed,

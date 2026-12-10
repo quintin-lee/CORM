@@ -255,18 +255,22 @@ json_parse_token(const char* s)
     return t;
 }
 
-/* Find a JSON key by name. Returns pointer to the value token, or NULL. */
+/* Find a JSON key by name in the top-level '{...}' object. Returns token or JSON_ERROR. */
 static json_token_t
 json_find_key(const char* json, const char* key)
 {
-    const char* p = json;
+    const char* p = json_skip_ws(json);
     size_t      key_len = strlen(key);
+
+    if (*p != '{') {
+        return (json_token_t){JSON_ERROR, NULL, 0};
+    }
+    p++;
 
     while (*p) {
         p = json_skip_ws(p);
-        if (*p == '{' || *p == '}') {
-            p++;
-            continue;
+        if (*p == '}') {
+            return (json_token_t){JSON_ERROR, NULL, 0};
         }
         if (*p != '"') {
             return (json_token_t){JSON_ERROR, NULL, 0};
@@ -350,6 +354,9 @@ json_find_key(const char* json, const char* key)
                     }
                 }
                 p++;
+            }
+            if (depth > 0) {
+                return (json_token_t){JSON_ERROR, NULL, 0};
             }
         } else {
             while (*p && *p != ',' && *p != '}' && *p != ']') {
@@ -462,13 +469,20 @@ corm_field_decode(const corm_field_t* field, void* record, const char* src)
         break;
     case CORM_STRING:
         if (field->size > 0) {
-            strncpy((char*)ptr, src, field->size - 1);
-            ((char*)ptr)[field->size - 1] = '\0';
+            size_t slen = strlen(src);
+            if (slen >= field->size) {
+                return CORM_ERR_BOUNDS;
+            }
+            memcpy(ptr, src, slen + 1);
         }
         break;
     case CORM_TEXT: {
+        char* dup = corm_strdup(src);
+        if (!dup) {
+            return CORM_ERR_NOMEM;
+        }
         char* old = *(char**)ptr;
-        *(char**)ptr = corm_strdup(src);
+        *(char**)ptr = dup;
         corm_free(old);
         break;
     }
@@ -489,8 +503,12 @@ corm_field_decode(const corm_field_t* field, void* record, const char* src)
         break;
     }
     case CORM_JSON: {
+        char* dup = corm_strdup(src);
+        if (!dup) {
+            return CORM_ERR_NOMEM;
+        }
         char* old = *(char**)ptr;
-        *(char**)ptr = corm_strdup(src);
+        *(char**)ptr = dup;
         corm_free(old);
         break;
     }
@@ -680,7 +698,7 @@ corm_model_from_json(const corm_model_t* model, void* record, const char* json)
         char   buf[512];
         size_t copy_len = tok.len;
         if (copy_len >= sizeof(buf)) {
-            copy_len = sizeof(buf) - 1;
+            return CORM_ERR_BOUNDS;
         }
         memcpy(buf, tok.start, copy_len);
         buf[copy_len] = '\0';
@@ -746,8 +764,8 @@ corm_model_from_json(const corm_model_t* model, void* record, const char* json)
                                 return CORM_ERR_TYPE; /* invalid hex digit */
                             }
                         }
-                        if (cp >= 0xD800 && cp <= 0xDFFF) {
-                            return CORM_ERR_TYPE; /* lone surrogate */
+                        if (cp == 0 || (cp >= 0xD800 && cp <= 0xDFFF)) {
+                            return CORM_ERR_TYPE; /* NUL byte or lone surrogate */
                         }
                         if (di + 3 >= sizeof(buf)) {
                             return CORM_ERR_BOUNDS;
@@ -774,15 +792,27 @@ corm_model_from_json(const corm_model_t* model, void* record, const char* json)
                 }
             }
             buf[di] = '\0';
-            corm_field_decode(f, record, buf);
+            corm_err_t derr = corm_field_decode(f, record, buf);
+            if (derr != CORM_OK) {
+                return derr;
+            }
         } else if (tok.type == JSON_NUMBER) {
-            corm_field_decode(f, record, buf);
+            corm_err_t derr = corm_field_decode(f, record, buf);
+            if (derr != CORM_OK) {
+                return derr;
+            }
         } else if (tok.type == JSON_TRUE) {
-            char one[] = "1";
-            corm_field_decode(f, record, one);
+            char       one[] = "1";
+            corm_err_t derr = corm_field_decode(f, record, one);
+            if (derr != CORM_OK) {
+                return derr;
+            }
         } else if (tok.type == JSON_FALSE) {
-            char zero[] = "0";
-            corm_field_decode(f, record, zero);
+            char       zero[] = "0";
+            corm_err_t derr = corm_field_decode(f, record, zero);
+            if (derr != CORM_OK) {
+                return derr;
+            }
         }
         /* JSON_NULL: skip, leave field unchanged */
     }
