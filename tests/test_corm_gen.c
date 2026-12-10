@@ -50,11 +50,13 @@ static int failures = 0;
     printf("  TEST: %-55s", #name);                                                                \
     fflush(stdout);
 
+static int g_sql_seq = 0;
+
 static int
 run_gen(const char* sql, const char* out_dir, const char* prefix)
 {
     char path[512];
-    snprintf(path, sizeof(path), "/tmp/corm_gen_%ld.sql", (long)time(NULL));
+    snprintf(path, sizeof(path), "/tmp/corm_gen_%ld_%d.sql", (long)getpid(), g_sql_seq++);
     FILE* f = fopen(path, "w");
     if (!f) {
         return -1;
@@ -405,6 +407,44 @@ main(void)
                  CORM_SOURCE_DIR);
         ASSERT(system(ccmd) == 0, "generated SEC-76 code failed to compile");
 #endif
+        printf("PASS\n");
+    }
+
+    TEST("PROD-26: comments inside strings, backticks, CONSTRAINT PK, '' default, CHECK");
+    {
+        const char* p26_sql = "CREATE  TABLE IF  NOT  EXISTS `p26_docs` (\n"
+                              "  `id` INTEGER PRIMARY KEY AUTOINCREMENT,\n"
+                              "  `url` TEXT DEFAULT 'http://x.test/--keep/*comment*/',\n"
+                              "  `note` TEXT DEFAULT 'it''s ok',\n"
+                              "  `status` TEXT CHECK (status IN ('open', 'closed')) NOT  NULL,\n"
+                              "  `key_a` INT NOT NULL,\n"
+                              "  `key_b` INT NOT NULL,\n"
+                              "  CONSTRAINT pk_p26 PRIMARY  KEY (`key_a`, `key_b`),\n"
+                              "  CONSTRAINT uq_url UNIQUE (`url`)\n"
+                              ");\n";
+        char        outd[128];
+        snprintf(outd, sizeof(outd), "/tmp/cg_p26_%ld", (long)getpid());
+        char rmcmd[160];
+        snprintf(rmcmd, sizeof(rmcmd), "rm -rf %s", outd);
+        system(rmcmd);
+        ASSERT(run_gen(p26_sql, outd, NULL) == 0, "PROD-26 gen failed");
+        char hpath[256];
+        snprintf(hpath, sizeof(hpath), "%s/p26_docs.h", outd);
+        char* h = read_file(hpath);
+        ASSERT(h != NULL, "p26_docs.h missing");
+        if (h != NULL) {
+            ASSERT(strstr(h, "http://x.test/--keep/*comment*/") != NULL,
+                   "comment markers inside string literal were stripped");
+            ASSERT(strstr(h, "it''s ok") != NULL, "escaped single quote in default lost");
+            ASSERT(strstr(h, "key_a") != NULL && strstr(h, "CORM_FLAG_PRIMARY") != NULL,
+                   "CONSTRAINT PRIMARY KEY columns not marked PK");
+            ASSERT(strstr(h, "CORM_FLAG_UNIQUE") != NULL,
+                   "CONSTRAINT UNIQUE single column not marked UNIQUE");
+            ASSERT(strstr(h, "CORM_FIELD(P26_docs, status, CORM_TEXT, CORM_FLAG_NOT_NULL") != NULL,
+                   "CHECK(...) with comma interfered with NOT NULL");
+        }
+        free(h);
+        system(rmcmd);
         printf("PASS\n");
     }
 

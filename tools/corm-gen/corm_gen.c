@@ -317,6 +317,245 @@ sql_type_to_corm(const char* type_str)
     return TYPE_TEXT;
 }
 
+static bool
+is_ident_char(unsigned char ch)
+{
+    return isalnum(ch) || ch == '_';
+}
+
+static bool
+match_kw(const char** pp, const char* kw)
+{
+    const char* p = *pp;
+    size_t      klen = strlen(kw);
+    if (strncasecmp(p, kw, klen) != 0) {
+        return false;
+    }
+    if (is_ident_char((unsigned char)p[klen])) {
+        return false;
+    }
+    *pp = p + klen;
+    return true;
+}
+
+static bool
+match_kw2(const char** pp, const char* kw1, const char* kw2)
+{
+    const char* save = *pp;
+    if (!match_kw(&save, kw1)) {
+        return false;
+    }
+    skip_whitespace(&save);
+    if (!match_kw(&save, kw2)) {
+        return false;
+    }
+    *pp = save;
+    return true;
+}
+
+static void
+skip_quoted_literal(const char** pp, char qch)
+{
+    const char* p = *pp;
+    if (*p != qch) {
+        return;
+    }
+    p++;
+    while (*p) {
+        if (*p == qch) {
+            if (p[1] == qch) {
+                p += 2;
+                continue;
+            }
+            p++;
+            break;
+        }
+        p++;
+    }
+    *pp = p;
+}
+
+static void
+skip_balanced_parens(const char** pp)
+{
+    const char* p = *pp;
+    if (*p != '(') {
+        return;
+    }
+    int depth = 1;
+    p++;
+    while (*p && depth > 0) {
+        if (*p == '\'' || *p == '"' || *p == '`') {
+            skip_quoted_literal(&p, *p);
+            continue;
+        }
+        if (*p == '(') {
+            depth++;
+        } else if (*p == ')') {
+            depth--;
+        }
+        p++;
+    }
+    *pp = p;
+}
+
+static void
+skip_until_comma_or_end(const char** pp)
+{
+    const char* p = *pp;
+    int         depth = 0;
+    while (*p) {
+        if (*p == '\'' || *p == '"' || *p == '`') {
+            skip_quoted_literal(&p, *p);
+            continue;
+        }
+        if (*p == '(') {
+            depth++;
+            p++;
+            continue;
+        }
+        if (*p == ')') {
+            if (depth == 0) {
+                break;
+            }
+            depth--;
+            p++;
+            continue;
+        }
+        if (*p == ',' && depth == 0) {
+            p++;
+            break;
+        }
+        p++;
+    }
+    *pp = p;
+}
+
+static void
+read_sql_ident(const char** pp, char* out, size_t out_sz, const char* what)
+{
+    skip_whitespace(pp);
+    const char* p = *pp;
+    size_t      ni = 0;
+    if (*p == '"' || *p == '`') {
+        char q = *p++;
+        while (*p) {
+            if (*p == q) {
+                if (p[1] == q) {
+                    if (ni + 1 >= out_sz) {
+                        die_fmt("%s too long (max %zu)", what, out_sz - 1);
+                    }
+                    out[ni++] = q;
+                    p += 2;
+                    continue;
+                }
+                p++;
+                break;
+            }
+            if (ni + 1 >= out_sz) {
+                die_fmt("%s too long (max %zu)", what, out_sz - 1);
+            }
+            out[ni++] = *p++;
+        }
+    } else {
+        while (*p && !isspace((unsigned char)*p) && *p != ',' && *p != '(' && *p != ')' &&
+               *p != ';') {
+            if (ni + 1 >= out_sz) {
+                die_fmt("%s too long (max %zu)", what, out_sz - 1);
+            }
+            out[ni++] = *p++;
+        }
+    }
+    out[ni] = '\0';
+    *pp = p;
+}
+
+static void
+mark_table_pk_columns(tbl_t* tbl, const char** pp)
+{
+    skip_whitespace(pp);
+    const char* p = *pp;
+    if (*p != '(') {
+        return;
+    }
+    p++;
+    while (*p && *p != ')') {
+        skip_whitespace(&p);
+        if (*p == ')') {
+            break;
+        }
+        char colname[SQLITE_MAX_NAME];
+        read_sql_ident(&p, colname, sizeof(colname), "Constraint column name");
+        for (int i = 0; i < tbl->col_count; i++) {
+            if (strcmp(tbl->cols[i].name, colname) == 0) {
+                tbl->cols[i].pk = 1;
+            }
+        }
+        skip_whitespace(&p);
+        while (*p && *p != ',' && *p != ')') {
+            if (*p == '(') {
+                skip_balanced_parens(&p);
+            } else {
+                p++;
+            }
+        }
+        if (*p == ',') {
+            p++;
+        }
+    }
+    if (*p == ')') {
+        p++;
+    }
+    *pp = p;
+}
+
+static void
+mark_table_unique_if_single(tbl_t* tbl, const char** pp)
+{
+    skip_whitespace(pp);
+    const char* p = *pp;
+    if (*p != '(') {
+        return;
+    }
+    p++;
+    char first_col[SQLITE_MAX_NAME] = {0};
+    int  col_cnt = 0;
+    while (*p && *p != ')') {
+        skip_whitespace(&p);
+        if (*p == ')') {
+            break;
+        }
+        char cname[SQLITE_MAX_NAME];
+        read_sql_ident(&p, cname, sizeof(cname), "Unique column name");
+        if (col_cnt == 0) {
+            snprintf(first_col, sizeof(first_col), "%s", cname);
+        }
+        col_cnt++;
+        skip_whitespace(&p);
+        while (*p && *p != ',' && *p != ')') {
+            if (*p == '(') {
+                skip_balanced_parens(&p);
+            } else {
+                p++;
+            }
+        }
+        if (*p == ',') {
+            p++;
+        }
+    }
+    if (*p == ')') {
+        p++;
+    }
+    if (col_cnt == 1 && first_col[0]) {
+        for (int i = 0; i < tbl->col_count; i++) {
+            if (strcmp(tbl->cols[i].name, first_col) == 0) {
+                tbl->cols[i].unique = 1;
+            }
+        }
+    }
+    *pp = p;
+}
+
 static void
 read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
 {
@@ -333,17 +572,38 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
     buf[n] = '\0';
     fclose(fp);
 
-    /* Remove SQL comments. */
+    /* Strip SQL comments outside quoted literals/identifiers ('...', "...", `...`). */
     char* clean = (char*)malloc(n + 1);
     if (!clean) {
+        free(buf);
         die_fmt("malloc failed");
     }
     size_t ci = 0;
+    char   in_quote = 0;
     for (size_t i = 0; i < n;) {
+        if (in_quote) {
+            char ch = buf[i];
+            clean[ci++] = ch;
+            i++;
+            if (ch == in_quote) {
+                if (i < n && buf[i] == in_quote) {
+                    clean[ci++] = buf[i++];
+                } else {
+                    in_quote = 0;
+                }
+            }
+            continue;
+        }
+        if (buf[i] == '\'' || buf[i] == '"' || buf[i] == '`') {
+            in_quote = buf[i];
+            clean[ci++] = buf[i++];
+            continue;
+        }
         if (i + 1 < n && buf[i] == '-' && buf[i + 1] == '-') {
             while (i < n && buf[i] != '\n') {
                 i++;
             }
+            clean[ci++] = ' ';
         } else if (i + 1 < n && buf[i] == '/' && buf[i + 1] == '*') {
             i += 2;
             while (i + 1 < n && !(buf[i] == '*' && buf[i + 1] == '/')) {
@@ -354,6 +614,7 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
             } else {
                 i = n;
             }
+            clean[ci++] = ' ';
         } else {
             clean[ci++] = buf[i++];
         }
@@ -368,53 +629,28 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
     const char* p = buf;
     while (*p) {
         skip_whitespace(&p);
-        if (!strncasecmp(p, "CREATE TABLE", 12)) {
-            p += 12;
+        if (match_kw2(&p, "CREATE", "TABLE") ||
+            (match_kw2(&p, "CREATE", "TEMP") && (skip_whitespace(&p), match_kw(&p, "TABLE"))) ||
+            (match_kw2(&p, "CREATE", "TEMPORARY") &&
+             (skip_whitespace(&p), match_kw(&p, "TABLE")))) {
             skip_whitespace(&p);
 
             /* Skip optional IF NOT EXISTS. */
-            if (strncasecmp(p, "IF", 2) == 0 && isspace((unsigned char)p[2])) {
-                p += 2;
-                skip_whitespace(&p);
-                if (strncasecmp(p, "NOT", 3) == 0 && isspace((unsigned char)p[3])) {
-                    p += 3;
+            const char* ifp = p;
+            if (match_kw(&ifp, "IF")) {
+                skip_whitespace(&ifp);
+                if (match_kw2(&ifp, "NOT", "EXISTS")) {
+                    p = ifp;
                     skip_whitespace(&p);
-                    if (strncasecmp(p, "EXISTS", 6) == 0 &&
-                        (isspace((unsigned char)p[6]) || p[6] == '"' || p[6] == '`')) {
-                        p += 6;
-                        skip_whitespace(&p);
-                    }
                 }
             }
 
             /* Read table name. */
             char tbl_name[SQLITE_MAX_NAME] = {0};
-            skip_whitespace(&p);
-            int ni = 0;
-            if (*p == '"') {
-                p++;
-                while (*p && *p != '"') {
-                    if (ni >= (int)sizeof(tbl_name) - 1) {
-                        die_fmt("Table name too long (max %u)", (unsigned)sizeof(tbl_name) - 1);
-                    }
-                    tbl_name[ni++] = *p++;
-                }
-                if (*p) {
-                    p++;
-                }
-            } else {
-                while (*p && !isspace((unsigned char)*p) && *p != '(' && *p != ',') {
-                    if (ni >= (int)sizeof(tbl_name) - 1) {
-                        die_fmt("Table name too long (max %u)", (unsigned)sizeof(tbl_name) - 1);
-                    }
-                    tbl_name[ni++] = *p++;
-                }
-            }
-            tbl_name[ni] = '\0';
+            read_sql_ident(&p, tbl_name, sizeof(tbl_name), "Table name");
             skip_whitespace(&p);
             if (*p != '(') {
                 die_fmt("Expected '(' after table name in: %s", tbl_name);
-                break;
             }
             p++;
 
@@ -424,134 +660,108 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
             }
             tables = tbl;
             memset(&tables[tcount], 0, sizeof(tbl_t));
-            strncpy(tables[tcount].name, tbl_name, sizeof(tables[tcount].name) - 1);
+            snprintf(tables[tcount].name, sizeof(tables[tcount].name), "%s", tbl_name);
 
             /* Parse columns and constraints until matching ')'. */
-            int paren_depth = 1;
-            while (paren_depth > 0 && *p) {
+            while (*p) {
                 skip_whitespace(&p);
                 if (*p == ')') {
-                    paren_depth--;
                     p++;
-                    continue;
+                    break;
                 }
-                if (*p == '(') {
-                    paren_depth++;
+                if (*p == ',') {
                     p++;
                     continue;
                 }
 
-                /* Detect table-level CONSTRAINT ... PRIMARY KEY (...) — skip it. */
-                if (strncasecmp(p, "CONSTRAINT", 10) == 0) {
-                    while (*p && *p != ';') {
-                        p++;
+                /* Optional table-level CONSTRAINT <name> prefix. */
+                const char* csave = p;
+                if (match_kw(&p, "CONSTRAINT")) {
+                    char cname[SQLITE_MAX_NAME];
+                    read_sql_ident(&p, cname, sizeof(cname), "Constraint name");
+                    skip_whitespace(&p);
+                    if (!cname[0]) {
+                        p = csave;
                     }
-                    continue;
                 }
 
-                /* Check for PRIMARY KEY at table level (not column-level). */
-                if (strncasecmp(p, "PRIMARY KEY", 11) == 0) {
-                    p += 11;
-                    skip_whitespace(&p);
-                    if (*p == '(') {
-                        p++;
-                        int d = 1;
-                        while (*p && d > 0) {
-                            if (*p == '(') {
-                                d++;
-                            } else if (*p == ')') {
-                                d--;
-                            }
-                            p++;
-                        }
-                    }
+                const char* look = p;
+                if (match_kw2(&look, "PRIMARY", "KEY") && (skip_whitespace(&look), *look == '(')) {
+                    p = look;
+                    mark_table_pk_columns(&tables[tcount], &p);
+                    skip_until_comma_or_end(&p);
                     continue;
                 }
-                if (strncasecmp(p, "UNIQUE", 6) == 0) {
-                    p += 6;
-                    skip_whitespace(&p);
-                    if (*p == '(') {
-                        p++;
-                        int depth = 1;
-                        while (*p && depth > 0) {
-                            if (*p == '(') {
-                                depth++;
-                            } else if (*p == ')') {
-                                depth--;
-                            }
-                            p++;
-                        }
+                look = p;
+                if (match_kw(&look, "UNIQUE") &&
+                    (skip_whitespace(&look),
+                     *look == '(' || match_kw(&look, "KEY") || match_kw(&look, "INDEX"))) {
+                    if (*look != '(') {
+                        char iname[SQLITE_MAX_NAME];
+                        read_sql_ident(&look, iname, sizeof(iname), "Index name");
+                        skip_whitespace(&look);
                     }
+                    p = look;
+                    mark_table_unique_if_single(&tables[tcount], &p);
+                    skip_until_comma_or_end(&p);
                     continue;
                 }
-                if (strncasecmp(p, "FOREIGN KEY", 11) == 0) {
-                    p += 11;
-                    skip_whitespace(&p);
-                    if (*p == '(') {
-                        p++;
-                        int depth = 1;
-                        while (*p && depth > 0) {
-                            if (*p == '(') {
-                                depth++;
-                            } else if (*p == ')') {
-                                depth--;
-                            }
-                            p++;
-                        }
-                    }
+                look = p;
+                if ((match_kw2(&look, "FOREIGN", "KEY") || match_kw(&look, "CHECK")) &&
+                    (skip_whitespace(&look), *look == '(')) {
+                    p = look;
+                    skip_until_comma_or_end(&p);
                     continue;
                 }
+                look = p;
+                if (match_kw(&look, "INDEX") || match_kw(&look, "KEY")) {
+                    skip_whitespace(&look);
+                    if (*look == '(') {
+                        p = look;
+                        skip_until_comma_or_end(&p);
+                        continue;
+                    }
+                    if (*look == '"' || *look == '`' || isalpha((unsigned char)*look)) {
+                        const char* id_start = look;
+                        char        tok[SQLITE_MAX_NAME];
+                        read_sql_ident(&look, tok, sizeof(tok), "Index name");
+                        skip_whitespace(&look);
+                        /* If tok followed by '(' is NOT a column type (VARCHAR, INT, etc.), it's
+                         * MySQL KEY idx_name (col). Note if id was unquoted VARCHAR(...), skip. */
+                        bool looks_like_type =
+                            (*id_start != '"' && *id_start != '`') &&
+                            (strcasecmp(tok, "VARCHAR") == 0 || strcasecmp(tok, "NVARCHAR") == 0 ||
+                             strcasecmp(tok, "CHAR") == 0 || strcasecmp(tok, "NCHAR") == 0 ||
+                             strcasecmp(tok, "VARBINARY") == 0 || strcasecmp(tok, "BINARY") == 0 ||
+                             strcasecmp(tok, "DECIMAL") == 0 || strcasecmp(tok, "NUMERIC") == 0 ||
+                             strcasecmp(tok, "INT") == 0 || strcasecmp(tok, "INTEGER") == 0 ||
+                             strcasecmp(tok, "BIGINT") == 0 || strcasecmp(tok, "SMALLINT") == 0 ||
+                             strcasecmp(tok, "TINYINT") == 0);
+                        if (!looks_like_type && *look == '(') {
+                            p = look;
+                            skip_until_comma_or_end(&p);
+                            continue;
+                        }
+                    }
+                }
+                p = csave;
 
                 /* Column definition. */
                 col_t col;
                 memset(&col, 0, sizeof(col));
-
-                /* Column name (possibly quoted). */
-                int ni = 0;
-                if (*p == '"') {
-                    p++;
-                    while (*p && *p != '"') {
-                        if (ni >= (int)sizeof(col.name) - 1) {
-                            die_fmt("Column name too long (max %u)",
-                                    (unsigned)sizeof(col.name) - 1);
-                        }
-                        col.name[ni++] = *p++;
-                    }
-                    if (*p) {
-                        p++;
-                    }
-                } else {
-                    while (*p && !isspace((unsigned char)*p) && *p != ',' && *p != '(' &&
-                           *p != ')') {
-                        if (ni >= (int)sizeof(col.name) - 1) {
-                            die_fmt("Column name too long (max %u)",
-                                    (unsigned)sizeof(col.name) - 1);
-                        }
-                        col.name[ni++] = *p++;
-                    }
-                }
-                col.name[ni] = '\0';
+                read_sql_ident(&p, col.name, sizeof(col.name), "Column name");
+                int ni = (int)strlen(col.name);
 
                 /* Type. */
                 skip_whitespace(&p);
                 if (*p == '(') {
-                    /* Type with size, e.g. VARCHAR(256) */
                     const char* tp_start = p;
-                    int         depth = 1;
-                    p++;
-                    while (*p && depth > 0) {
-                        if (*p == '(') {
-                            depth++;
-                        } else if (*p == ')') {
-                            depth--;
-                        }
-                        p++;
-                    }
+                    skip_balanced_parens(&p);
                     size_t tl = (size_t)(p - tp_start);
                     if (tl >= sizeof(col.sql_type)) {
                         tl = sizeof(col.sql_type) - 1;
                     }
-                    strncpy(col.sql_type, tp_start, tl);
+                    memcpy(col.sql_type, tp_start, tl);
                     col.sql_type[tl] = '\0';
                 } else {
                     const char* tp_start = p;
@@ -563,32 +773,16 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
                     if (tl >= sizeof(col.sql_type)) {
                         tl = sizeof(col.sql_type) - 1;
                     }
-                    strncpy(col.sql_type, tp_start, tl);
+                    memcpy(col.sql_type, tp_start, tl);
                     col.sql_type[tl] = '\0';
                     /* Append parenthesized size if present, e.g. VARCHAR(128). */
                     if (*p == '(') {
                         const char* ps = p;
-                        int         depth = 1;
-                        p++;
-                        while (*p && depth > 0) {
-                            if (*p == '(') {
-                                depth++;
-                            } else if (*p == ')') {
-                                depth--;
-                            }
-                            p++;
-                        }
+                        skip_balanced_parens(&p);
                         size_t ps_len = (size_t)(p - ps);
                         if (ps_len < sizeof(col.sql_type) - tl) {
-                            /* Copy ps to a temp buffer first since ps may overlap
-                             * with col.sql_type after strncat. */
-                            char ps_buf[64];
-                            if (ps_len >= sizeof(ps_buf)) {
-                                ps_len = sizeof(ps_buf) - 1;
-                            }
-                            memcpy(ps_buf, ps, ps_len);
-                            ps_buf[ps_len] = '\0';
-                            strncat(col.sql_type, ps_buf, sizeof(col.sql_type) - tl - 1);
+                            memcpy(col.sql_type + tl, ps, ps_len);
+                            col.sql_type[tl + ps_len] = '\0';
                         }
                     }
                 }
@@ -596,40 +790,52 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
                 /* Parse column constraints. */
                 skip_whitespace(&p);
                 while (*p && *p != ',' && *p != ')') {
-                    if (strncasecmp(p, "NOT NULL", 8) == 0) {
+                    if (match_kw2(&p, "NOT", "NULL")) {
                         col.not_null = 1;
-                        p += 8;
-                    } else if (strncasecmp(p, "NULL", 4) == 0) {
-                        p += 4;
-                    } else if (strncasecmp(p, "PRIMARY KEY", 11) == 0) {
+                    } else if (match_kw(&p, "NULL")) {
+                        /* nullable */
+                    } else if (match_kw2(&p, "PRIMARY", "KEY")) {
                         col.pk = 1;
-                        p += 11;
-                    } else if (strncasecmp(p, "UNIQUE", 6) == 0) {
+                    } else if (match_kw(&p, "UNIQUE")) {
                         col.unique = 1;
-                        p += 6;
-                    } else if (strncasecmp(p, "AUTOINCREMENT", 13) == 0) {
+                    } else if (match_kw(&p, "AUTOINCREMENT") || match_kw(&p, "AUTO_INCREMENT")) {
                         col.autoinc = 1;
-                        p += 13;
-                    } else if (strncasecmp(p, "DEFAULT", 7) == 0) {
-                        p += 7;
+                    } else if (match_kw(&p, "DEFAULT")) {
                         skip_whitespace(&p);
                         if (*p == '\'') {
                             p++;
                             int di = 0;
-                            while (*p && *p != '\'') {
+                            while (*p) {
+                                if (*p == '\'') {
+                                    if (p[1] == '\'') {
+                                        if (di < (int)sizeof(col.default_val) - 1) {
+                                            col.default_val[di++] = '\'';
+                                        }
+                                        p += 2;
+                                        continue;
+                                    }
+                                    p++;
+                                    break;
+                                }
                                 if (di < (int)sizeof(col.default_val) - 1) {
                                     col.default_val[di++] = *p;
                                 }
                                 p++;
                             }
-                            if (*p) {
-                                p++;
-                            }
                             col.default_val[di] = '\0';
                             col.has_default = 1;
                             col.is_str_default = 1;
+                        } else if (*p == '(') {
+                            const char* ds = p;
+                            skip_balanced_parens(&p);
+                            size_t dlen = (size_t)(p - ds);
+                            if (dlen >= sizeof(col.default_val)) {
+                                dlen = sizeof(col.default_val) - 1;
+                            }
+                            memcpy(col.default_val, ds, dlen);
+                            col.default_val[dlen] = '\0';
+                            col.has_default = 1;
                         } else {
-                            /* Numeric default. */
                             int di = 0;
                             while (*p && !isspace((unsigned char)*p) && *p != ',' && *p != ')') {
                                 if (di < (int)sizeof(col.default_val) - 1) {
@@ -639,6 +845,14 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
                             }
                             col.default_val[di] = '\0';
                             col.has_default = 1;
+                        }
+                    } else if (*p == '(') {
+                        skip_balanced_parens(&p);
+                    } else if (*p == '\'' || *p == '"' || *p == '`') {
+                        skip_quoted_literal(&p, *p);
+                    } else if (is_ident_char((unsigned char)*p)) {
+                        while (is_ident_char((unsigned char)*p)) {
+                            p++;
                         }
                     } else {
                         p++;
@@ -660,9 +874,13 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
 
             tcount++;
         } else {
-            /* Skip to next semicolon or newline. */
+            /* Skip to next semicolon or newline, respecting quoted strings. */
             while (*p && *p != ';' && *p != '\n') {
-                p++;
+                if (*p == '\'' || *p == '"' || *p == '`') {
+                    skip_quoted_literal(&p, *p);
+                } else {
+                    p++;
+                }
             }
             if (*p == ';') {
                 p++;
