@@ -48,7 +48,7 @@ run_mongo_core_suite(void)
     corm_err_t err = corm_open(uri, &db);
     if (err != CORM_OK) {
         fprintf(stderr, "MongoDB open failed (%s): %s\n", uri, corm_err_string(err));
-        return 1;
+        exit(1);
     }
     assert(corm_ping(db) == CORM_OK);
 
