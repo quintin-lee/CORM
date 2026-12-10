@@ -20,6 +20,7 @@ struct corm_result {
     pthread_mutex_t      refcount_lock; /**< Protects refcount for async/thread-safe usage */
     struct corm_result** preloaded;     /**< Per-row preloaded relation results (NULL if unused) */
     corm_value_t*        _data_block;   /**< Single block allocation for all row data (internal) */
+    bool                 is_arena_backed; /**< Owned by corm_arena_result_t; skip heap frees */
 };
 typedef struct corm_result corm_result_t;
 

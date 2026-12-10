@@ -26,9 +26,28 @@ typedef struct corm_slab_class {
     uint8_t**              bitmaps;          /* Per-slab allocation bitmasks */
 } corm_slab_class_t;
 
+typedef struct corm_slab_large_node {
+    void*                        ptr;
+    struct corm_slab_large_node* next;
+} corm_slab_large_node_t;
+
 struct corm_slab {
-    corm_slab_class_t classes[CORM_SLAB_NUM_CLASSES];
+    corm_slab_class_t       classes[CORM_SLAB_NUM_CLASSES];
+    corm_slab_large_node_t* large_list;
 };
+
+static void
+slab_free_large_list(corm_slab_t* slab)
+{
+    corm_slab_large_node_t* node = slab->large_list;
+    while (node) {
+        corm_slab_large_node_t* next = node->next;
+        free(node->ptr);
+        free(node);
+        node = next;
+    }
+    slab->large_list = NULL;
+}
 
 static inline size_t
 slab_align(size_t n)
@@ -121,6 +140,7 @@ corm_slab_destroy(corm_slab_t* slab)
             free(cls->slabs);
         }
     }
+    slab_free_large_list(slab);
     free(slab);
 }
 
@@ -211,8 +231,19 @@ corm_slab_alloc(corm_slab_t* slab, size_t size)
 
     int cls_idx = size_to_class(size);
     if (cls_idx < 0) {
-        /* Oversized: fall back to system allocator */
-        return malloc(size);
+        /* Oversized: fall back to system allocator with lifecycle tracking */
+        void*                   p = malloc(size);
+        corm_slab_large_node_t* node =
+            (corm_slab_large_node_t*)malloc(sizeof(corm_slab_large_node_t));
+        if (!p || !node) {
+            free(p);
+            free(node);
+            return NULL;
+        }
+        node->ptr = p;
+        node->next = slab->large_list;
+        slab->large_list = node;
+        return p;
     }
 
     corm_slab_class_t* cls = &slab->classes[cls_idx];
@@ -249,6 +280,17 @@ corm_slab_free(corm_slab_t* slab, void* ptr)
             return;
         }
     }
+    corm_slab_large_node_t** pp = &slab->large_list;
+    while (*pp) {
+        if ((*pp)->ptr == ptr) {
+            corm_slab_large_node_t* victim = *pp;
+            *pp = victim->next;
+            free(victim->ptr);
+            free(victim);
+            return;
+        }
+        pp = &(*pp)->next;
+    }
     /* ptr not from this slab or already freed — ignore */
 }
 
@@ -258,6 +300,8 @@ corm_slab_reset(corm_slab_t* slab)
     if (!slab) {
         return;
     }
+
+    slab_free_large_list(slab);
 
     for (int i = 0; i < CORM_SLAB_NUM_CLASSES; i++) {
         corm_slab_class_t* cls = &slab->classes[i];

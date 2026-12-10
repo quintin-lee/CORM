@@ -88,7 +88,7 @@ corm_result_release(corm_result_t* r)
     r->refcount--;
     last = (r->refcount <= 0);
     pthread_mutex_unlock(&r->refcount_lock);
-    if (!last) {
+    if (!last || r->is_arena_backed) {
         return;
     }
 

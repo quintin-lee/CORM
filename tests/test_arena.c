@@ -782,6 +782,39 @@ test_expr_not_and_update_delete(void)
     PASS();
 }
 
+static void
+test_sec67_arena_result_and_slab_large(void)
+{
+    TEST("[SEC-67] arena_result external alloc/retain/release & slab large tracking");
+
+    /* Arena-backed result must support retain/release without UAF or double-free */
+    corm_arena_result_t* ar = corm_arena_result_new(2, 2, 1024);
+    assert(ar != NULL);
+    assert(ar->base.is_arena_backed);
+    corm_result_retain(&ar->base);
+    assert(ar->base.refcount == 2);
+    corm_result_release(&ar->base);
+    assert(ar->base.refcount == 1);
+    corm_result_release(&ar->base); /* Last refcount still waits for arena_result_free */
+    corm_arena_result_free(ar);
+
+    /* Slab large (> 8192) tracking: free, double-free, and destroy/reset auto-reclaim */
+    corm_slab_t* slab = NULL;
+    assert(corm_slab_create(&slab) == 0);
+    void* p1 = corm_slab_alloc(slab, 16384);
+    void* p2 = corm_slab_alloc(slab, 32768);
+    void* p3 = corm_slab_alloc(slab, 12000);
+    assert(p1 && p2 && p3);
+    corm_slab_free(slab, p1);
+    corm_slab_free(slab, p1); /* Double free safely ignored */
+    corm_slab_reset(slab);    /* Reclaims p2 without leak */
+    void* p4 = corm_slab_alloc(slab, 16384);
+    assert(p4 != NULL);
+    corm_slab_destroy(slab);  /* Reclaims p3 and p4 cleanly */
+
+    PASS();
+}
+
 /* ── Main ── */
 
 int
@@ -802,6 +835,7 @@ main(void)
     test_expr_query_integration();
     test_expr_pg_placeholders();
     test_expr_not_and_update_delete();
+    test_sec67_arena_result_and_slab_large();
 
     printf("\n=== Results: %d passed, %d failed ===\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
