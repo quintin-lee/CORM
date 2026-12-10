@@ -100,6 +100,14 @@ corm_future_worker(void* arg)
     corm_result_t*  res = NULL;
     int64_t         affected = 0;
 
+    pthread_mutex_lock(&f->lock);
+    if (f->canceled) {
+        pthread_mutex_unlock(&f->lock);
+        err = CORM_ERR_ABORTED;
+        goto done;
+    }
+    pthread_mutex_unlock(&f->lock);
+
     if (!bt) {
         err = CORM_ERR_NULL;
         goto done;
@@ -455,14 +463,70 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
 void
 corm_future_wait(corm_future_t* future)
 {
+    if (future) {
+        (void)corm_future_wait_timeout(future, INT64_MAX);
+    }
+}
+
+int
+corm_future_wait_timeout(corm_future_t* future, int64_t timeout_ms)
+{
     if (!future) {
-        return;
+        return -1;
     }
     pthread_mutex_lock(&future->lock);
-    while (!future->completed) {
-        pthread_cond_wait(&future->cond, &future->lock);
+    if (future->completed) {
+        pthread_mutex_unlock(&future->lock);
+        return 1;
+    }
+    if (timeout_ms <= 0) {
+        pthread_mutex_unlock(&future->lock);
+        return 0;
+    }
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t add_sec = timeout_ms / 1000;
+    int64_t add_nsec = (timeout_ms % 1000) * 1000000LL;
+    ts.tv_nsec += add_nsec;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec += ts.tv_nsec / 1000000000L;
+        ts.tv_nsec %= 1000000000L;
+    }
+    ts.tv_sec += add_sec;
+    int rc = 0;
+    while (!future->completed && !future->canceled) {
+        rc = pthread_cond_timedwait(&future->cond, &future->lock, &ts);
+        if (rc == ETIMEDOUT) {
+            break;
+        }
+    }
+    int result;
+    if (future->completed) {
+        result = 1;
+    } else if (future->canceled) {
+        result = 1; /* treated as completed for wait purposes */
+    } else {
+        result = 0; /* timeout */
     }
     pthread_mutex_unlock(&future->lock);
+    return result;
+}
+
+corm_err_t
+corm_future_cancel(corm_future_t* future)
+{
+    if (!future) {
+        return CORM_ERR_NULL;
+    }
+    pthread_mutex_lock(&future->lock);
+    if (future->completed) {
+        pthread_mutex_unlock(&future->lock);
+        return CORM_OK; /* already done, nothing to cancel */
+    }
+    future->canceled = 1;
+    pthread_cond_broadcast(&future->cond);
+    pthread_mutex_unlock(&future->lock);
+    return CORM_OK;
 }
 
 int

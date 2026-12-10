@@ -34,6 +34,7 @@ typedef struct corm_future {
     pthread_cond_t  cond;
     pthread_t       tid;
     int             completed;
+    int             canceled; /**< Set by corm_future_cancel(); worker checks before execution */
 } corm_future_t;
 
 /** Submit a query for async execution. The query is deep-copied internally;
@@ -52,6 +53,17 @@ extern void corm_future_wait(corm_future_t* future);
 /** Non-blocking check — returns true when the query has completed.
  * Safe to call from any thread. */
 extern int corm_future_ready(corm_future_t* future);
+
+/** Wait up to `timeout_ms` milliseconds for the future to complete.
+ * Returns 1 if completed, 0 if timed out, -1 on error (e.g. NULL future).
+ * Safe to call from any thread. */
+extern int corm_future_wait_timeout(corm_future_t* future, int64_t timeout_ms);
+
+/** Request cancellation of the async query. The worker checks this flag
+ * before executing the query; if already running, cancellation is
+ * best-effort (depends on backend driver interrupt support). Returns
+ * CORM_OK on success, CORM_ERR_NULL if future is NULL. */
+extern corm_err_t corm_future_cancel(corm_future_t* future);
 
 /** Get completion status. */
 extern corm_future_status_t corm_future_status(corm_future_t* future);

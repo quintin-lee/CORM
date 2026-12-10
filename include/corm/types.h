@@ -71,8 +71,9 @@ typedef enum {
     CORM_ERR_BOUNDS = 0x0502, /**< Index or array out of bounds */
 
     /* Transaction (0x06xx) */
-    CORM_ERR_NESTED = 0x0600, /**< Nested transaction not allowed */
-    CORM_ERR_TX = 0x0601,     /**< Transaction error */
+    CORM_ERR_NESTED = 0x0600,  /**< Nested transaction not allowed */
+    CORM_ERR_TX = 0x0601,      /**< Transaction error */
+    CORM_ERR_ABORTED = 0x0602, /**< Operation aborted (e.g. async future cancelled) */
 
     /* Pool / resource (0x07xx) */
     CORM_ERR_POOL = 0x0700, /**< Pool error */

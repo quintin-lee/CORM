@@ -1499,6 +1499,8 @@ err_code_name(corm_err_t err)
         return "Resource busy";
     case CORM_ERR_DRIVER:
         return "Driver error";
+    case CORM_ERR_ABORTED:
+        return "Operation aborted";
     default:
         return "Unknown error";
     }
