@@ -1,11 +1,14 @@
 #include "corm/cache.h"
 #include "internal/corm_internal.h"
+#include <errno.h>
 #include <inttypes.h>
 #include <pthread.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <sys/random.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -17,34 +20,49 @@ cache_now_ms(void)
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 
-/* ── Lock token generator (128-bit hex) ── */
+/* ── Lock token generator (128-bit CSPRNG hex, fail-closed) ── */
 
-static _Atomic uint64_t g_lock_seq = 0;
-
-static void
+static bool
 generate_lock_token(char out[64])
 {
     uint8_t bytes[16];
-    bool    got_random = false;
-    FILE*   fp = fopen("/dev/urandom", "rb");
-    if (fp) {
-        if (fread(bytes, 1, sizeof(bytes), fp) == sizeof(bytes)) {
-            got_random = true;
+    size_t  filled = 0;
+
+#ifdef __linux__
+    while (filled < sizeof(bytes)) {
+        ssize_t n = getrandom(bytes + filled, sizeof(bytes) - filled, 0);
+        if (n > 0) {
+            filled += (size_t)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n < 0 && errno == ENOSYS) {
+            break;
+        } else {
+            return false;
         }
+    }
+#endif
+
+    if (filled < sizeof(bytes)) {
+        FILE* fp = fopen("/dev/urandom", "rb");
+        if (!fp) {
+            return false;
+        }
+        size_t nr = fread(bytes + filled, 1, sizeof(bytes) - filled, fp);
         fclose(fp);
+        filled += nr;
     }
-    if (!got_random) {
-        uint64_t a = atomic_fetch_add_explicit(&g_lock_seq, 1, memory_order_relaxed) + 1;
-        uint64_t b = ((uint64_t)cache_now_ms() << 16) ^ (uint64_t)getpid();
-        memcpy(bytes, &a, 8);
-        memcpy(bytes + 8, &b, 8);
+    if (filled != sizeof(bytes)) {
+        return false;
     }
+
     static const char hex[] = "0123456789abcdef";
     for (int i = 0; i < 16; i++) {
         out[i * 2] = hex[(bytes[i] >> 4) & 0xF];
         out[i * 2 + 1] = hex[bytes[i] & 0xF];
     }
     out[32] = '\0';
+    return true;
 }
 
 /* ── In-memory cache & distributed lock provider (bounded LRU + hash index) ── */
@@ -595,7 +613,9 @@ corm_lock_acquire(corm_cache_t*      cache,
     }
     int64_t lease = ttl_ms > 0 ? ttl_ms : 10000;
     char    tok[64];
-    generate_lock_token(tok);
+    if (!generate_lock_token(tok)) {
+        return CORM_ERR_GENERIC;
+    }
     corm_err_t err = cache->ops->lock_acquire(cache->impl, key, tok, lease);
     if (err == CORM_OK) {
         snprintf(out_token->key, sizeof(out_token->key), "%s", key);

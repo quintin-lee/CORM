@@ -322,6 +322,23 @@ test_distributed_locks(void)
     }
     assert(counter == 80);
 
+    /* SEC-17: 100 rapid lock acquires produce unique 32-char lowercase hex CSPRNG tokens */
+    char prev_tokens[100][64];
+    for (int i = 0; i < 100; i++) {
+        corm_lock_token_t lt = {0};
+        assert(corm_lock_acquire(cache, "lock:entropy:test", 1000, &lt) == CORM_OK);
+        assert(strlen(lt.token) == 32);
+        for (int c = 0; c < 32; c++) {
+            char ch = lt.token[c];
+            assert((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'));
+        }
+        for (int j = 0; j < i; j++) {
+            assert(strcmp(prev_tokens[j], lt.token) != 0);
+        }
+        snprintf(prev_tokens[i], sizeof(prev_tokens[i]), "%s", lt.token);
+        assert(corm_lock_release(cache, &lt) == CORM_OK);
+    }
+
     corm_cache_close(cache);
     printf("  TEST: explicit distributed locks & concurrency ... PASS\n");
 }
