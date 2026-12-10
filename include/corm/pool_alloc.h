@@ -8,8 +8,12 @@ extern "C" {
 #endif
 
 /**
- * Fixed-size object pool allocator (avoid name clash with corm_pool_t in
- * include/corm/pool.h which is the connection pool).
+ * @experimental
+ *
+ * Fixed-size object pool allocator — NOT part of libcorm library target.
+ * API may change without notice. Do not use in production code.
+ * (Avoid name clash with corm_pool_t in include/corm/pool.h which is
+ * the connection pool.)
  *
  * Pre-allocates a pool of N objects of size `obj_size`. Each allocation is O(1)
  * from the free list. Deallocation is also O(1) — push back onto the free list.

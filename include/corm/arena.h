@@ -9,7 +9,12 @@ extern "C" {
 #endif
 
 /**
+ * @experimental
+ *
  * Arena allocator — O(1) bump-pointer allocation with bulk reset.
+ *
+ * NOT part of the libcorm library target; compiled only for test_arena.
+ * API may change without notice. Do not use in production code.
  *
  * All allocations within an arena share a single underlying memory chunk.
  * Resetting the arena is O(1): simply advance the pointer back to the start.

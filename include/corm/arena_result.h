@@ -9,7 +9,12 @@
 extern "C" {
 #endif
 
-/*
+/**
+ * @experimental
+ *
+ * Arena-backed result set — NOT part of libcorm library target.
+ * API may change without notice. Do not use in production code.
+ *
  * Arena-backed result set — all row data, column names, and preloaded
  * results are allocated from a single arena. corm_arena_result_free() resets
  * the arena in O(1) instead of N individual free() calls.

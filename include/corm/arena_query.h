@@ -9,7 +9,14 @@
 extern "C" {
 #endif
 
-/** Opaque database connection handle. */
+/**
+ * @experimental
+ *
+ * Arena-backed query builder — NOT part of libcorm library target.
+ * API may change without notice. Do not use in production code.
+ *
+ * Opaque database connection handle.
+ */
 struct corm;
 
 /*

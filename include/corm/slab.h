@@ -8,6 +8,11 @@ extern "C" {
 #endif
 
 /**
+ * @experimental
+ *
+ * Slab allocator — NOT part of libcorm library target.
+ * API may change without notice. Do not use in production code.
+ *
  * Slab allocator — fixed-size object allocator with multiple size classes.
  *
  * Pre-allocates slabs for each supported size class. Allocation is O(1) from
