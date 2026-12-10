@@ -92,10 +92,9 @@ corm_create_batch(
         /* Build SQL: INSERT INTO t (c1,c2,...) VALUES (p,p,...),(p,p,...) */
         corm_strbuf_t sql;
         corm_strbuf_init(&sql);
-        {
-            const char* q = corm_dialect_quote(bt, model->table_name);
-            corm_strbuf_appendf(&sql, "INSERT INTO %s%s%s (", q, model->table_name, q);
-        }
+        corm_strbuf_append(&sql, "INSERT INTO ");
+        corm_append_quoted_ident(&sql, bt, model->table_name);
+        corm_strbuf_append(&sql, " (");
         int ci = 0;
         for (int j = 0; j < model->field_count; j++) {
             corm_field_t* f = &model->fields[j];
@@ -105,10 +104,7 @@ corm_create_batch(
             if (ci > 0) {
                 corm_strbuf_append(&sql, ", ");
             }
-            const char* q = corm_dialect_quote(bt, f->name);
-            corm_strbuf_append(&sql, q);
-            corm_strbuf_append(&sql, f->name);
-            corm_strbuf_append(&sql, q);
+            corm_append_quoted_ident(&sql, bt, f->name);
             ci++;
         }
         corm_strbuf_append(&sql, ") VALUES ");
@@ -233,34 +229,22 @@ corm_delete_batch_fast(corm_t*       db,
         corm_strbuf_t sql;
         corm_strbuf_init(&sql);
 
-        const char* q = corm_dialect_quote(bt, model->table_name);
-        const char* pk_q = corm_dialect_quote(bt, model->fields[pk_field_idx].name);
-
         if (soft_delete_idx >= 0) {
-            const char* sd_q = corm_dialect_quote(bt, model->fields[soft_delete_idx].name);
-            char        ph[16];
+            char ph[16];
             corm_dialect_placeholder_str(bt, 0, ph, sizeof(ph));
-            corm_strbuf_appendf(&sql,
-                                "UPDATE %s%s%s SET %s%s%s = %s WHERE %s%s%s IN (",
-                                q,
-                                model->table_name,
-                                q,
-                                sd_q,
-                                model->fields[soft_delete_idx].name,
-                                sd_q,
-                                ph,
-                                pk_q,
-                                model->fields[pk_field_idx].name,
-                                pk_q);
+            corm_strbuf_append(&sql, "UPDATE ");
+            corm_append_quoted_ident(&sql, bt, model->table_name);
+            corm_strbuf_append(&sql, " SET ");
+            corm_append_quoted_ident(&sql, bt, model->fields[soft_delete_idx].name);
+            corm_strbuf_appendf(&sql, " = %s WHERE ", ph);
+            corm_append_quoted_ident(&sql, bt, model->fields[pk_field_idx].name);
+            corm_strbuf_append(&sql, " IN (");
         } else {
-            corm_strbuf_appendf(&sql,
-                                "DELETE FROM %s%s%s WHERE %s%s%s IN (",
-                                q,
-                                model->table_name,
-                                q,
-                                pk_q,
-                                model->fields[pk_field_idx].name,
-                                pk_q);
+            corm_strbuf_append(&sql, "DELETE FROM ");
+            corm_append_quoted_ident(&sql, bt, model->table_name);
+            corm_strbuf_append(&sql, " WHERE ");
+            corm_append_quoted_ident(&sql, bt, model->fields[pk_field_idx].name);
+            corm_strbuf_append(&sql, " IN (");
         }
 
         int           total_binds = current_batch + (soft_delete_idx >= 0 ? 1 : 0);

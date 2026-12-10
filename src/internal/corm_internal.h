@@ -196,6 +196,30 @@ corm_is_valid_identifier(const char* name)
     return true;
 }
 
+/** Append an identifier wrapped in dialect quotes, doubling any embedded quote
+ *  characters so identifier names cannot break out of quoting. */
+static inline void
+corm_append_quoted_ident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name)
+{
+    if (!sql || !name) {
+        return;
+    }
+    const char* q = corm_dialect_quote(bt, name);
+    if (!q || !q[0]) {
+        corm_strbuf_append(sql, name);
+        return;
+    }
+    char qch = q[0];
+    corm_strbuf_appendn(sql, &qch, 1);
+    for (const char* p = name; *p; p++) {
+        if (*p == qch) {
+            corm_strbuf_appendn(sql, &qch, 1);
+        }
+        corm_strbuf_appendn(sql, p, 1);
+    }
+    corm_strbuf_appendn(sql, &qch, 1);
+}
+
 corm_err_t corm_update_internal(corm_query_t* q, int* affected, void* record);
 corm_err_t corm_delete_internal(corm_query_t* q, int* affected, void* record);
 void       corm_query_free_structured_fields(corm_query_t* q);

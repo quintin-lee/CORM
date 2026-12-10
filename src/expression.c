@@ -423,10 +423,7 @@ expr_render(const corm_expr_t* e, corm_strbuf_t* sql, corm_backend_type_t bt, in
 
     switch (e->type) {
     case CORM_EXPR_COLUMN: {
-        const char* q = corm_dialect_quote(bt, e->data.col.name);
-        corm_strbuf_append(sql, q);
-        corm_strbuf_append(sql, e->data.col.name);
-        corm_strbuf_append(sql, q);
+        corm_append_quoted_ident(sql, bt, e->data.col.name);
         break;
     }
     case CORM_EXPR_LITERAL:

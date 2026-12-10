@@ -207,18 +207,13 @@ corm_find(corm_query_t* q, corm_result_t** out)
                     if (pk_count > 0) {
                         /* Phase 2: execute one batch query */
                         corm_backend_type_t bt = q->db->backend->type;
-                        const char*         qt = corm_dialect_quote(bt, rel->target_table);
-                        const char*         qc = corm_dialect_quote(bt, target_match_field->name);
                         corm_strbuf_t       psql;
                         corm_strbuf_init(&psql);
-                        corm_strbuf_appendf(&psql,
-                                            "SELECT * FROM %s%s%s WHERE %s%s%s IN (",
-                                            qt,
-                                            rel->target_table,
-                                            qt,
-                                            qc,
-                                            target_match_field->name,
-                                            qc);
+                        corm_strbuf_append(&psql, "SELECT * FROM ");
+                        corm_append_quoted_ident(&psql, bt, rel->target_table);
+                        corm_strbuf_append(&psql, " WHERE ");
+                        corm_append_quoted_ident(&psql, bt, target_match_field->name);
+                        corm_strbuf_append(&psql, " IN (");
                         for (int k = 0; k < pk_count; k++) {
                             if (k > 0) {
                                 corm_strbuf_append(&psql, ", ");

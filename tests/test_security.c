@@ -252,6 +252,28 @@ test_sec10_strbuf_overflow(void)
     printf("PASS\n");
 }
 
+static void
+test_sec11_quoted_ident_escaping(void)
+{
+    printf("  TEST: [SEC-11] SQL identifier quote doubling ... ");
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+
+    corm_append_quoted_ident(&sb, CORM_BACKEND_SQLITE, "a\"b");
+    assert(strcmp(corm_strbuf_cstr(&sb), "\"a\"\"b\"") == 0);
+
+    corm_strbuf_clear(&sb);
+    corm_append_quoted_ident(&sb, CORM_BACKEND_POSTGRES, "x\"\"y");
+    assert(strcmp(corm_strbuf_cstr(&sb), "\"x\"\"\"\"y\"") == 0);
+
+    corm_strbuf_clear(&sb);
+    corm_append_quoted_ident(&sb, CORM_BACKEND_MYSQL, "col`1");
+    assert(strcmp(corm_strbuf_cstr(&sb), "`col``1`") == 0);
+
+    corm_strbuf_free(&sb);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -264,6 +286,7 @@ main(void)
     test_sec06_cache_decode_oom_dos();
     test_sec07_type_confusion_guards();
     test_sec10_strbuf_overflow();
+    test_sec11_quoted_ident_escaping();
 
     printf("All security tests passed!\n");
     return 0;

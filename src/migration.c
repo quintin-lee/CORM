@@ -11,9 +11,7 @@ create_table(corm_t* db, corm_backend_type_t backend, corm_model_t* model)
     corm_strbuf_init(&sql);
 
     corm_strbuf_appendf(&sql, "CREATE TABLE %s ", corm_dialect_if_not_exists(backend));
-    corm_strbuf_append(&sql, corm_dialect_quote(backend, model->table_name));
-    corm_strbuf_append(&sql, model->table_name);
-    corm_strbuf_append(&sql, corm_dialect_quote(backend, model->table_name));
+    corm_append_quoted_ident(&sql, backend, model->table_name);
     corm_strbuf_append(&sql, " (");
 
     int pk_count = 0;
@@ -31,9 +29,7 @@ create_table(corm_t* db, corm_backend_type_t backend, corm_model_t* model)
         }
 
         /* Column name */
-        corm_strbuf_append(&sql, corm_dialect_quote(backend, f->name));
-        corm_strbuf_append(&sql, f->name);
-        corm_strbuf_append(&sql, corm_dialect_quote(backend, f->name));
+        corm_append_quoted_ident(&sql, backend, f->name);
 
         /* Column type */
         if (f->flags & CORM_FLAG_AUTOINC) {
@@ -95,9 +91,7 @@ create_table(corm_t* db, corm_backend_type_t backend, corm_model_t* model)
                 if (added > 0) {
                     corm_strbuf_append(&sql, ", ");
                 }
-                corm_strbuf_append(&sql, corm_dialect_quote(backend, f->name));
-                corm_strbuf_append(&sql, f->name);
-                corm_strbuf_append(&sql, corm_dialect_quote(backend, f->name));
+                corm_append_quoted_ident(&sql, backend, f->name);
                 added++;
             }
         }
@@ -122,14 +116,17 @@ drop_index_on_table(corm_t* db, const char* table, const char* name)
     }
 
     corm_backend_type_t bt = db->backend->type;
-    const char*         lq = corm_dialect_quote(bt, "");
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
     if (bt == CORM_BACKEND_MYSQL && table) {
-        corm_strbuf_appendf(&sql, "DROP INDEX %s%s%s ON %s%s%s", lq, name, lq, lq, table, lq);
+        corm_strbuf_append(&sql, "DROP INDEX ");
+        corm_append_quoted_ident(&sql, bt, name);
+        corm_strbuf_append(&sql, " ON ");
+        corm_append_quoted_ident(&sql, bt, table);
     } else {
-        corm_strbuf_appendf(&sql, "DROP INDEX IF EXISTS %s%s%s", lq, name, lq);
+        corm_strbuf_append(&sql, "DROP INDEX IF EXISTS ");
+        corm_append_quoted_ident(&sql, bt, name);
     }
 
     corm_err_t err = corm_exec(db, corm_strbuf_cstr(&sql));
@@ -199,17 +196,11 @@ corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
 
             corm_strbuf_t alter_buf;
             corm_strbuf_init(&alter_buf);
-            const char* lq = corm_dialect_quote(backend, m->table_name);
-
-            corm_strbuf_appendf(&alter_buf,
-                                "ALTER TABLE %s%s%s ADD COLUMN %s%s%s %s",
-                                lq,
-                                m->table_name,
-                                lq,
-                                lq,
-                                f->name,
-                                lq,
-                                type_buf);
+            corm_strbuf_append(&alter_buf, "ALTER TABLE ");
+            corm_append_quoted_ident(&alter_buf, backend, m->table_name);
+            corm_strbuf_append(&alter_buf, " ADD COLUMN ");
+            corm_append_quoted_ident(&alter_buf, backend, f->name);
+            corm_strbuf_appendf(&alter_buf, " %s", type_buf);
 
             if (f->flags & CORM_FLAG_NOT_NULL) {
                 corm_strbuf_append(&alter_buf, " NOT NULL");
@@ -349,25 +340,18 @@ corm_create_index(
         name = name_buf;
     }
 
-    const char* lq = corm_dialect_quote(bt, "");
     const char* unique_str = (flags & CORM_FLAG_UNIQUE) ? "UNIQUE " : "";
     const char* ifne_str = (bt == CORM_BACKEND_MYSQL) ? "" : "IF NOT EXISTS ";
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
-    corm_strbuf_appendf(&sql,
-                        "CREATE %sINDEX %s%s%s%s ON %s%s%s(%s%s%s)",
-                        unique_str,
-                        ifne_str,
-                        lq,
-                        name,
-                        lq,
-                        lq,
-                        table,
-                        lq,
-                        lq,
-                        column,
-                        lq);
+    corm_strbuf_appendf(&sql, "CREATE %sINDEX %s", unique_str, ifne_str);
+    corm_append_quoted_ident(&sql, bt, name);
+    corm_strbuf_append(&sql, " ON ");
+    corm_append_quoted_ident(&sql, bt, table);
+    corm_strbuf_append(&sql, "(");
+    corm_append_quoted_ident(&sql, bt, column);
+    corm_strbuf_append(&sql, ")");
 
     corm_err_t err = corm_exec(db, corm_strbuf_cstr(&sql));
     corm_strbuf_free(&sql);
@@ -384,11 +368,10 @@ corm_drop_index(corm_t* db, const char* name)
         return CORM_ERR_TYPE;
     }
 
-    const char* lq = corm_dialect_quote(db->backend->type, "");
-
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
-    corm_strbuf_appendf(&sql, "DROP INDEX IF EXISTS %s%s%s", lq, name, lq);
+    corm_strbuf_append(&sql, "DROP INDEX IF EXISTS ");
+    corm_append_quoted_ident(&sql, db->backend->type, name);
 
     corm_err_t err = corm_exec(db, corm_strbuf_cstr(&sql));
     corm_strbuf_free(&sql);

@@ -1,5 +1,6 @@
 #include "corm_pub.h"
 #include "corm/expr.h"
+#include "internal/corm_internal.h"
 
 /* ── SQL builder: builds SQL strings from query state ── */
 
@@ -7,10 +8,7 @@
 static void
 qident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name)
 {
-    const char* q = corm_dialect_quote(bt, name);
-    corm_strbuf_append(sql, q);
-    corm_strbuf_append(sql, name);
-    corm_strbuf_append(sql, q);
+    corm_append_quoted_ident(sql, bt, name);
 }
 
 /* Find the next unquoted '?' placeholder in `text`, skipping over SQL string
