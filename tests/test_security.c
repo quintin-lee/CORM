@@ -1656,6 +1656,66 @@ test_sec48_ddl_default_and_fk_validation(void)
     printf("PASS\n");
 }
 
+static void
+test_sec49_mongo_identifier_validation(void)
+{
+    printf("  TEST: [SEC-49] MongoDB simple identifier enforcement ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    assert(!corm_is_simple_identifier("$gt"));
+    assert(!corm_is_simple_identifier("a.b"));
+    assert(!corm_is_simple_identifier("a$b"));
+    assert(!corm_is_simple_identifier(""));
+
+    /* Bad table name ($ or .) rejected by Mongo model/filter validators and corm_validate_model */
+    corm_field_t ok_fields[] = {
+        {.name = "id",         .type = CORM_INT64, .flags = CORM_FLAG_PRIMARY    },
+        {.name = "deleted_at", .type = CORM_INT64, .flags = CORM_FLAG_SOFT_DELETE},
+    };
+    corm_model_t bad_tbl = {
+        .table_name = "users.$cmd",
+        .fields = ok_fields,
+        .field_count = 2,
+        .struct_size = 32,
+    };
+    assert(corm_validate_model(&bad_tbl) == CORM_ERR_TYPE);
+    assert(corm_mongo_validate_model(&bad_tbl) == CORM_ERR_TYPE);
+
+    /* Bad field name ($ operator / dotted path) rejected */
+    corm_field_t bad_fields[] = {
+        {.name = "id",  .type = CORM_INT64,  .flags = CORM_FLAG_PRIMARY    },
+        {.name = "$ne", .type = CORM_STRING, .flags = CORM_FLAG_SOFT_DELETE},
+    };
+    corm_model_t bad_col = {
+        .table_name = "sec49_users",
+        .fields = bad_fields,
+        .field_count = 2,
+        .struct_size = 32,
+    };
+    assert(corm_validate_model(&bad_col) == CORM_ERR_TYPE);
+    assert(corm_mongo_validate_model(&bad_col) == CORM_ERR_TYPE);
+
+    corm_query_t* q = corm_query_new(db, &bad_col);
+    assert(corm_mongo_validate_filter_query(db, q) == CORM_ERR_TYPE);
+    corm_query_free(q);
+
+    /* Nested dotted field name rejected */
+    corm_field_t dot_fields[] = {
+        {.name = "profile.role", .type = CORM_STRING},
+    };
+    corm_model_t dot_col = {
+        .table_name = "sec49_users",
+        .fields = dot_fields,
+        .field_count = 1,
+        .struct_size = 32,
+    };
+    assert(corm_mongo_validate_model(&dot_col) == CORM_ERR_TYPE);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1693,6 +1753,7 @@ main(void)
     test_sec46_mongo_fail_closed_filter();
     test_sec47_clause_validation();
     test_sec48_ddl_default_and_fk_validation();
+    test_sec49_mongo_identifier_validation();
 
     printf("All security tests passed!\n");
     return 0;

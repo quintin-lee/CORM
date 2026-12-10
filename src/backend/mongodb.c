@@ -55,6 +55,23 @@ corm_mongo_like_to_regex(const char* pattern, corm_strbuf_t* out)
 }
 
 corm_err_t
+corm_mongo_validate_model(const corm_model_t* model)
+{
+    if (!model) {
+        return CORM_ERR_NULL;
+    }
+    if (!corm_is_simple_identifier(model->table_name)) {
+        return CORM_ERR_TYPE;
+    }
+    for (int i = 0; i < model->field_count; i++) {
+        if (!corm_is_simple_identifier(model->fields[i].name)) {
+            return CORM_ERR_TYPE;
+        }
+    }
+    return CORM_OK;
+}
+
+corm_err_t
 corm_mongo_validate_filter_query(corm_t* db, const corm_query_t* q)
 {
     if (!q) {
@@ -65,6 +82,15 @@ corm_mongo_validate_filter_query(corm_t* db, const corm_query_t* q)
             corm_set_err_msg(db, "MongoDB query has predicate build error");
         }
         return q->build_err;
+    }
+    if (q->model) {
+        corm_err_t merr = corm_mongo_validate_model(q->model);
+        if (merr != CORM_OK) {
+            if (db) {
+                corm_set_err_msg(db, "MongoDB model/field name must be a simple identifier");
+            }
+            return merr;
+        }
     }
     if (q->joins.len > 0 || q->having.len > 0 || q->group.len > 0) {
         if (db) {
@@ -633,6 +659,10 @@ static corm_err_t
 mongo_record_to_bson(
     corm_t* db, const corm_model_t* model, const void* record, bson_t* doc, int64_t* out_id)
 {
+    corm_err_t merr = corm_mongo_validate_model(model);
+    if (merr != CORM_OK) {
+        return merr;
+    }
     bson_init(doc);
     int64_t pk_id = 0;
 
@@ -1320,6 +1350,10 @@ mongo_ensure_model(corm_t* db, const struct corm_model* model)
     mongo_conn_t* mc = (mongo_conn_t*)db->conn;
     if (!mc || !mc->client || !model) {
         return CORM_ERR_NULL;
+    }
+    if (corm_mongo_validate_model(model) != CORM_OK) {
+        corm_set_err_msg(db, "MongoDB model/field name must be a simple identifier");
+        return CORM_ERR_TYPE;
     }
 
     for (int i = 0; i < model->field_count; i++) {
