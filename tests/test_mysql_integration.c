@@ -246,6 +246,22 @@ test_mysql_simple_query(void)
         return 0;
     }
 
+    /* PROD-07: result-returning statement via corm_exec must drain and not wedge next query */
+    if (corm_exec(db, "SELECT 1") != CORM_OK) {
+        fprintf(stderr, "MySQL exec SELECT 1 failed: %s\n", corm_get_error(db)->message);
+        corm_close(db);
+        return 0;
+    }
+    corm_result_t* after_res = NULL;
+    if (corm_raw(db, "SELECT 2 AS n", &after_res) != CORM_OK || !after_res ||
+        after_res->row_count != 1 || corm_result_int(after_res, 0, 0) != 2) {
+        fprintf(stderr, "MySQL post-exec query failed (possible Commands out of sync)\n");
+        corm_result_release(after_res);
+        corm_close(db);
+        return 0;
+    }
+    corm_result_release(after_res);
+
     ok = 1;
     corm_close(db);
     return ok;

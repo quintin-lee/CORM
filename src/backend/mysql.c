@@ -286,6 +286,12 @@ cleanup:
 
 #ifdef CORM_HAVE_MYSQL
 
+#if defined(MARIADB_BASE_VERSION)
+typedef my_bool corm_my_bool_t;
+#else
+typedef bool corm_my_bool_t;
+#endif
+
 /* Adapter matching corm_stmt_cache destroy_fn signature; all call sites
  * guarantee stmt != NULL before invoking. */
 static void
@@ -315,6 +321,8 @@ mysql_open(corm_t* db, const char* dsn)
 
     unsigned int conn_timeout = corm_mysql_timeout_sec(db->config.timeout_ms);
     mysql_options(handle, MYSQL_OPT_CONNECT_TIMEOUT, &conn_timeout);
+    mysql_options(handle, MYSQL_OPT_READ_TIMEOUT, &conn_timeout);
+    mysql_options(handle, MYSQL_OPT_WRITE_TIMEOUT, &conn_timeout);
     mysql_options(handle, MYSQL_SET_CHARSET_NAME, "utf8mb4");
 
     if (parsed.ssl_mode != CORM_MYSQL_SSL_UNSET) {
@@ -346,8 +354,11 @@ mysql_open(corm_t* db, const char* dsn)
             goto cleanup;
         }
 #else
-        if (parsed.ssl_mode != CORM_MYSQL_SSL_DISABLED &&
-            parsed.ssl_mode != CORM_MYSQL_SSL_PREFERRED) {
+        if (parsed.ssl_mode == CORM_MYSQL_SSL_DISABLED) {
+            bool disable = false;
+            mysql_options(handle, MYSQL_OPT_SSL_ENFORCE, &disable);
+            mysql_options(handle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &disable);
+        } else if (parsed.ssl_mode != CORM_MYSQL_SSL_PREFERRED) {
             bool enforce = true;
             if (mysql_options(handle, MYSQL_OPT_SSL_ENFORCE, &enforce) != 0) {
                 corm_set_err_msg(db, "Failed to enforce MariaDB TLS");
@@ -566,6 +577,8 @@ mysql_get_or_prepare_stmt(corm_t* db, MYSQL* handle, const char* sql, MYSQL_STMT
             corm_set_err_msg(db, "Failed to cache prepared statement");
             return cerr == CORM_ERR_NOMEM ? CORM_ERR_NOMEM : CORM_ERR_BACKEND;
         }
+    } else {
+        mysql_stmt_reset(stmt);
     }
     *out_stmt = stmt;
     return CORM_OK;
@@ -589,6 +602,24 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
         }
         db->last_insert_id_val = (int64_t)mysql_insert_id(handle);
         db->rows_affected_val = (int)mysql_affected_rows(handle);
+
+        /* Drain any returned or trailing multi-statement result sets so the
+         * connection never wedges in Commands out of sync (error 2014). */
+        int nrc = 0;
+        do {
+            MYSQL_RES* extra = mysql_store_result(handle);
+            if (extra) {
+                mysql_free_result(extra);
+            } else if (mysql_field_count(handle) != 0 || mysql_errno(handle) != 0) {
+                corm_set_err_msg(db, "%s", mysql_error(handle));
+                return CORM_ERR_BACKEND;
+            }
+            nrc = mysql_next_result(handle);
+        } while (nrc == 0);
+        if (nrc > 0) {
+            corm_set_err_msg(db, "%s", mysql_error(handle));
+            return CORM_ERR_BACKEND;
+        }
         return CORM_OK;
     }
 
@@ -620,6 +651,7 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
     if (mysql_stmt_execute(stmt) != 0) {
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
         mysql_free_bind(bind, params, param_count);
+        mysql_stmt_reset(stmt);
         return CORM_ERR_BACKEND;
     }
 
@@ -627,6 +659,7 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
     db->rows_affected_val = (int)mysql_stmt_affected_rows(stmt);
 
     mysql_free_bind(bind, params, param_count);
+    mysql_stmt_reset(stmt);
     /* Do NOT close cached stmt — reuse next time */
     return CORM_OK;
 }
@@ -643,10 +676,15 @@ mysql_field_to_corm_type(const MYSQL_FIELD* field)
 
 /* Query using MySQL's simple (non-param) API */
 static corm_err_t
-mysql_simple_query(MYSQL* handle, corm_result_t** out)
+mysql_simple_query(corm_t* db, MYSQL* handle, corm_result_t** out)
 {
     MYSQL_RES* mysql_res = mysql_store_result(handle);
     if (!mysql_res) {
+        if (mysql_field_count(handle) != 0 || mysql_errno(handle) != 0) {
+            corm_set_err_msg(db, "%s", mysql_error(handle));
+            *out = NULL;
+            return CORM_ERR_BACKEND;
+        }
         *out = NULL;
         return CORM_OK;
     }
@@ -672,7 +710,7 @@ mysql_simple_query(MYSQL* handle, corm_result_t** out)
         return CORM_ERR_NOMEM;
     }
     for (int i = 0; i < col_count; i++) {
-        res->column_names[i] = corm_strdup(fields[i].name);
+        res->column_names[i] = corm_strdup(fields[i].name ? fields[i].name : "");
         if (!res->column_names[i]) {
             mysql_free_result(mysql_res);
             corm_result_release(res);
@@ -683,7 +721,7 @@ mysql_simple_query(MYSQL* handle, corm_result_t** out)
 
     MYSQL_ROW row;
     int       r = 0;
-    while ((row = mysql_fetch_row(mysql_res))) {
+    while (r < row_count && (row = mysql_fetch_row(mysql_res))) {
         unsigned long* lengths = mysql_fetch_lengths(mysql_res);
         for (int i = 0; i < col_count; i++) {
             corm_value_t* v = &res->rows[r][i];
@@ -702,24 +740,48 @@ mysql_simple_query(MYSQL* handle, corm_result_t** out)
             case CORM_TEXT:
             case CORM_JSON:
                 v->v.s = corm_strdup(row[i]);
+                if (!v->v.s) {
+                    mysql_free_result(mysql_res);
+                    corm_result_release(res);
+                    return CORM_ERR_NOMEM;
+                }
                 break;
             case CORM_DATETIME:
                 v->v.i = corm_datetime_from_iso(row[i], NULL);
                 break;
             case CORM_BLOB:
-                v->v.blob.data = corm_malloc(lengths[i]);
-                if (v->v.blob.data) {
+                if (lengths && lengths[i] > 0) {
+                    v->v.blob.data = corm_malloc(lengths[i]);
+                    if (!v->v.blob.data) {
+                        mysql_free_result(mysql_res);
+                        corm_result_release(res);
+                        return CORM_ERR_NOMEM;
+                    }
                     memcpy(v->v.blob.data, row[i], lengths[i]);
                     v->v.blob.len = lengths[i];
+                } else {
+                    v->v.blob.data = NULL;
+                    v->v.blob.len = 0;
                 }
                 break;
             default:
                 v->v.s = corm_strdup(row[i]);
+                if (!v->v.s) {
+                    mysql_free_result(mysql_res);
+                    corm_result_release(res);
+                    return CORM_ERR_NOMEM;
+                }
                 v->type = CORM_TEXT;
                 break;
             }
         }
         r++;
+    }
+    if (mysql_errno(handle) != 0) {
+        corm_set_err_msg(db, "%s", mysql_error(handle));
+        mysql_free_result(mysql_res);
+        corm_result_release(res);
+        return CORM_ERR_BACKEND;
     }
 
     mysql_free_result(mysql_res);
@@ -768,12 +830,31 @@ mysql_stmt_query(corm_t*         db,
     }
     if (exec_rc != 0) {
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+        mysql_stmt_reset(stmt);
+        return CORM_ERR_BACKEND;
+    }
+
+    if (mysql_stmt_field_count(stmt) == 0) {
+        mysql_stmt_reset(stmt);
+        *out = NULL;
+        return CORM_OK;
+    }
+
+    /* Populate fields[i].max_length before fetching metadata so MariaDB Connector/C
+     * and libmysqlclient both expose accurate column max_length values. */
+    corm_my_bool_t update_max_len = 1;
+    mysql_stmt_attr_set(stmt, STMT_ATTR_UPDATE_MAX_LENGTH, &update_max_len);
+
+    if (mysql_stmt_store_result(stmt) != 0) {
+        corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+        mysql_stmt_reset(stmt);
         return CORM_ERR_BACKEND;
     }
 
     MYSQL_RES* meta = mysql_stmt_result_metadata(stmt);
     if (!meta) {
-        /* Not a result-returning query — stmt stays in cache */
+        mysql_stmt_free_result(stmt);
+        mysql_stmt_reset(stmt);
         *out = NULL;
         return CORM_OK;
     }
@@ -783,26 +864,18 @@ mysql_stmt_query(corm_t*         db,
     if (raw_cols == 0 || raw_cols > (unsigned int)INT_MAX || !fields) {
         corm_set_err_msg(db, "Invalid MySQL prepared statement metadata");
         mysql_free_result(meta);
+        mysql_stmt_free_result(stmt);
+        mysql_stmt_reset(stmt);
         return CORM_ERR_BOUNDS;
     }
     int col_count = (int)raw_cols;
-
-    /* Populate fields[i].max_length accurately so large TEXT/BLOB columns are not truncated. */
-    bool update_max_len = true;
-    mysql_stmt_attr_set(stmt, STMT_ATTR_UPDATE_MAX_LENGTH, &update_max_len);
-
-    /* Store results so max_length is populated */
-    if (mysql_stmt_store_result(stmt) != 0) {
-        corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-        mysql_free_result(meta);
-        return CORM_ERR_BACKEND;
-    }
 
     my_ulonglong raw_rows = mysql_stmt_num_rows(stmt);
     if (raw_rows > (my_ulonglong)INT_MAX) {
         corm_set_err_msg(db, "MySQL result row count exceeds INT_MAX");
         mysql_free_result(meta);
         mysql_stmt_free_result(stmt);
+        mysql_stmt_reset(stmt);
         return CORM_ERR_BOUNDS;
     }
     int row_count = (int)raw_rows;
@@ -810,15 +883,18 @@ mysql_stmt_query(corm_t*         db,
     corm_result_t* res = corm_result_new(col_count, row_count);
     if (!res) {
         mysql_free_result(meta);
+        mysql_stmt_free_result(stmt);
+        mysql_stmt_reset(stmt);
         return CORM_ERR_NOMEM;
     }
 
     /* Column info */
     for (int i = 0; i < col_count; i++) {
-        res->column_names[i] = corm_strdup(fields[i].name);
+        res->column_names[i] = corm_strdup(fields[i].name ? fields[i].name : "");
         if (!res->column_names[i]) {
             mysql_free_result(meta);
             mysql_stmt_free_result(stmt);
+            mysql_stmt_reset(stmt);
             corm_result_release(res);
             return CORM_ERR_NOMEM;
         }
@@ -826,14 +902,13 @@ mysql_stmt_query(corm_t*         db,
     }
 
     if (row_count > 0) {
-        /* Set up result bind buffers */
-        MYSQL_BIND*    result_bind = (MYSQL_BIND*)calloc((size_t)col_count, sizeof(MYSQL_BIND));
-        char*          is_null = (char*)calloc((size_t)col_count, sizeof(char));
-        unsigned long* lengths = (unsigned long*)calloc((size_t)col_count, sizeof(unsigned long));
-        char*          errors = (char*)calloc((size_t)col_count, sizeof(char));
-        /* Per-column allocated buffer — freed after row copy */
-        char**         buffers = (char**)calloc((size_t)col_count, sizeof(char*));
-        unsigned long* buf_lens = (unsigned long*)calloc((size_t)col_count, sizeof(unsigned long));
+        MYSQL_BIND*     result_bind = (MYSQL_BIND*)calloc((size_t)col_count, sizeof(MYSQL_BIND));
+        corm_my_bool_t* is_null =
+            (corm_my_bool_t*)calloc((size_t)col_count, sizeof(corm_my_bool_t));
+        unsigned long*  lengths = (unsigned long*)calloc((size_t)col_count, sizeof(unsigned long));
+        corm_my_bool_t* errors = (corm_my_bool_t*)calloc((size_t)col_count, sizeof(corm_my_bool_t));
+        char**          buffers = (char**)calloc((size_t)col_count, sizeof(char*));
+        unsigned long*  buf_lens = (unsigned long*)calloc((size_t)col_count, sizeof(unsigned long));
 
         if (!result_bind || !is_null || !lengths || !errors || !buffers || !buf_lens) {
             free(result_bind);
@@ -849,44 +924,32 @@ mysql_stmt_query(corm_t*         db,
             free(buf_lens);
             mysql_free_result(meta);
             mysql_stmt_free_result(stmt);
+            mysql_stmt_reset(stmt);
             corm_result_release(res);
             return CORM_ERR_NOMEM;
         }
 
         bool alloc_ok = true;
         for (int i = 0; i < col_count; i++) {
-            result_bind[i].is_null = (void*)&is_null[i];
+            result_bind[i].is_null = &is_null[i];
             result_bind[i].length = &lengths[i];
-            result_bind[i].error = (void*)&errors[i];
-            /* Map CORM type → MySQL type for result binding */
+            result_bind[i].error = &errors[i];
             switch (res->column_types[i]) {
             case CORM_INT64:
                 result_bind[i].buffer_type = MYSQL_TYPE_LONGLONG;
-                break;
-            case CORM_DOUBLE:
-                result_bind[i].buffer_type = MYSQL_TYPE_DOUBLE;
-                break;
-            case CORM_BLOB:
-                result_bind[i].buffer_type = MYSQL_TYPE_BLOB;
-                break;
-            default:
-                result_bind[i].buffer_type = MYSQL_TYPE_STRING;
-                break;
-            }
-
-            /* Allocate buffer based on column type */
-            switch (res->column_types[i]) {
-            case CORM_INT64:
                 buf_lens[i] = sizeof(long long);
                 break;
             case CORM_DOUBLE:
+                result_bind[i].buffer_type = MYSQL_TYPE_DOUBLE;
                 buf_lens[i] = sizeof(double);
                 break;
             case CORM_BLOB:
+                result_bind[i].buffer_type = MYSQL_TYPE_BLOB;
                 buf_lens[i] =
                     (unsigned long)(fields[i].max_length > 0 ? fields[i].max_length : 65536);
                 break;
             default: {
+                result_bind[i].buffer_type = MYSQL_TYPE_STRING;
                 unsigned long mlen = fields[i].max_length;
                 if (mlen > 0 && mlen < (unsigned long)UINT32_MAX) {
                     buf_lens[i] = mlen + 1;
@@ -920,13 +983,15 @@ mysql_stmt_query(corm_t*         db,
             free(buf_lens);
             mysql_free_result(meta);
             mysql_stmt_free_result(stmt);
+            mysql_stmt_reset(stmt);
             corm_result_release(res);
             return alloc_ok ? CORM_ERR_BACKEND : CORM_ERR_NOMEM;
         }
 
         /* Fetch rows */
-        int r = 0;
-        int fetch_rc;
+        int        r = 0;
+        int        fetch_rc = 0;
+        corm_err_t row_err = CORM_OK;
         while (r < row_count &&
                ((fetch_rc = mysql_stmt_fetch(stmt)) == 0 || fetch_rc == MYSQL_DATA_TRUNCATED)) {
             for (int i = 0; i < col_count; i++) {
@@ -936,6 +1001,7 @@ mysql_stmt_query(corm_t*         db,
                     v->is_null = true;
                     continue;
                 }
+                unsigned long actual_len = lengths[i];
                 switch (v->type) {
                 case CORM_INT64:
                     v->v.i = *(long long*)buffers[i];
@@ -943,38 +1009,99 @@ mysql_stmt_query(corm_t*         db,
                 case CORM_DOUBLE:
                     v->v.f = *(double*)buffers[i];
                     break;
-                case CORM_TEXT:
-                case CORM_JSON:
-                    buffers[i][buf_lens[i] - 1] = '\0';
-                    v->v.s = corm_strdup(buffers[i]);
-                    break;
-                case CORM_DATETIME:
-                    buffers[i][buf_lens[i] - 1] = '\0';
-                    v->v.i = corm_datetime_from_iso(buffers[i], NULL);
-                    break;
                 case CORM_BLOB: {
-                    size_t copy_len =
-                        lengths[i] < buf_lens[i] ? (size_t)lengths[i] : (size_t)buf_lens[i];
-                    if (copy_len > 0) {
-                        v->v.blob.data = corm_malloc(copy_len);
-                        if (v->v.blob.data) {
-                            memcpy(v->v.blob.data, buffers[i], copy_len);
-                            v->v.blob.len = copy_len;
-                        }
-                    } else {
+                    if (actual_len == 0) {
                         v->v.blob.data = NULL;
                         v->v.blob.len = 0;
+                        break;
+                    }
+                    v->v.blob.data = corm_malloc((size_t)actual_len);
+                    if (!v->v.blob.data) {
+                        row_err = CORM_ERR_NOMEM;
+                        break;
+                    }
+                    if (actual_len > buf_lens[i]) {
+                        MYSQL_BIND    refetch = {0};
+                        unsigned long dummy_len = 0;
+                        refetch.buffer_type = MYSQL_TYPE_BLOB;
+                        refetch.buffer = v->v.blob.data;
+                        refetch.buffer_length = actual_len;
+                        refetch.length = &dummy_len;
+                        if (mysql_stmt_fetch_column(stmt, &refetch, (unsigned int)i, 0) != 0) {
+                            corm_free(v->v.blob.data);
+                            v->v.blob.data = NULL;
+                            corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+                            row_err = CORM_ERR_BACKEND;
+                            break;
+                        }
+                    } else {
+                        memcpy(v->v.blob.data, buffers[i], (size_t)actual_len);
+                    }
+                    v->v.blob.len = (size_t)actual_len;
+                    break;
+                }
+                case CORM_TEXT:
+                case CORM_JSON:
+                case CORM_DATETIME:
+                default: {
+                    char* str_val = NULL;
+                    if (actual_len >= buf_lens[i]) {
+                        /* Re-fetch untruncated value using reported actual_len */
+                        if (actual_len >= (unsigned long)SIZE_MAX) {
+                            row_err = CORM_ERR_BOUNDS;
+                            break;
+                        }
+                        str_val = (char*)corm_malloc((size_t)actual_len + 1);
+                        if (!str_val) {
+                            row_err = CORM_ERR_NOMEM;
+                            break;
+                        }
+                        MYSQL_BIND    refetch = {0};
+                        unsigned long dummy_len = 0;
+                        refetch.buffer_type = MYSQL_TYPE_STRING;
+                        refetch.buffer = str_val;
+                        refetch.buffer_length = actual_len + 1;
+                        refetch.length = &dummy_len;
+                        if (mysql_stmt_fetch_column(stmt, &refetch, (unsigned int)i, 0) != 0) {
+                            corm_free(str_val);
+                            corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+                            row_err = CORM_ERR_BACKEND;
+                            break;
+                        }
+                        str_val[actual_len] = '\0';
+                    } else {
+                        buffers[i][actual_len] = '\0';
+                        str_val = corm_strdup(buffers[i]);
+                        if (!str_val) {
+                            row_err = CORM_ERR_NOMEM;
+                            break;
+                        }
+                    }
+                    if (v->type == CORM_DATETIME) {
+                        v->v.i = corm_datetime_from_iso(str_val, NULL);
+                        corm_free(str_val);
+                    } else {
+                        if (v->type != CORM_TEXT && v->type != CORM_JSON) {
+                            v->type = CORM_TEXT;
+                        }
+                        v->v.s = str_val;
                     }
                     break;
                 }
-                default:
-                    buffers[i][buf_lens[i] - 1] = '\0';
-                    v->v.s = corm_strdup(buffers[i]);
-                    v->type = CORM_TEXT;
+                }
+                if (row_err != CORM_OK) {
                     break;
                 }
             }
+            if (row_err != CORM_OK) {
+                break;
+            }
             r++;
+        }
+
+        if (row_err == CORM_OK && r < row_count && fetch_rc != MYSQL_NO_DATA) {
+            corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+            row_err = CORM_ERR_BACKEND;
         }
 
         free(result_bind);
@@ -986,10 +1113,19 @@ mysql_stmt_query(corm_t*         db,
         }
         free(buffers);
         free(buf_lens);
+
+        if (row_err != CORM_OK) {
+            mysql_free_result(meta);
+            mysql_stmt_free_result(stmt);
+            mysql_stmt_reset(stmt);
+            corm_result_release(res);
+            return row_err;
+        }
     }
 
     mysql_free_result(meta);
     mysql_stmt_free_result(stmt);
+    mysql_stmt_reset(stmt);
     *out = res;
     return CORM_OK;
 }
@@ -1011,7 +1147,7 @@ corm_mysql_query(
             corm_set_err_msg(db, "%s", mysql_error(handle));
             return CORM_ERR_BACKEND;
         }
-        return mysql_simple_query(handle, out);
+        return mysql_simple_query(db, handle, out);
     }
 
     return mysql_stmt_query(db, handle, sql, params, param_count, out);
@@ -1129,6 +1265,10 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
 
     MYSQL_RES* mysql_res = mysql_store_result(handle);
     if (!mysql_res) {
+        if (mysql_field_count(handle) != 0 || mysql_errno(handle) != 0) {
+            corm_set_err_msg(db, "%s", mysql_error(handle));
+            return CORM_ERR_BACKEND;
+        }
         *out = NULL;
         *count = 0;
         return CORM_OK;
@@ -1144,6 +1284,12 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
     MYSQL_ROW row;
     while ((row = mysql_fetch_row(mysql_res))) {
         if (n >= cap) {
+            if (cap > INT_MAX / 2) {
+                corm_column_info_free(*out, n);
+                *out = NULL;
+                mysql_free_result(mysql_res);
+                return CORM_ERR_BOUNDS;
+            }
             cap *= 2;
             corm_column_info_t* tmp =
                 (corm_column_info_t*)corm_realloc(*out, (size_t)cap * sizeof(corm_column_info_t));
@@ -1161,6 +1307,20 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
         col->not_null = (row[2] && strcmp(row[2], "YES") != 0) ? 1 : 0;
         col->is_pk = (row[3] && strcmp(row[3], "PRI") == 0) ? 1 : 0;
         col->default_value = row[4] ? corm_strdup(row[4]) : NULL;
+        if ((row[0] && !col->name) || (row[1] && !col->type_name) ||
+            (row[4] && !col->default_value)) {
+            corm_column_info_free(*out, n);
+            *out = NULL;
+            mysql_free_result(mysql_res);
+            return CORM_ERR_NOMEM;
+        }
+    }
+    if (mysql_errno(handle) != 0) {
+        corm_set_err_msg(db, "%s", mysql_error(handle));
+        corm_column_info_free(*out, n);
+        *out = NULL;
+        mysql_free_result(mysql_res);
+        return CORM_ERR_BACKEND;
     }
 
     mysql_free_result(mysql_res);
@@ -1203,6 +1363,10 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
 
     MYSQL_RES* mysql_res = mysql_store_result(handle);
     if (!mysql_res) {
+        if (mysql_field_count(handle) != 0 || mysql_errno(handle) != 0) {
+            corm_set_err_msg(db, "%s", mysql_error(handle));
+            return CORM_ERR_BACKEND;
+        }
         *out = NULL;
         *count = 0;
         return CORM_OK;
@@ -1225,6 +1389,12 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
         }
 
         if (n >= cap) {
+            if (cap > INT_MAX / 2) {
+                corm_index_info_free(*out, n);
+                *out = NULL;
+                mysql_free_result(mysql_res);
+                return CORM_ERR_BOUNDS;
+            }
             cap *= 2;
             corm_index_info_t* tmp =
                 (corm_index_info_t*)corm_realloc(*out, (size_t)cap * sizeof(corm_index_info_t));
@@ -1241,6 +1411,19 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
         info->name = row[2] ? corm_strdup(row[2]) : NULL;
         info->column = row[4] ? corm_strdup(row[4]) : NULL;
         info->unique = (row[1] && strcmp(row[1], "0") == 0) ? 1 : 0;
+        if ((row[2] && !info->name) || (row[4] && !info->column)) {
+            corm_index_info_free(*out, n);
+            *out = NULL;
+            mysql_free_result(mysql_res);
+            return CORM_ERR_NOMEM;
+        }
+    }
+    if (mysql_errno(handle) != 0) {
+        corm_set_err_msg(db, "%s", mysql_error(handle));
+        corm_index_info_free(*out, n);
+        *out = NULL;
+        mysql_free_result(mysql_res);
+        return CORM_ERR_BACKEND;
     }
 
     mysql_free_result(mysql_res);
