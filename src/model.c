@@ -191,21 +191,56 @@ corm_field_set_value(void* record, corm_field_t* field, corm_value_t* val)
         return;
     }
     switch (field->type) {
-    case CORM_INT:
-        *(int*)ptr = (int)val->v.i;
+    case CORM_INT: {
+        int iv = 0;
+        if (val->type == CORM_INT || val->type == CORM_INT64 || val->type == CORM_DATETIME) {
+            iv = (int)val->v.i;
+        } else if (val->type == CORM_BOOL) {
+            iv = val->v.b ? 1 : 0;
+        } else if (val->type == CORM_FLOAT || val->type == CORM_DOUBLE) {
+            iv = (int)val->v.f;
+        }
+        *(int*)ptr = iv;
         break;
+    }
     case CORM_INT64:
-        *(int64_t*)ptr = val->v.i;
+    case CORM_DATETIME: {
+        int64_t iv = 0;
+        if (val->type == CORM_INT || val->type == CORM_INT64 || val->type == CORM_DATETIME) {
+            iv = val->v.i;
+        } else if (val->type == CORM_BOOL) {
+            iv = val->v.b ? 1 : 0;
+        } else if (val->type == CORM_FLOAT || val->type == CORM_DOUBLE) {
+            iv = (int64_t)val->v.f;
+        }
+        *(int64_t*)ptr = iv;
         break;
-    case CORM_FLOAT:
-        *(float*)ptr = (float)val->v.f;
+    }
+    case CORM_FLOAT: {
+        float fv = 0.0f;
+        if (val->type == CORM_FLOAT || val->type == CORM_DOUBLE) {
+            fv = (float)val->v.f;
+        } else if (val->type == CORM_INT || val->type == CORM_INT64) {
+            fv = (float)val->v.i;
+        }
+        *(float*)ptr = fv;
         break;
-    case CORM_DOUBLE:
-        *(double*)ptr = val->v.f;
+    }
+    case CORM_DOUBLE: {
+        double dv = 0.0;
+        if (val->type == CORM_FLOAT || val->type == CORM_DOUBLE) {
+            dv = val->v.f;
+        } else if (val->type == CORM_INT || val->type == CORM_INT64) {
+            dv = (double)val->v.i;
+        }
+        *(double*)ptr = dv;
         break;
+    }
     case CORM_STRING:
         if (field->size > 0) {
-            if (val->v.s) {
+            bool is_str = (val->type == CORM_STRING || val->type == CORM_TEXT ||
+                           val->type == CORM_JSON || val->type == CORM_JSONB);
+            if (is_str && val->v.s) {
                 strncpy((char*)ptr, val->v.s, field->size - 1);
                 ((char*)ptr)[field->size - 1] = '\0';
             } else {
@@ -213,29 +248,29 @@ corm_field_set_value(void* record, corm_field_t* field, corm_value_t* val)
             }
         }
         break;
-    case CORM_TEXT: {
+    case CORM_TEXT:
+    case CORM_JSON:
+    case CORM_JSONB: {
+        bool  is_str = (val->type == CORM_STRING || val->type == CORM_TEXT ||
+                       val->type == CORM_JSON || val->type == CORM_JSONB);
         char* old = *(char**)ptr;
-        *(char**)ptr = val->v.s ? corm_strdup(val->v.s) : NULL;
+        *(char**)ptr = (is_str && val->v.s) ? corm_strdup(val->v.s) : NULL;
         corm_free(old);
         break;
     }
     case CORM_BOOL:
-        *(bool*)ptr = val->v.b;
+        if (val->type == CORM_BOOL) {
+            *(bool*)ptr = val->v.b;
+        } else if (val->type == CORM_INT || val->type == CORM_INT64) {
+            *(bool*)ptr = val->v.i != 0;
+        } else {
+            *(bool*)ptr = false;
+        }
         break;
     case CORM_BLOB:
-        if (val->v.blob.data && val->v.blob.len <= field->size) {
+        if (val->type == CORM_BLOB && val->v.blob.data && val->v.blob.len <= field->size) {
             memcpy(ptr, val->v.blob.data, val->v.blob.len);
         }
         break;
-    case CORM_DATETIME:
-        *(int64_t*)ptr = val->v.i;
-        break;
-    case CORM_JSON:
-    case CORM_JSONB: {
-        char* old = *(char**)ptr;
-        *(char**)ptr = val->v.s ? corm_strdup(val->v.s) : NULL;
-        corm_free(old);
-        break;
-    }
     }
 }

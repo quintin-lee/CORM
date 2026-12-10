@@ -202,7 +202,19 @@ corm_result_int(corm_result_t* r, int row, int col)
     if (!v || v->is_null) {
         return 0;
     }
-    return v->v.i;
+    switch (v->type) {
+    case CORM_INT:
+    case CORM_INT64:
+    case CORM_DATETIME:
+        return v->v.i;
+    case CORM_BOOL:
+        return v->v.b ? 1 : 0;
+    case CORM_FLOAT:
+    case CORM_DOUBLE:
+        return (int64_t)v->v.f;
+    default:
+        return 0;
+    }
 }
 
 double
@@ -212,7 +224,19 @@ corm_result_double(corm_result_t* r, int row, int col)
     if (!v || v->is_null) {
         return 0.0;
     }
-    return v->v.f;
+    switch (v->type) {
+    case CORM_FLOAT:
+    case CORM_DOUBLE:
+        return v->v.f;
+    case CORM_INT:
+    case CORM_INT64:
+    case CORM_DATETIME:
+        return (double)v->v.i;
+    case CORM_BOOL:
+        return v->v.b ? 1.0 : 0.0;
+    default:
+        return 0.0;
+    }
 }
 
 const char*
@@ -220,6 +244,10 @@ corm_result_string(corm_result_t* r, int row, int col)
 {
     corm_value_t* v = corm_result_value(r, row, col);
     if (!v || v->is_null) {
+        return NULL;
+    }
+    if (v->type != CORM_STRING && v->type != CORM_TEXT && v->type != CORM_JSON &&
+        v->type != CORM_JSONB) {
         return NULL;
     }
     return v->v.s;
@@ -232,7 +260,16 @@ corm_result_bool(corm_result_t* r, int row, int col)
     if (!v || v->is_null) {
         return false;
     }
-    return v->v.b;
+    switch (v->type) {
+    case CORM_BOOL:
+        return v->v.b;
+    case CORM_INT:
+    case CORM_INT64:
+    case CORM_DATETIME:
+        return v->v.i != 0;
+    default:
+        return false;
+    }
 }
 
 bool

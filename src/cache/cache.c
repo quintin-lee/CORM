@@ -711,6 +711,12 @@ result_encode(const corm_result_t* res, uint8_t** out_buf, size_t* out_len)
     return true;
 }
 
+static bool
+is_valid_field_type(uint32_t t)
+{
+    return t <= (uint32_t)CORM_JSONB;
+}
+
 static corm_err_t
 result_decode(const uint8_t* data, size_t len, corm_result_t** out)
 {
@@ -753,7 +759,7 @@ result_decode(const uint8_t* data, size_t len, corm_result_t** out)
         memcpy(res->column_names[c], br.buf + br.pos, clen);
         res->column_names[c][clen] = '\0';
         br.pos += clen;
-        if (!br_u32(&br, &ctype)) {
+        if (!br_u32(&br, &ctype) || !is_valid_field_type(ctype)) {
             corm_result_release(res);
             return CORM_ERR_BOUNDS;
         }
@@ -774,7 +780,7 @@ result_decode(const uint8_t* data, size_t len, corm_result_t** out)
                 continue;
             }
             uint32_t vt = 0;
-            if (!br_u32(&br, &vt)) {
+            if (!br_u32(&br, &vt) || !is_valid_field_type(vt)) {
                 corm_result_release(res);
                 return CORM_ERR_BOUNDS;
             }
@@ -828,7 +834,10 @@ result_decode(const uint8_t* data, size_t len, corm_result_t** out)
                 }
                 break;
             }
-            default: {
+            case CORM_STRING:
+            case CORM_TEXT:
+            case CORM_JSON:
+            case CORM_JSONB: {
                 uint32_t slen = 0;
                 if (!br_u32(&br, &slen) || (size_t)slen > br.len - br.pos) {
                     corm_result_release(res);
@@ -846,6 +855,9 @@ result_decode(const uint8_t* data, size_t len, corm_result_t** out)
                 br.pos += slen;
                 break;
             }
+            default:
+                corm_result_release(res);
+                return CORM_ERR_BOUNDS;
             }
         }
     }

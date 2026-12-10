@@ -166,6 +166,77 @@ test_sec06_cache_decode_oom_dos(void)
     printf("PASS\n");
 }
 
+static void
+test_sec07_type_confusion_guards(void)
+{
+    printf("  TEST: [SEC-07] result & model type confusion guards ... ");
+    /* 1. Crafted cache blob with invalid column_type enum (0x99) must be rejected */
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    static corm_field_t f[] = {
+        {.name = "id",
+         .type = CORM_INT,
+         .offset = 0,
+         .size = sizeof(int),
+         .flags = CORM_FLAG_PRIMARY},
+    };
+    static corm_model_t m = {
+        .table_name = "sec07_tbl",
+        .struct_size = sizeof(int),
+        .fields = f,
+        .field_count = 1,
+        .primary_key = &f[0],
+    };
+    const uint8_t bad_type_payload[27] = {
+        'C',  'R', 'M', 'C', /* magic */
+        1,    0,   0,   0,   /* ver */
+        1,    0,   0,   0,   /* cols = 1 */
+        1,    0,   0,   0,   /* rows = 1 */
+        2,    0,   0,   0,   /* clen = 2 */
+        'i',  'd',           /* col name */
+        0x99, 0,   0,   0,   /* invalid ctype */
+        1                    /* is_null = 1 */
+    };
+    mock_payload_cache_t impl = {.payload = bad_type_payload, .len = sizeof(bad_type_payload)};
+    corm_cache_t         mc = {.name = "mock", .ops = &g_mock_payload_ops, .impl = &impl};
+    corm_cache_config_t  cfg = {.default_ttl_ms = 60000, .key_prefix = "sec07", .fail_open = false};
+    assert(corm_attach_cache(db, &mc, cfg) == CORM_OK);
+
+    corm_query_t*  q = corm_query_new(db, &m);
+    corm_result_t* r = NULL;
+    assert(corm_find(q, &r) == CORM_ERR_BOUNDS);
+    assert(r == NULL);
+    corm_query_free(q);
+    corm_detach_cache(db);
+    corm_close(db);
+
+    /* 2. Reading numeric cell as string and assigning numeric value to STRING/TEXT field must
+     * never dereference an integer as char* */
+    corm_result_t* res = corm_result_new(1, 1);
+    res->rows[0][0].type = CORM_INT64;
+    res->rows[0][0].is_null = false;
+    res->rows[0][0].v.i = 0x123456789LL;
+    assert(corm_result_string(res, 0, 0) == NULL);
+
+    typedef struct {
+        char  buf[16];
+        char* text;
+    } sec07_rec_t;
+    sec07_rec_t  rec = {.buf = "orig", .text = NULL};
+    corm_field_t sf = {
+        .name = "buf", .type = CORM_STRING, .offset = offsetof(sec07_rec_t, buf), .size = 16};
+    corm_field_t tf = {.name = "text",
+                       .type = CORM_TEXT,
+                       .offset = offsetof(sec07_rec_t, text),
+                       .size = sizeof(char*)};
+    corm_field_set_value(&rec, &sf, &res->rows[0][0]);
+    corm_field_set_value(&rec, &tf, &res->rows[0][0]);
+    assert(rec.buf[0] == '\0');
+    assert(rec.text == NULL);
+    corm_result_release(res);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -176,6 +247,7 @@ main(void)
     test_sec04_redis_tls_flag();
     test_sec05_pg_dsn_sslmode();
     test_sec06_cache_decode_oom_dos();
+    test_sec07_type_confusion_guards();
 
     printf("All security tests passed!\n");
     return 0;
