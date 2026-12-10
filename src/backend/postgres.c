@@ -721,11 +721,23 @@ pg_rollback(corm_t* db)
 static size_t
 pg_escape(corm_t* db, char* dst, const char* src, size_t len)
 {
-    PGconn* handle = (PGconn*)db->conn;
-    if (!handle) {
-        return len * 2 + 1;
+    if (!src) {
+        if (dst) {
+            dst[0] = '\0';
+        }
+        return 0;
     }
-    return (size_t)PQescapeStringConn(handle, dst, src, len, NULL);
+    PGconn* handle = db ? (PGconn*)db->conn : NULL;
+    if (!handle || !dst) {
+        return (len > (SIZE_MAX - 1) / 2) ? 0 : (len * 2 + 1);
+    }
+    int    pg_err = 0;
+    size_t written = PQescapeStringConn(handle, dst, src, len, &pg_err);
+    if (pg_err != 0) {
+        dst[0] = '\0';
+        return 0;
+    }
+    return written;
 }
 
 static int64_t

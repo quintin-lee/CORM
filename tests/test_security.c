@@ -2038,6 +2038,39 @@ test_sec59_savepoint_validation(void)
     printf("PASS\n");
 }
 
+static void
+test_sec60_backend_escape_safety(void)
+{
+    printf("  TEST: [SEC-60] Backend escape NULL/size-query/bounds guards ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(db->backend && db->backend->escape_string);
+
+    /* Size query mode (dst == NULL) must return real escaped length */
+    size_t req = db->backend->escape_string(db, NULL, "a'b'c", 5);
+    assert(req == 7);
+
+    char out[32];
+    memset(out, 'Z', sizeof(out));
+    size_t written = db->backend->escape_string(db, out, "a'b'c", 5);
+    assert(written == 7);
+    assert(strcmp(out, "a''b''c") == 0);
+
+    /* Respect len truncation */
+    written = db->backend->escape_string(db, out, "a'b'c", 2);
+    assert(written == 3);
+    assert(strcmp(out, "a''") == 0);
+
+    /* NULL src clears dst and returns 0 */
+    out[0] = 'X';
+    assert(db->backend->escape_string(db, out, NULL, 10) == 0);
+    assert(out[0] == '\0');
+    assert(db->backend->escape_string(db, NULL, NULL, 10) == 0);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2083,6 +2116,7 @@ main(void)
     test_sec57_expr_bound_count();
     test_sec58_having_and_dialect_scanner();
     test_sec59_savepoint_validation();
+    test_sec60_backend_escape_safety();
 
     printf("All security tests passed!\n");
     return 0;

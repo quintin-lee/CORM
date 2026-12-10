@@ -982,11 +982,28 @@ corm_mysql_rollback(corm_t* db)
 static size_t
 mysql_escape(corm_t* db, char* dst, const char* src, size_t len)
 {
-    MYSQL* handle = (MYSQL*)db->conn;
-    if (!handle || !dst) {
-        return len * 2 + 1;
+    if (!src) {
+        if (dst) {
+            dst[0] = '\0';
+        }
+        return 0;
     }
-    return (size_t)mysql_real_escape_string(handle, dst, src, (unsigned long)len);
+    MYSQL* handle = db ? (MYSQL*)db->conn : NULL;
+    if (!handle || !dst) {
+        return (len > (SIZE_MAX - 1) / 2) ? 0 : (len * 2 + 1);
+    }
+#if SIZE_MAX > ULONG_MAX
+    if (len > (size_t)ULONG_MAX) {
+        dst[0] = '\0';
+        return 0;
+    }
+#endif
+    unsigned long written = mysql_real_escape_string(handle, dst, src, (unsigned long)len);
+    if (written == (unsigned long)-1) {
+        dst[0] = '\0';
+        return 0;
+    }
+    return (size_t)written;
 }
 
 static int64_t

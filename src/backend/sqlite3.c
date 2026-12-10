@@ -413,17 +413,25 @@ static size_t
 sqlite_escape(corm_t* db, char* dst, const char* src, size_t len)
 {
     (void)db;
+    if (!src) {
+        if (dst) {
+            dst[0] = '\0';
+        }
+        return 0;
+    }
     /* SQLite: double single quotes */
     size_t j = 0;
     for (size_t i = 0; i < len && src[i]; i++) {
         if (src[i] == '\'') {
             if (dst) {
-                dst[j++] = '\'';
+                dst[j] = '\'';
             }
+            j++;
         }
         if (dst) {
-            dst[j++] = src[i];
+            dst[j] = src[i];
         }
+        j++;
     }
     if (dst) {
         dst[j] = '\0';
