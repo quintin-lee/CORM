@@ -1819,6 +1819,28 @@ test_sec51_mysql_tls_dsn(void)
     printf("PASS\n");
 }
 
+static void
+test_sec53_redis_keyspace_separation(void)
+{
+    printf("  TEST: [SEC-53] Redis kv:/lock: keyspace separation ... ");
+    char kv_key[64];
+    char lock_key[64];
+
+    assert(corm_redis_format_key("kv", "job1", kv_key, sizeof(kv_key)) == CORM_OK);
+    assert(corm_redis_format_key("lock", "job1", lock_key, sizeof(lock_key)) == CORM_OK);
+    assert(strcmp(kv_key, "kv:job1") == 0);
+    assert(strcmp(lock_key, "lock:job1") == 0);
+    assert(strcmp(kv_key, lock_key) != 0);
+
+    char tiny[8];
+    assert(corm_redis_format_key("lock", "toolongkey", tiny, sizeof(tiny)) == CORM_ERR_BOUNDS);
+    assert(tiny[0] == '\0');
+    assert(corm_redis_format_key(NULL, "k", tiny, sizeof(tiny)) == CORM_ERR_NULL);
+    assert(corm_redis_format_key("kv", "", tiny, sizeof(tiny)) == CORM_ERR_BOUNDS);
+
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1859,6 +1881,7 @@ main(void)
     test_sec49_mongo_identifier_validation();
     test_sec50_dsn_authority_and_zeroing();
     test_sec51_mysql_tls_dsn();
+    test_sec53_redis_keyspace_separation();
 
     printf("All security tests passed!\n");
     return 0;

@@ -310,6 +310,7 @@ typedef struct corm_redis_dsn {
 } corm_redis_dsn_t;
 
 corm_err_t corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out);
+corm_err_t corm_redis_format_key(const char* kind, const char* key, char* out, size_t out_sz);
 
 void corm_cache_memory_set_limits(corm_cache_t* cache, size_t max_entries, size_t max_bytes);
 

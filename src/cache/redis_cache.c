@@ -108,6 +108,23 @@ cleanup:
     return rc;
 }
 
+corm_err_t
+corm_redis_format_key(const char* kind, const char* key, char* out, size_t out_sz)
+{
+    if (!kind || !key || !out) {
+        return CORM_ERR_NULL;
+    }
+    if (!kind[0] || !key[0] || out_sz == 0) {
+        return CORM_ERR_BOUNDS;
+    }
+    int n = snprintf(out, out_sz, "%s:%s", kind, key);
+    if (n < 0 || (size_t)n >= out_sz) {
+        out[0] = '\0';
+        return CORM_ERR_BOUNDS;
+    }
+    return CORM_OK;
+}
+
 #ifdef CORM_HAVE_REDIS
 #include <hiredis/hiredis.h>
 #include <sys/time.h>
@@ -218,8 +235,13 @@ static corm_err_t
 rc_get(void* impl, const char* key, void** out_data, size_t* out_len)
 {
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
-    const char*         argv[2] = {"GET", key};
-    const size_t        lens[2] = {3, strlen(key)};
+    char                rkey[512];
+    corm_err_t          kerr = corm_redis_format_key("kv", key, rkey, sizeof(rkey));
+    if (kerr != CORM_OK) {
+        return kerr;
+    }
+    const char*  argv[2] = {"GET", rkey};
+    const size_t lens[2] = {3, strlen(rkey)};
 
     pthread_mutex_lock(&rc->mu);
     redisReply* r = redis_exec_argv(rc, 2, argv, lens);
@@ -257,15 +279,20 @@ static corm_err_t
 rc_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_ms)
 {
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
-    char                px_buf[32];
-    const char*         argv[5];
-    size_t              lens[5];
-    int                 argc = 3;
+    char                rkey[512];
+    corm_err_t          kerr = corm_redis_format_key("kv", key, rkey, sizeof(rkey));
+    if (kerr != CORM_OK) {
+        return kerr;
+    }
+    char        px_buf[32];
+    const char* argv[5];
+    size_t      lens[5];
+    int         argc = 3;
 
     argv[0] = "SET";
     lens[0] = 3;
-    argv[1] = key;
-    lens[1] = strlen(key);
+    argv[1] = rkey;
+    lens[1] = strlen(rkey);
     argv[2] = len > 0 ? (const char*)data : "";
     lens[2] = len;
 
@@ -294,8 +321,13 @@ static corm_err_t
 rc_del(void* impl, const char* key)
 {
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
-    const char*         argv[2] = {"DEL", key};
-    const size_t        lens[2] = {3, strlen(key)};
+    char                rkey[512];
+    corm_err_t          kerr = corm_redis_format_key("kv", key, rkey, sizeof(rkey));
+    if (kerr != CORM_OK) {
+        return kerr;
+    }
+    const char*  argv[2] = {"DEL", rkey};
+    const size_t lens[2] = {3, strlen(rkey)};
 
     pthread_mutex_lock(&rc->mu);
     redisReply* r = redis_exec_argv(rc, 2, argv, lens);
@@ -313,8 +345,13 @@ static corm_err_t
 rc_incr(void* impl, const char* key, int64_t* out_val)
 {
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
-    const char*         argv[2] = {"INCR", key};
-    const size_t        lens[2] = {4, strlen(key)};
+    char                rkey[512];
+    corm_err_t          kerr = corm_redis_format_key("kv", key, rkey, sizeof(rkey));
+    if (kerr != CORM_OK) {
+        return kerr;
+    }
+    const char*  argv[2] = {"INCR", rkey};
+    const size_t lens[2] = {4, strlen(rkey)};
 
     pthread_mutex_lock(&rc->mu);
     redisReply* r = redis_exec_argv(rc, 2, argv, lens);
@@ -339,10 +376,15 @@ static corm_err_t
 rc_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
 {
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
-    char                px_buf[32];
+    char                rkey[512];
+    corm_err_t          kerr = corm_redis_format_key("lock", key, rkey, sizeof(rkey));
+    if (kerr != CORM_OK) {
+        return kerr;
+    }
+    char px_buf[32];
     snprintf(px_buf, sizeof(px_buf), "%" PRId64, ttl_ms);
-    const char*  argv[6] = {"SET", key, token, "NX", "PX", px_buf};
-    const size_t lens[6] = {3, strlen(key), strlen(token), 2, 2, strlen(px_buf)};
+    const char*  argv[6] = {"SET", rkey, token, "NX", "PX", px_buf};
+    const size_t lens[6] = {3, strlen(rkey), strlen(token), 2, 2, strlen(px_buf)};
 
     pthread_mutex_lock(&rc->mu);
     redisReply* r = redis_exec_argv(rc, 6, argv, lens);
@@ -367,8 +409,13 @@ rc_lock_release(void* impl, const char* key, const char* token)
     static const char*  lua = "if redis.call('get', KEYS[1]) == ARGV[1] then return "
                               "redis.call('del', KEYS[1]) else return 0 end";
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
-    const char*         argv[5] = {"EVAL", lua, "1", key, token};
-    const size_t        lens[5] = {4, strlen(lua), 1, strlen(key), strlen(token)};
+    char                rkey[512];
+    corm_err_t          kerr = corm_redis_format_key("lock", key, rkey, sizeof(rkey));
+    if (kerr != CORM_OK) {
+        return kerr;
+    }
+    const char*  argv[5] = {"EVAL", lua, "1", rkey, token};
+    const size_t lens[5] = {4, strlen(lua), 1, strlen(rkey), strlen(token)};
 
     pthread_mutex_lock(&rc->mu);
     redisReply* r = redis_exec_argv(rc, 5, argv, lens);
@@ -388,10 +435,15 @@ rc_lock_renew(void* impl, const char* key, const char* token, int64_t ttl_ms)
     static const char*  lua = "if redis.call('get', KEYS[1]) == ARGV[1] then return "
                               "redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end";
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
-    char                px_buf[32];
+    char                rkey[512];
+    corm_err_t          kerr = corm_redis_format_key("lock", key, rkey, sizeof(rkey));
+    if (kerr != CORM_OK) {
+        return kerr;
+    }
+    char px_buf[32];
     snprintf(px_buf, sizeof(px_buf), "%" PRId64, ttl_ms);
-    const char*  argv[6] = {"EVAL", lua, "1", key, token, px_buf};
-    const size_t lens[6] = {4, strlen(lua), 1, strlen(key), strlen(token), strlen(px_buf)};
+    const char*  argv[6] = {"EVAL", lua, "1", rkey, token, px_buf};
+    const size_t lens[6] = {4, strlen(lua), 1, strlen(rkey), strlen(token), strlen(px_buf)};
 
     pthread_mutex_lock(&rc->mu);
     redisReply* r = redis_exec_argv(rc, 6, argv, lens);
