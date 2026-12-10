@@ -23,6 +23,34 @@ test_sec03_mysql_escape_ident(void)
     printf("PASS\n");
 }
 
+static void
+test_sec04_redis_tls_flag(void)
+{
+    printf("  TEST: [SEC-04] Redis rediss:// TLS scheme detection ... ");
+    corm_redis_dsn_t d = {0};
+    assert(corm_redis_parse_dsn("redis://127.0.0.1:6379/1", &d) == CORM_OK);
+    assert(!d.use_tls);
+    assert(strcmp(d.host, "127.0.0.1") == 0);
+    assert(d.port == 6379);
+    assert(d.db_index == 1);
+
+    memset(&d, 0, sizeof(d));
+    assert(corm_redis_parse_dsn("rediss://user:secret@cache.internal:6380/2", &d) == CORM_OK);
+    assert(d.use_tls);
+    assert(strcmp(d.user, "user") == 0);
+    assert(strcmp(d.pass, "secret") == 0);
+    assert(strcmp(d.host, "cache.internal") == 0);
+    assert(d.port == 6380);
+    assert(d.db_index == 2);
+
+    /* Without hiredis or without TLS support, rediss:// must never downgrade silently */
+    corm_cache_t* c = NULL;
+    corm_err_t    rerr = corm_cache_redis_open("rediss://127.0.0.1:6379", &c);
+    assert(rerr == CORM_ERR_UNSUPPORTED || rerr == CORM_ERR_NOBACKEND);
+    assert(c == NULL);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -30,6 +58,7 @@ main(void)
     corm_init();
 
     test_sec03_mysql_escape_ident();
+    test_sec04_redis_tls_flag();
 
     printf("All security tests passed!\n");
     return 0;

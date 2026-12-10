@@ -202,6 +202,17 @@ void       corm_query_free_structured_fields(corm_query_t* q);
 
 corm_err_t corm_mysql_escape_ident(const char* name, char* out, size_t out_sz);
 
+typedef struct corm_redis_dsn {
+    char host[256];
+    int  port;
+    char user[128];
+    char pass[128];
+    int  db_index;
+    bool use_tls;
+} corm_redis_dsn_t;
+
+corm_err_t corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out);
+
 /** Bind parameter values from an expression tree into query params.
  *  Returns number of params bound, or -1 on OOM. */
 int corm_expr_bind_params(corm_expr_t* expr, corm_query_t* q);

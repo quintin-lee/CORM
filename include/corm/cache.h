@@ -56,6 +56,7 @@ extern corm_err_t corm_cache_memory_open(corm_cache_t** out);
 
 /** Connect to a Redis cache and distributed lock provider.
  *  Supported DSNs: "redis://[user:pass@]host[:port][/db]" or "host:port".
+ *  Note: "rediss://" fails closed with CORM_ERR_UNSUPPORTED unless TLS is enabled.
  *  Returns CORM_ERR_NOBACKEND if built without hiredis. */
 extern corm_err_t corm_cache_redis_open(const char* dsn, corm_cache_t** out);
 

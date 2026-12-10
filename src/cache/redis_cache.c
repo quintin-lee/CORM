@@ -6,6 +6,90 @@
 #include <stdlib.h>
 #include <string.h>
 
+corm_err_t
+corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
+{
+    if (!dsn || !dsn[0] || !out) {
+        return CORM_ERR_NULL;
+    }
+    snprintf(out->host, sizeof(out->host), "127.0.0.1");
+    out->port = 6379;
+    out->user[0] = '\0';
+    out->pass[0] = '\0';
+    out->db_index = 0;
+    out->use_tls = false;
+
+    const char* s = dsn;
+    if (strncmp(s, "redis://", 8) == 0) {
+        s += 8;
+    } else if (strncmp(s, "rediss://", 9) == 0) {
+        out->use_tls = true;
+        s += 9;
+    }
+
+    char buf[1024];
+    if (strlen(s) >= sizeof(buf)) {
+        return CORM_ERR_BOUNDS;
+    }
+    snprintf(buf, sizeof(buf), "%s", s);
+
+    /* Separate /db suffix */
+    char* slash = strchr(buf, '/');
+    if (slash) {
+        *slash = '\0';
+        if (slash[1] != '\0') {
+            out->db_index = atoi(slash + 1);
+            if (out->db_index < 0) {
+                out->db_index = 0;
+            }
+        }
+    }
+
+    /* Separate [user:pass@]host[:port] */
+    char* host_part = buf;
+    char* at = strchr(buf, '@');
+    if (at) {
+        *at = '\0';
+        host_part = at + 1;
+        char* colon = strchr(buf, ':');
+        if (colon) {
+            *colon = '\0';
+            if (buf[0]) {
+                if (corm_copy_field(out->user, sizeof(out->user), buf, strlen(buf)) != CORM_OK) {
+                    return CORM_ERR_BOUNDS;
+                }
+            }
+            if (corm_copy_field(out->pass, sizeof(out->pass), colon + 1, strlen(colon + 1)) !=
+                CORM_OK) {
+                return CORM_ERR_BOUNDS;
+            }
+        } else if (buf[0]) {
+            if (corm_copy_field(out->pass, sizeof(out->pass), buf, strlen(buf)) != CORM_OK) {
+                return CORM_ERR_BOUNDS;
+            }
+        }
+    }
+
+    if (host_part[0]) {
+        char* pcolon = strrchr(host_part, ':');
+        if (pcolon) {
+            *pcolon = '\0';
+            int p = atoi(pcolon + 1);
+            if (p > 0 && p <= 65535) {
+                out->port = p;
+            }
+        }
+        if (host_part[0]) {
+            if (corm_copy_field(out->host, sizeof(out->host), host_part, strlen(host_part)) !=
+                CORM_OK) {
+                return CORM_ERR_BOUNDS;
+            }
+        }
+    }
+
+    return CORM_OK;
+}
+
 #ifdef CORM_HAVE_REDIS
 #include <hiredis/hiredis.h>
 #include <sys/time.h>
@@ -23,72 +107,20 @@ typedef struct {
 static corm_err_t
 redis_parse_dsn(const char* dsn, redis_cache_impl_t* rc)
 {
-    if (!dsn || !dsn[0]) {
-        return CORM_ERR_NULL;
+    corm_redis_dsn_t parsed;
+    corm_err_t       err = corm_redis_parse_dsn(dsn, &parsed);
+    if (err != CORM_OK) {
+        return err;
     }
-    snprintf(rc->host, sizeof(rc->host), "127.0.0.1");
-    rc->port = 6379;
-    rc->user[0] = '\0';
-    rc->pass[0] = '\0';
-    rc->db_index = 0;
-
-    const char* s = dsn;
-    if (strncmp(s, "redis://", 8) == 0) {
-        s += 8;
-    } else if (strncmp(s, "rediss://", 9) == 0) {
-        s += 9;
+    if (parsed.use_tls) {
+        /* Fail closed instead of silently downgrading rediss:// to plaintext TCP. */
+        return CORM_ERR_UNSUPPORTED;
     }
-
-    char buf[1024];
-    if (strlen(s) >= sizeof(buf)) {
-        return CORM_ERR_BOUNDS;
-    }
-    snprintf(buf, sizeof(buf), "%s", s);
-
-    /* Separate /db suffix */
-    char* slash = strchr(buf, '/');
-    if (slash) {
-        *slash = '\0';
-        if (slash[1] != '\0') {
-            rc->db_index = atoi(slash + 1);
-            if (rc->db_index < 0) {
-                rc->db_index = 0;
-            }
-        }
-    }
-
-    /* Separate [user:pass@]host[:port] */
-    char* host_part = buf;
-    char* at = strchr(buf, '@');
-    if (at) {
-        *at = '\0';
-        host_part = at + 1;
-        char* colon = strchr(buf, ':');
-        if (colon) {
-            *colon = '\0';
-            if (buf[0]) {
-                snprintf(rc->user, sizeof(rc->user), "%s", buf);
-            }
-            snprintf(rc->pass, sizeof(rc->pass), "%s", colon + 1);
-        } else if (buf[0]) {
-            snprintf(rc->pass, sizeof(rc->pass), "%s", buf);
-        }
-    }
-
-    if (host_part[0]) {
-        char* pcolon = strrchr(host_part, ':');
-        if (pcolon) {
-            *pcolon = '\0';
-            int p = atoi(pcolon + 1);
-            if (p > 0 && p <= 65535) {
-                rc->port = p;
-            }
-        }
-        if (host_part[0]) {
-            snprintf(rc->host, sizeof(rc->host), "%s", host_part);
-        }
-    }
-
+    memcpy(rc->host, parsed.host, sizeof(rc->host));
+    rc->port = parsed.port;
+    memcpy(rc->user, parsed.user, sizeof(rc->user));
+    memcpy(rc->pass, parsed.pass, sizeof(rc->pass));
+    rc->db_index = parsed.db_index;
     return CORM_OK;
 }
 
