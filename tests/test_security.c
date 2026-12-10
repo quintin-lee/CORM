@@ -302,6 +302,32 @@ test_sec12_identifier_validation(void)
     printf("PASS\n");
 }
 
+static void
+test_sec13_sqlite_pragma_table_info(void)
+{
+    printf("  TEST: [SEC-13] SQLite PRAGMA table_info quoted %%w ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE \"weird\"\"tbl\" (id INTEGER PRIMARY KEY, val TEXT)") ==
+           CORM_OK);
+
+    corm_column_info_t* cols = NULL;
+    int                 cnt = 0;
+    assert(db->backend->describe_table(db, "weird\"tbl", &cols, &cnt) == CORM_OK);
+    assert(cnt == 2);
+    corm_column_info_free(cols, cnt);
+
+    cols = NULL;
+    cnt = 0;
+    assert(db->backend->describe_table(db, "foo); DROP TABLE \"weird\"\"tbl\";--", &cols, &cnt) ==
+           CORM_OK);
+    assert(cnt == 0);
+    corm_column_info_free(cols, cnt);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -316,6 +342,7 @@ main(void)
     test_sec10_strbuf_overflow();
     test_sec11_quoted_ident_escaping();
     test_sec12_identifier_validation();
+    test_sec13_sqlite_pragma_table_info();
 
     printf("All security tests passed!\n");
     return 0;

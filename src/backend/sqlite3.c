@@ -405,14 +405,19 @@ sqlite_escape(corm_t* db, char* dst, const char* src, size_t len)
 static corm_err_t
 sqlite_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, int* count)
 {
+    if (!db || !db->conn || !table_name || !out || !count) {
+        return CORM_ERR_NULL;
+    }
     sqlite3* handle = (sqlite3*)db->conn;
-    char*    qtable = sqlite3_mprintf("%w", table_name);
-    char     sql[512];
-    snprintf(sql, sizeof(sql), "PRAGMA table_info(%s)", qtable);
-    sqlite3_free(qtable);
+    char*    sql = sqlite3_mprintf("PRAGMA table_info(\"%w\")", table_name);
+    if (!sql) {
+        return CORM_ERR_NOMEM;
+    }
 
     sqlite3_stmt* stmt;
-    if (sqlite3_prepare_v2(handle, sql, -1, &stmt, NULL) != SQLITE_OK) {
+    int           prep = sqlite3_prepare_v2(handle, sql, -1, &stmt, NULL);
+    sqlite3_free(sql);
+    if (prep != SQLITE_OK) {
         return CORM_ERR_BACKEND;
     }
 
