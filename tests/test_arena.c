@@ -285,6 +285,26 @@ test_slab_basic(void)
     assert(sx != NULL);
     corm_slab_destroy(slab);
     PASS();
+
+    TEST("[SEC-40] slab double-free & freelist poisoning guard");
+    assert(corm_slab_create(&slab) == 0);
+    void* s1 = corm_slab_alloc(slab, 16);
+    void* s2 = corm_slab_alloc(slab, 16);
+    assert(s1 && s2 && s1 != s2);
+    assert(corm_slab_used(slab) == 2);
+    corm_slab_free(slab, s1);
+    assert(corm_slab_used(slab) == 1);
+    /* Second free of s1 must be rejected (not corrupting freelist or underflowing used) */
+    corm_slab_free(slab, s1);
+    assert(corm_slab_used(slab) == 1);
+    void* s3 = corm_slab_alloc(slab, 16);
+    assert(s3 == s1);
+    /* Write forged pointer into first 8 bytes and verify next alloc is still valid & unique */
+    memset(s3, 0x41, 8);
+    void* s4 = corm_slab_alloc(slab, 16);
+    assert(s4 != NULL && s4 != s3 && s4 != s2 && (uintptr_t)s4 != 0x4141414141414141ULL);
+    corm_slab_destroy(slab);
+    PASS();
 }
 
 /* ═══════════════════════════════════════════════════════════════

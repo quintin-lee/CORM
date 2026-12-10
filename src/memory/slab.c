@@ -1,4 +1,6 @@
 #include "corm/slab.h"
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,6 +23,7 @@ typedef struct corm_slab_class {
     size_t                 total_free;       /* Total free objects */
     corm_slab_free_node_t* free_list;        /* Head of free list */
     void**                 slabs;            /* Array of slab memory pointers */
+    uint8_t**              bitmaps;          /* Per-slab allocation bitmasks */
 } corm_slab_class_t;
 
 struct corm_slab {
@@ -105,6 +108,12 @@ corm_slab_destroy(corm_slab_t* slab)
 
     for (int i = 0; i < CORM_SLAB_NUM_CLASSES; i++) {
         corm_slab_class_t* cls = &slab->classes[i];
+        if (cls->bitmaps) {
+            for (size_t j = 0; j < cls->slab_count; j++) {
+                free(cls->bitmaps[j]);
+            }
+            free(cls->bitmaps);
+        }
         if (cls->slabs) {
             for (size_t j = 0; j < cls->slab_count; j++) {
                 free(cls->slabs[j]);
@@ -113,6 +122,35 @@ corm_slab_destroy(corm_slab_t* slab)
         }
     }
     free(slab);
+}
+
+/* Mark or clear allocated bit for `ptr` in `cls`. Returns true on valid slot. */
+static bool
+slab_set_alloc_bit(corm_slab_class_t* cls, const void* ptr, bool mark_alloc)
+{
+    uintptr_t p = (uintptr_t)ptr;
+    size_t    total = cls->obj_size * cls->objects_per_slab;
+    for (size_t j = 0; j < cls->slab_count; j++) {
+        uintptr_t base = (uintptr_t)cls->slabs[j];
+        if (p >= base && p - base < total) {
+            size_t offset = (size_t)(p - base);
+            if (offset % cls->obj_size != 0) {
+                return false;
+            }
+            size_t  slot = offset / cls->obj_size;
+            uint8_t mask = (uint8_t)(1U << (slot & 7U));
+            if (mark_alloc) {
+                cls->bitmaps[j][slot >> 3] |= mask;
+                return true;
+            }
+            if ((cls->bitmaps[j][slot >> 3] & mask) == 0) {
+                return false; /* Already free (double-free guard) */
+            }
+            cls->bitmaps[j][slot >> 3] &= (uint8_t)~mask;
+            return true;
+        }
+    }
+    return false;
 }
 
 /* Grow a slab for the given class — add `objects` more slots */
@@ -127,19 +165,28 @@ slab_grow(corm_slab_t* slab, int class_idx, size_t objects)
     if (!new_slabs) {
         return -1;
     }
-
     cls->slabs = new_slabs;
-    cls->slab_count = new_count;
 
-    /* Allocate a new slab */
-    size_t slab_size = cls->obj_size * objects;
-    void*  mem = malloc(slab_size);
-    if (!mem) {
-        cls->slab_count = old_count;
+    uint8_t** new_bitmaps = (uint8_t**)realloc(cls->bitmaps, new_count * sizeof(uint8_t*));
+    if (!new_bitmaps) {
+        return -1;
+    }
+    cls->bitmaps = new_bitmaps;
+
+    /* Allocate a new slab and its tracking bitmap */
+    size_t   slab_size = cls->obj_size * objects;
+    void*    mem = malloc(slab_size);
+    size_t   bbytes = (objects - 1) / 8 + 1;
+    uint8_t* bm = (uint8_t*)calloc(bbytes, 1);
+    if (!mem || !bm) {
+        free(mem);
+        free(bm);
         return -1;
     }
 
+    cls->slab_count = new_count;
     cls->slabs[old_count] = mem;
+    cls->bitmaps[old_count] = bm;
     cls->total_allocated += objects;
 
     /* Build free list from the new slab's objects */
@@ -180,6 +227,7 @@ corm_slab_alloc(corm_slab_t* slab, size_t size)
     corm_slab_free_node_t* node = cls->free_list;
     cls->free_list = node->next;
     cls->total_free--;
+    slab_set_alloc_bit(cls, node, true);
     return (void*)node;
 }
 
@@ -194,24 +242,14 @@ corm_slab_free(corm_slab_t* slab, void* ptr)
 
     for (int i = 0; i < CORM_SLAB_NUM_CLASSES; i++) {
         corm_slab_class_t* cls = &slab->classes[i];
-        /* Check if ptr falls within any active slab of this class */
-        if (cls->slabs) {
-            for (size_t j = 0; j < cls->slab_count; j++) {
-                char* base = (char*)cls->slabs[j];
-                char* p = (char*)ptr;
-                if (p >= base && p < base + cls->obj_size * cls->objects_per_slab) {
-                    if ((p - base) % cls->obj_size != 0) {
-                        return; /* Misaligned — not from this slab */
-                    }
-                    node->next = cls->free_list;
-                    cls->free_list = node;
-                    cls->total_free++;
-                    return;
-                }
-            }
+        if (cls->slabs && cls->bitmaps && slab_set_alloc_bit(cls, ptr, false)) {
+            node->next = cls->free_list;
+            cls->free_list = node;
+            cls->total_free++;
+            return;
         }
     }
-    /* ptr not from this slab — ignore */
+    /* ptr not from this slab or already freed — ignore */
 }
 
 void
@@ -227,14 +265,18 @@ corm_slab_reset(corm_slab_t* slab)
         cls->total_free = cls->total_allocated;
     }
 
-    /* Rebuild free lists for all slabs */
+    /* Rebuild free lists and clear allocation bitmaps for all slabs */
     for (int i = 0; i < CORM_SLAB_NUM_CLASSES; i++) {
         corm_slab_class_t* cls = &slab->classes[i];
         if (!cls->slabs) {
             continue;
         }
 
+        size_t bbytes = (cls->objects_per_slab - 1) / 8 + 1;
         for (size_t j = 0; j < cls->slab_count; j++) {
+            if (cls->bitmaps && cls->bitmaps[j]) {
+                memset(cls->bitmaps[j], 0, bbytes);
+            }
             char* base = (char*)cls->slabs[j];
             for (size_t k = cls->objects_per_slab; k > 0; k--) {
                 corm_slab_free_node_t* node =
