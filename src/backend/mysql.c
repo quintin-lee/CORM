@@ -427,8 +427,9 @@ mysql_stmt_query(corm_t*         db,
         corm_stmt_cache_put(db->stmt_cache, sql, stmt);
     }
 
+    MYSQL_BIND* bind = NULL;
     if (param_count > 0) {
-        MYSQL_BIND* bind = mysql_bind_params(params, param_count);
+        bind = mysql_bind_params(params, param_count);
         if (!bind) {
             return CORM_ERR_NOMEM;
         }
@@ -437,10 +438,13 @@ mysql_stmt_query(corm_t*         db,
             mysql_free_bind(bind, params, param_count);
             return CORM_ERR_BACKEND;
         }
-        mysql_free_bind(bind, params, param_count);
     }
 
-    if (mysql_stmt_execute(stmt) != 0) {
+    int exec_rc = mysql_stmt_execute(stmt);
+    if (bind) {
+        mysql_free_bind(bind, params, param_count);
+    }
+    if (exec_rc != 0) {
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
         return CORM_ERR_BACKEND;
     }

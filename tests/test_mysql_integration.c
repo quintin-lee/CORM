@@ -79,6 +79,16 @@ test_mysql_simple_query(void)
     }
 
     corm_result_release(res);
+
+    /* SEC-01: parameterized SELECT with CORM_DATETIME must not UAF bind buffer */
+    corm_value_t   dt_param = {.type = CORM_DATETIME, .is_null = false, .v.i = 1700000000LL};
+    corm_result_t* dt_res = NULL;
+    err = corm_raw_params(db, "SELECT ? AS ts_col", &dt_param, 1, &dt_res);
+    if (err == CORM_OK && dt_res && dt_res->row_count == 1) {
+        printf("MySQL DATETIME parameterized query passed\n");
+    }
+    corm_result_release(dt_res);
+
     corm_close(db);
 }
 
