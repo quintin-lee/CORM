@@ -1,5 +1,10 @@
 #include "corm_pub.h"
+#include "internal/corm_internal.h"
 #include <limits.h>
+#include <locale.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ── SQL dialect abstraction (thread-safe: all functions write to
@@ -204,4 +209,70 @@ corm_dialect_if_not_exists(corm_backend_type_t backend)
 {
     (void)backend;
     return "IF NOT EXISTS";
+}
+
+bool
+corm_format_double_c(double val, char* buf, size_t buf_sz)
+{
+    if (!buf || buf_sz == 0 || !isfinite(val)) {
+        if (buf && buf_sz > 0) {
+            buf[0] = '\0';
+        }
+        return false;
+    }
+    int n = snprintf(buf, buf_sz, "%.17g", val);
+    if (n < 0 || (size_t)n >= buf_sz) {
+        buf[0] = '\0';
+        return false;
+    }
+    const struct lconv* lc = localeconv();
+    const char*         dp = (lc && lc->decimal_point) ? lc->decimal_point : ".";
+    if (dp[0] != '\0' && (dp[0] != '.' || dp[1] != '\0')) {
+        size_t dp_len = strlen(dp);
+        char*  hit = strstr(buf, dp);
+        if (hit && dp_len >= 1) {
+            *hit = '.';
+            if (dp_len > 1) {
+                memmove(hit + 1, hit + dp_len, strlen(hit + dp_len) + 1);
+            }
+        }
+    }
+    return true;
+}
+
+double
+corm_parse_double_c(const char* s, bool* ok)
+{
+    if (ok) {
+        *ok = false;
+    }
+    if (!s || s[0] == '\0') {
+        return 0.0;
+    }
+    const struct lconv* lc = localeconv();
+    const char*         dp = (lc && lc->decimal_point) ? lc->decimal_point : ".";
+    if (dp[0] == '\0' || (dp[0] == '.' && dp[1] == '\0')) {
+        char*  end = NULL;
+        double v = strtod(s, &end);
+        if (ok) {
+            *ok = (end != s);
+        }
+        return v;
+    }
+    char* tmp = corm_strdup(s);
+    if (!tmp) {
+        return 0.0;
+    }
+    for (char* p = tmp; *p; p++) {
+        if (*p == '.') {
+            *p = dp[0];
+        }
+    }
+    char*  end = NULL;
+    double v = strtod(tmp, &end);
+    if (ok) {
+        *ok = (end != tmp);
+    }
+    corm_free(tmp);
+    return v;
 }

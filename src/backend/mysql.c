@@ -735,7 +735,7 @@ mysql_simple_query(corm_t* db, MYSQL* handle, corm_result_t** out)
                 v->v.i = strtoll(row[i], NULL, 10);
                 break;
             case CORM_DOUBLE:
-                v->v.f = strtod(row[i], NULL);
+                v->v.f = corm_parse_double_c(row[i], NULL);
                 break;
             case CORM_TEXT:
             case CORM_JSON:

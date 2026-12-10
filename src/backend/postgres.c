@@ -55,6 +55,13 @@ pg_is_allowed_query_param(const char* key)
         "sslcrl",
         "connect_timeout",
         "application_name",
+        "keepalives",
+        "keepalives_idle",
+        "keepalives_interval",
+        "keepalives_count",
+        "tcp_user_timeout",
+        "target_session_attrs",
+        "client_encoding",
     };
     for (size_t i = 0; i < sizeof(k_allowed) / sizeof(k_allowed[0]); i++) {
         if (strcmp(key, k_allowed[i]) == 0) {
@@ -65,8 +72,12 @@ pg_is_allowed_query_param(const char* key)
 }
 
 corm_err_t
-corm_pg_build_conninfo(
-    const char* dsn, char* conninfo, size_t conninfo_sz, char* err_buf, size_t err_buf_sz)
+corm_pg_build_conninfo_ex(const char* dsn,
+                          int         timeout_ms,
+                          char*       conninfo,
+                          size_t      conninfo_sz,
+                          char*       err_buf,
+                          size_t      err_buf_sz)
 {
     if (!dsn || !conninfo || conninfo_sz == 0) {
         return CORM_ERR_NULL;
@@ -182,6 +193,14 @@ corm_pg_build_conninfo(
         goto cleanup;
     }
 
+    bool has_connect_timeout = false;
+    bool has_client_encoding = false;
+    bool has_keepalives = false;
+    bool has_keepalives_idle = false;
+    bool has_keepalives_interval = false;
+    bool has_keepalives_count = false;
+    bool has_tcp_user_timeout = false;
+
     if (query_str && query_str[0]) {
         char* cur = query_str;
         while (cur && *cur) {
@@ -208,6 +227,21 @@ corm_pg_build_conninfo(
                     rc = CORM_ERR_TYPE;
                     goto cleanup;
                 }
+                if (strcmp(qkey, "connect_timeout") == 0) {
+                    has_connect_timeout = true;
+                } else if (strcmp(qkey, "client_encoding") == 0) {
+                    has_client_encoding = true;
+                } else if (strcmp(qkey, "keepalives") == 0) {
+                    has_keepalives = true;
+                } else if (strcmp(qkey, "keepalives_idle") == 0) {
+                    has_keepalives_idle = true;
+                } else if (strcmp(qkey, "keepalives_interval") == 0) {
+                    has_keepalives_interval = true;
+                } else if (strcmp(qkey, "keepalives_count") == 0) {
+                    has_keepalives_count = true;
+                } else if (strcmp(qkey, "tcp_user_timeout") == 0) {
+                    has_tcp_user_timeout = true;
+                }
                 kv_err = pg_conninfo_kv(&p, end, qkey, qval);
                 if (kv_err != CORM_OK) {
                     if (err_buf && err_buf_sz > 0) {
@@ -221,6 +255,40 @@ corm_pg_build_conninfo(
         }
     }
 
+    if (kv_err == CORM_OK && !has_client_encoding) {
+        kv_err = pg_conninfo_kv(&p, end, "client_encoding", "UTF8");
+    }
+    if (kv_err == CORM_OK && !has_keepalives) {
+        kv_err = pg_conninfo_kv(&p, end, "keepalives", "1");
+    }
+    if (kv_err == CORM_OK && !has_keepalives_idle) {
+        kv_err = pg_conninfo_kv(&p, end, "keepalives_idle", "30");
+    }
+    if (kv_err == CORM_OK && !has_keepalives_interval) {
+        kv_err = pg_conninfo_kv(&p, end, "keepalives_interval", "10");
+    }
+    if (kv_err == CORM_OK && !has_keepalives_count) {
+        kv_err = pg_conninfo_kv(&p, end, "keepalives_count", "3");
+    }
+    if (kv_err == CORM_OK && !has_connect_timeout) {
+        unsigned int ct = corm_mysql_timeout_sec(timeout_ms);
+        char         ct_buf[16];
+        snprintf(ct_buf, sizeof(ct_buf), "%u", ct);
+        kv_err = pg_conninfo_kv(&p, end, "connect_timeout", ct_buf);
+    }
+    if (kv_err == CORM_OK && !has_tcp_user_timeout && timeout_ms > 0) {
+        char tu_buf[16];
+        snprintf(tu_buf, sizeof(tu_buf), "%d", timeout_ms);
+        kv_err = pg_conninfo_kv(&p, end, "tcp_user_timeout", tu_buf);
+    }
+    if (kv_err != CORM_OK) {
+        if (err_buf && err_buf_sz > 0) {
+            snprintf(err_buf, err_buf_sz, "DSN too long");
+        }
+        rc = kv_err;
+        goto cleanup;
+    }
+
 cleanup:
     corm_secure_zero(buf, sizeof(buf));
     corm_secure_zero(pass, sizeof(pass));
@@ -229,6 +297,13 @@ cleanup:
         corm_secure_zero(conninfo, conninfo_sz);
     }
     return rc;
+}
+
+corm_err_t
+corm_pg_build_conninfo(
+    const char* dsn, char* conninfo, size_t conninfo_sz, char* err_buf, size_t err_buf_sz)
+{
+    return corm_pg_build_conninfo_ex(dsn, 0, conninfo, conninfo_sz, err_buf, err_buf_sz);
 }
 
 corm_field_type_t
@@ -344,10 +419,13 @@ pg_get_or_prepare_stmt(
 static corm_err_t
 pg_open(corm_t* db, const char* dsn)
 {
+    if (!db || !dsn) {
+        return CORM_ERR_NULL;
+    }
     char       conninfo[4096] = "";
     char       err_buf[256] = "";
-    corm_err_t kv_err =
-        corm_pg_build_conninfo(dsn, conninfo, sizeof(conninfo), err_buf, sizeof(err_buf));
+    corm_err_t kv_err = corm_pg_build_conninfo_ex(
+        dsn, db->config.timeout_ms, conninfo, sizeof(conninfo), err_buf, sizeof(err_buf));
     if (kv_err != CORM_OK) {
         corm_secure_zero(conninfo, sizeof(conninfo));
         corm_set_err_msg(db, "%s", err_buf[0] ? err_buf : "Invalid PostgreSQL DSN");
@@ -362,6 +440,25 @@ pg_open(corm_t* db, const char* dsn)
         return CORM_ERR_BACKEND;
     }
 
+    if (db->config.timeout_ms > 0) {
+        char stmt_sql[96];
+        snprintf(stmt_sql,
+                 sizeof(stmt_sql),
+                 "SET statement_timeout = %d; SET lock_timeout = %d",
+                 db->config.timeout_ms,
+                 db->config.timeout_ms);
+        PGresult* tr = PQexec(handle, stmt_sql);
+        if (!tr || PQresultStatus(tr) != PGRES_COMMAND_OK) {
+            corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+            if (tr) {
+                PQclear(tr);
+            }
+            PQfinish(handle);
+            return CORM_ERR_BACKEND;
+        }
+        PQclear(tr);
+    }
+
     db->conn = handle;
     /* Wire up statement cache: on eviction, DEALLOCATE and free entry */
     if (db->stmt_cache) {
@@ -373,6 +470,9 @@ pg_open(corm_t* db, const char* dsn)
 static corm_err_t
 pg_close(corm_t* db)
 {
+    if (!db) {
+        return CORM_ERR_NULL;
+    }
     PGconn* handle = (PGconn*)db->conn;
     if (handle) {
         PQfinish(handle);
@@ -478,7 +578,10 @@ pg_bind_params(const corm_value_t* params, int count, pg_prepared_params_t* out)
             case CORM_FLOAT:
             case CORM_DOUBLE: {
                 char buf[64];
-                snprintf(buf, sizeof(buf), "%.15g", params[i].v.f);
+                if (!corm_format_double_c(params[i].v.f, buf, sizeof(buf))) {
+                    pg_free_params(out);
+                    return CORM_ERR_TYPE;
+                }
                 out->tmp_strs[i] = corm_strdup(buf);
                 if (!out->tmp_strs[i]) {
                     pg_free_params(out);
@@ -534,9 +637,23 @@ pg_bind_params(const corm_value_t* params, int count, pg_prepared_params_t* out)
 static corm_err_t
 pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 {
+    if (!db || !sql) {
+        return CORM_ERR_NULL;
+    }
+    if (param_count < 0) {
+        return CORM_ERR_BOUNDS;
+    }
     PGconn* handle = (PGconn*)db->conn;
+    if (!handle) {
+        return CORM_ERR_BACKEND;
+    }
+    db->last_insert_id_val = 0;
+    db->rows_affected_val = 0;
 
     if (param_count > 0) {
+        if (!params) {
+            return CORM_ERR_NULL;
+        }
         pg_prepared_params_t p = {0};
         corm_err_t           berr = pg_bind_params(params, param_count, &p);
         if (berr != CORM_OK) {
@@ -562,10 +679,14 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
             return CORM_ERR_BACKEND;
         }
         db->rows_affected_val = PQcmdTuples(pgres) ? atoi(PQcmdTuples(pgres)) : 0;
-        if (PQntuples(pgres) == 1 && PQnfields(pgres) >= 1) {
-            char* oid_str = PQgetvalue(pgres, 0, 0);
+        if (PQntuples(pgres) == 1 && PQnfields(pgres) >= 1 && !PQgetisnull(pgres, 0, 0)) {
+            const char* oid_str = PQgetvalue(pgres, 0, 0);
             if (oid_str && oid_str[0]) {
-                db->last_insert_id_val = strtoll(oid_str, NULL, 10);
+                char*   end = NULL;
+                int64_t parsed_id = strtoll(oid_str, &end, 10);
+                if (end != oid_str && *end == '\0') {
+                    db->last_insert_id_val = parsed_id;
+                }
             }
         }
         PQclear(pgres);
@@ -578,10 +699,14 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
             return CORM_ERR_BACKEND;
         }
         db->rows_affected_val = PQcmdTuples(pgres) ? atoi(PQcmdTuples(pgres)) : 0;
-        if (PQntuples(pgres) == 1 && PQnfields(pgres) >= 1) {
-            char* oid_str = PQgetvalue(pgres, 0, 0);
+        if (PQntuples(pgres) == 1 && PQnfields(pgres) >= 1 && !PQgetisnull(pgres, 0, 0)) {
+            const char* oid_str = PQgetvalue(pgres, 0, 0);
             if (oid_str && oid_str[0]) {
-                db->last_insert_id_val = strtoll(oid_str, NULL, 10);
+                char*   end = NULL;
+                int64_t parsed_id = strtoll(oid_str, &end, 10);
+                if (end != oid_str && *end == '\0') {
+                    db->last_insert_id_val = parsed_id;
+                }
             }
         }
         PQclear(pgres);
@@ -593,10 +718,23 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 static corm_err_t
 pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out)
 {
-    PGconn*   handle = (PGconn*)db->conn;
+    if (!db || !sql || !out) {
+        return CORM_ERR_NULL;
+    }
+    *out = NULL;
+    if (param_count < 0) {
+        return CORM_ERR_BOUNDS;
+    }
+    PGconn* handle = (PGconn*)db->conn;
+    if (!handle) {
+        return CORM_ERR_BACKEND;
+    }
     PGresult* pgres;
 
     if (param_count > 0) {
+        if (!params) {
+            return CORM_ERR_NULL;
+        }
         pg_prepared_params_t p = {0};
         corm_err_t           berr = pg_bind_params(params, param_count, &p);
         if (berr != CORM_OK) {
@@ -659,7 +797,7 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
                 v->v.i = strtoll(PQgetvalue(pgres, r, i), NULL, 10);
                 break;
             case CORM_DOUBLE:
-                v->v.f = strtod(PQgetvalue(pgres, r, i), NULL);
+                v->v.f = corm_parse_double_c(PQgetvalue(pgres, r, i), NULL);
                 break;
             case CORM_BOOL:
                 v->v.b = (PQgetvalue(pgres, r, i)[0] == 't');
@@ -768,6 +906,9 @@ pg_escape(corm_t* db, char* dst, const char* src, size_t len)
 static int64_t
 pg_last_id(corm_t* db)
 {
+    if (!db) {
+        return 0;
+    }
     return db->last_insert_id_val;
 }
 
@@ -796,12 +937,12 @@ pg_exec2(corm_t*       db,
 static corm_err_t
 pg_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, int* count)
 {
+    if (!db || !table_name || !out || !count) {
+        return CORM_ERR_NULL;
+    }
     PGconn* handle = (PGconn*)db->conn;
     if (!handle) {
         return CORM_ERR_BACKEND;
-    }
-    if (!table_name || !out || !count) {
-        return CORM_ERR_NULL;
     }
 
     const char* sql = "SELECT c.column_name, c.data_type, c.is_nullable,"
@@ -858,8 +999,7 @@ pg_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, 
 static int
 pg_affected(corm_t* db)
 {
-    PGconn* handle = (PGconn*)db->conn;
-    if (!handle) {
+    if (!db || !db->conn) {
         return 0;
     }
     return db->rows_affected_val;
@@ -868,12 +1008,12 @@ pg_affected(corm_t* db)
 static corm_err_t
 pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out, int* count)
 {
+    if (!db || !table_name || !out || !count) {
+        return CORM_ERR_NULL;
+    }
     PGconn* handle = (PGconn*)db->conn;
     if (!handle) {
         return CORM_ERR_BACKEND;
-    }
-    if (!table_name || !out || !count) {
-        return CORM_ERR_NULL;
     }
 
     const char* sql = "SELECT DISTINCT ON (i.relname) "

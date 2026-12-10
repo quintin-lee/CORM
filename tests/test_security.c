@@ -3,6 +3,7 @@
 #include "corm_pub.h"
 #include <assert.h>
 #include <limits.h>
+#include <locale.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -2635,6 +2636,64 @@ test_prod08_pg_oid_types(void)
     printf("PASS\n");
 }
 
+static void
+test_prod09_pg_conninfo_and_locale_floats(void)
+{
+    printf("  TEST: [PROD-09] PG conninfo timeout/keepalives/UTF8 & float formatting ... ");
+    char conninfo[1024];
+    char err_buf[256];
+    assert(
+        corm_pg_build_conninfo_ex("u:pw@pg.local:5432/app?keepalives_idle=15&client_encoding=UTF8",
+                                  4500,
+                                  conninfo,
+                                  sizeof(conninfo),
+                                  err_buf,
+                                  sizeof(err_buf)) == CORM_OK);
+    assert(strstr(conninfo, "connect_timeout='5'") != NULL);
+    assert(strstr(conninfo, "tcp_user_timeout='4500'") != NULL);
+    assert(strstr(conninfo, "keepalives='1'") != NULL);
+    assert(strstr(conninfo, "keepalives_idle='15'") != NULL);
+    assert(strstr(conninfo, "client_encoding='UTF8'") != NULL);
+
+    /* Ensure defaults apply when omitted */
+    assert(corm_pg_build_conninfo_ex(
+               "pg.local/db", 0, conninfo, sizeof(conninfo), err_buf, sizeof(err_buf)) == CORM_OK);
+    assert(strstr(conninfo, "client_encoding='UTF8'") != NULL);
+    assert(strstr(conninfo, "connect_timeout='30'") != NULL);
+
+    /* Still reject unsafe parameters */
+    assert(corm_pg_build_conninfo_ex("pg.local/db?options=-c+log_statement=all",
+                                     0,
+                                     conninfo,
+                                     sizeof(conninfo),
+                                     err_buf,
+                                     sizeof(err_buf)) == CORM_ERR_TYPE);
+
+    /* IEEE-754 round-trip precision + comma-locale safety */
+    char fbuf[64];
+    assert(corm_format_double_c(1.1234567890123456, fbuf, sizeof(fbuf)));
+    assert(strcmp(fbuf, "1.1234567890123457") == 0 || strcmp(fbuf, "1.1234567890123456") == 0);
+    bool   ok = false;
+    double dv = corm_parse_double_c("123.45", &ok);
+    assert(ok && dv > 123.449 && dv < 123.451);
+
+    const char* old_loc = setlocale(LC_NUMERIC, NULL);
+    char*       saved_loc = old_loc ? corm_strdup(old_loc) : NULL;
+    if (setlocale(LC_NUMERIC, "de_DE.UTF-8") != NULL ||
+        setlocale(LC_NUMERIC, "fr_FR.UTF-8") != NULL) {
+        assert(corm_format_double_c(1.5, fbuf, sizeof(fbuf)));
+        assert(strcmp(fbuf, "1.5") == 0);
+        ok = false;
+        dv = corm_parse_double_c("2.75", &ok);
+        assert(ok && dv > 2.749 && dv < 2.751);
+    }
+    if (saved_loc) {
+        setlocale(LC_NUMERIC, saved_loc);
+        corm_free(saved_loc);
+    }
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2692,6 +2751,7 @@ main(void)
     test_sec76_dsn_ipv6_port_and_mongo_regex();
     test_prod06_mysql_wire_types();
     test_prod08_pg_oid_types();
+    test_prod09_pg_conninfo_and_locale_floats();
 
     printf("All security tests passed!\n");
     return 0;

@@ -378,6 +378,14 @@ corm_err_t        corm_mysql_check_param_count(unsigned long expected, int param
 unsigned int      corm_mysql_timeout_sec(int timeout_ms);
 corm_field_type_t corm_mysql_wire_type_to_corm(int field_type, unsigned int charsetnr);
 corm_field_type_t corm_pg_oid_to_corm_type(unsigned int oid);
+corm_err_t        corm_pg_build_conninfo_ex(const char* dsn,
+                                            int         timeout_ms,
+                                            char*       conninfo,
+                                            size_t      conninfo_sz,
+                                            char*       err_buf,
+                                            size_t      err_buf_sz);
+bool              corm_format_double_c(double val, char* buf, size_t buf_sz);
+double            corm_parse_double_c(const char* s, bool* ok);
 bool              corm_datetime_to_parts(int64_t       ts,
                                          unsigned int* year,
                                          unsigned int* mon,
