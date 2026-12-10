@@ -276,12 +276,25 @@ void       corm_query_free_structured_fields(corm_query_t* q);
 corm_err_t corm_mysql_escape_ident(const char* name, char* out, size_t out_sz);
 corm_err_t corm_mysql_check_param_count(unsigned long expected, int param_count);
 
+typedef enum corm_mysql_ssl_mode {
+    CORM_MYSQL_SSL_UNSET = 0,
+    CORM_MYSQL_SSL_DISABLED,
+    CORM_MYSQL_SSL_PREFERRED,
+    CORM_MYSQL_SSL_REQUIRED,
+    CORM_MYSQL_SSL_VERIFY_CA,
+    CORM_MYSQL_SSL_VERIFY_IDENTITY
+} corm_mysql_ssl_mode_t;
+
 typedef struct corm_mysql_dsn {
-    char user[256];
-    char pass[256];
-    char host[256];
-    int  port;
-    char dbname[256];
+    char                  user[256];
+    char                  pass[256];
+    char                  host[256];
+    int                   port;
+    char                  dbname[256];
+    corm_mysql_ssl_mode_t ssl_mode;
+    char                  ssl_ca[512];
+    char                  ssl_cert[512];
+    char                  ssl_key[512];
 } corm_mysql_dsn_t;
 
 corm_err_t

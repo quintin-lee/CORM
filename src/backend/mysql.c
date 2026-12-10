@@ -47,6 +47,25 @@ corm_mysql_check_param_count(unsigned long expected, int param_count)
     return CORM_OK;
 }
 
+static bool
+mysql_ci_eq(const char* a, const char* b)
+{
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') {
+            ca = (unsigned char)(ca - 'A' + 'a');
+        }
+        if (cb >= 'A' && cb <= 'Z') {
+            cb = (unsigned char)(cb - 'A' + 'a');
+        }
+        if (ca != cb) {
+            return false;
+        }
+    }
+    return *a == '\0' && *b == '\0';
+}
+
 corm_err_t
 corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size_t err_buf_sz)
 {
@@ -104,10 +123,11 @@ corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size
         p = at + 1;
     }
 
-    /* Strip optional ?query from host_part before parsing host[:port][/dbname] */
-    char* qmark = strchr(p, '?');
-    if (qmark) {
-        *qmark = '\0';
+    /* Split optional ?query from host_part before parsing host[:port][/dbname] */
+    char* query_str = strchr(p, '?');
+    if (query_str) {
+        *query_str = '\0';
+        query_str++;
     }
 
     char* slash = strchr(p, '/');
@@ -158,6 +178,82 @@ corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size
         }
     }
 
+    if (query_str && query_str[0]) {
+        char* cur = query_str;
+        while (cur && *cur) {
+            char* amp = strchr(cur, '&');
+            if (amp) {
+                *amp = '\0';
+            }
+            if (*cur) {
+                char* eq = strchr(cur, '=');
+                if (!eq || eq == cur || !eq[1]) {
+                    if (err_buf && err_buf_sz > 0) {
+                        snprintf(err_buf, err_buf_sz, "Malformed MySQL DSN query parameter");
+                    }
+                    rc = CORM_ERR_TYPE;
+                    goto cleanup;
+                }
+                *eq = '\0';
+                const char* qkey = cur;
+                const char* qval = eq + 1;
+                if (strcmp(qkey, "ssl-mode") == 0) {
+                    if (mysql_ci_eq(qval, "disabled")) {
+                        out->ssl_mode = CORM_MYSQL_SSL_DISABLED;
+                    } else if (mysql_ci_eq(qval, "preferred")) {
+                        out->ssl_mode = CORM_MYSQL_SSL_PREFERRED;
+                    } else if (mysql_ci_eq(qval, "required")) {
+                        out->ssl_mode = CORM_MYSQL_SSL_REQUIRED;
+                    } else if (mysql_ci_eq(qval, "verify_ca")) {
+                        out->ssl_mode = CORM_MYSQL_SSL_VERIFY_CA;
+                    } else if (mysql_ci_eq(qval, "verify_identity")) {
+                        out->ssl_mode = CORM_MYSQL_SSL_VERIFY_IDENTITY;
+                    } else {
+                        if (err_buf && err_buf_sz > 0) {
+                            snprintf(err_buf, err_buf_sz, "Unsupported MySQL ssl-mode: %s", qval);
+                        }
+                        rc = CORM_ERR_TYPE;
+                        goto cleanup;
+                    }
+                } else if (strcmp(qkey, "ssl-ca") == 0) {
+                    if (corm_copy_field(out->ssl_ca, sizeof(out->ssl_ca), qval, strlen(qval)) !=
+                        CORM_OK) {
+                        if (err_buf && err_buf_sz > 0) {
+                            snprintf(err_buf, err_buf_sz, "MySQL DSN ssl-ca path too long");
+                        }
+                        rc = CORM_ERR_BOUNDS;
+                        goto cleanup;
+                    }
+                } else if (strcmp(qkey, "ssl-cert") == 0) {
+                    if (corm_copy_field(out->ssl_cert, sizeof(out->ssl_cert), qval, strlen(qval)) !=
+                        CORM_OK) {
+                        if (err_buf && err_buf_sz > 0) {
+                            snprintf(err_buf, err_buf_sz, "MySQL DSN ssl-cert path too long");
+                        }
+                        rc = CORM_ERR_BOUNDS;
+                        goto cleanup;
+                    }
+                } else if (strcmp(qkey, "ssl-key") == 0) {
+                    if (corm_copy_field(out->ssl_key, sizeof(out->ssl_key), qval, strlen(qval)) !=
+                        CORM_OK) {
+                        if (err_buf && err_buf_sz > 0) {
+                            snprintf(err_buf, err_buf_sz, "MySQL DSN ssl-key path too long");
+                        }
+                        rc = CORM_ERR_BOUNDS;
+                        goto cleanup;
+                    }
+                } else {
+                    if (err_buf && err_buf_sz > 0) {
+                        snprintf(err_buf, err_buf_sz, "Unsupported MySQL DSN parameter: %s", qkey);
+                    }
+                    rc = CORM_ERR_TYPE;
+                    goto cleanup;
+                }
+            }
+            cur = amp ? amp + 1 : NULL;
+        }
+    }
+
 cleanup:
     corm_secure_zero(buf, sizeof(buf));
     if (rc != CORM_OK) {
@@ -198,6 +294,75 @@ mysql_open(corm_t* db, const char* dsn)
     unsigned int conn_timeout =
         db->config.timeout_ms > 0 ? (unsigned int)(db->config.timeout_ms / 1000) : 30;
     mysql_options(handle, MYSQL_OPT_CONNECT_TIMEOUT, &conn_timeout);
+
+    if (parsed.ssl_mode != CORM_MYSQL_SSL_UNSET) {
+#if !defined(MARIADB_BASE_VERSION)
+        unsigned int mode = SSL_MODE_PREFERRED;
+        switch (parsed.ssl_mode) {
+        case CORM_MYSQL_SSL_DISABLED:
+            mode = SSL_MODE_DISABLED;
+            break;
+        case CORM_MYSQL_SSL_PREFERRED:
+            mode = SSL_MODE_PREFERRED;
+            break;
+        case CORM_MYSQL_SSL_REQUIRED:
+            mode = SSL_MODE_REQUIRED;
+            break;
+        case CORM_MYSQL_SSL_VERIFY_CA:
+            mode = SSL_MODE_VERIFY_CA;
+            break;
+        case CORM_MYSQL_SSL_VERIFY_IDENTITY:
+            mode = SSL_MODE_VERIFY_IDENTITY;
+            break;
+        default:
+            break;
+        }
+        if (mysql_options(handle, MYSQL_OPT_SSL_MODE, &mode) != 0) {
+            corm_set_err_msg(db, "Failed to set MySQL SSL mode");
+            mysql_close(handle);
+            rc = CORM_ERR_BACKEND;
+            goto cleanup;
+        }
+#else
+        if (parsed.ssl_mode != CORM_MYSQL_SSL_DISABLED &&
+            parsed.ssl_mode != CORM_MYSQL_SSL_PREFERRED) {
+            bool enforce = true;
+            if (mysql_options(handle, MYSQL_OPT_SSL_ENFORCE, &enforce) != 0) {
+                corm_set_err_msg(db, "Failed to enforce MariaDB TLS");
+                mysql_close(handle);
+                rc = CORM_ERR_BACKEND;
+                goto cleanup;
+            }
+            if (parsed.ssl_mode == CORM_MYSQL_SSL_VERIFY_CA ||
+                parsed.ssl_mode == CORM_MYSQL_SSL_VERIFY_IDENTITY) {
+                if (mysql_options(handle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &enforce) != 0) {
+                    corm_set_err_msg(db, "Failed to enable MariaDB server cert verification");
+                    mysql_close(handle);
+                    rc = CORM_ERR_BACKEND;
+                    goto cleanup;
+                }
+            }
+        }
+#endif
+    }
+    if (parsed.ssl_ca[0] && mysql_options(handle, MYSQL_OPT_SSL_CA, parsed.ssl_ca) != 0) {
+        corm_set_err_msg(db, "Failed to set MySQL SSL CA");
+        mysql_close(handle);
+        rc = CORM_ERR_BACKEND;
+        goto cleanup;
+    }
+    if (parsed.ssl_cert[0] && mysql_options(handle, MYSQL_OPT_SSL_CERT, parsed.ssl_cert) != 0) {
+        corm_set_err_msg(db, "Failed to set MySQL SSL cert");
+        mysql_close(handle);
+        rc = CORM_ERR_BACKEND;
+        goto cleanup;
+    }
+    if (parsed.ssl_key[0] && mysql_options(handle, MYSQL_OPT_SSL_KEY, parsed.ssl_key) != 0) {
+        corm_set_err_msg(db, "Failed to set MySQL SSL key");
+        mysql_close(handle);
+        rc = CORM_ERR_BACKEND;
+        goto cleanup;
+    }
 
     if (!mysql_real_connect(handle,
                             parsed.host,

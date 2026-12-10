@@ -1738,13 +1738,15 @@ test_sec50_dsn_authority_and_zeroing(void)
     corm_mysql_dsn_t mdsn;
     char             err[128];
     assert(corm_mysql_parse_dsn(
-               "mysql.local:3307/appdb?tag=evil@hijack", &mdsn, err, sizeof(err)) == CORM_OK);
+               "mysql.local:3307/appdb?ssl-ca=/tmp/evil@hijack.pem", &mdsn, err, sizeof(err)) ==
+           CORM_OK);
     assert(strcmp(mdsn.host, "mysql.local") == 0);
     assert(mdsn.port == 3307);
     assert(strcmp(mdsn.dbname, "appdb") == 0);
     assert(strcmp(mdsn.user, "root") == 0 && mdsn.pass[0] == '\0');
 
-    assert(corm_mysql_parse_dsn("u:p@ss@mysql.local:3306/appdb?x=a@b", &mdsn, err, sizeof(err)) ==
+    assert(corm_mysql_parse_dsn(
+               "u:p@ss@mysql.local:3306/appdb?ssl-ca=/tmp/a@b.pem", &mdsn, err, sizeof(err)) ==
            CORM_OK);
     assert(strcmp(mdsn.user, "u") == 0);
     assert(strcmp(mdsn.pass, "p@ss") == 0);
@@ -1770,6 +1772,49 @@ test_sec50_dsn_authority_and_zeroing(void)
     snprintf(huge_dsn + 210, sizeof(huge_dsn) - 210, "@redis.local:6379/0");
     assert(corm_redis_parse_dsn(huge_dsn, &rdsn) == CORM_ERR_BOUNDS);
     assert(rdsn.user[0] == '\0' && rdsn.host[0] == '\0');
+
+    printf("PASS\n");
+}
+
+static void
+test_sec51_mysql_tls_dsn(void)
+{
+    printf("  TEST: [SEC-51] MySQL TLS DSN parameter parsing & validation ... ");
+    corm_mysql_dsn_t d;
+    char             err[128];
+
+    assert(corm_mysql_parse_dsn(
+               "u:pw@db.internal:3306/prod?ssl-mode=VERIFY_IDENTITY&ssl-ca=/etc/ssl/ca.pem"
+               "&ssl-cert=/etc/ssl/c.pem&ssl-key=/etc/ssl/k.pem",
+               &d,
+               err,
+               sizeof(err)) == CORM_OK);
+    assert(d.ssl_mode == CORM_MYSQL_SSL_VERIFY_IDENTITY);
+    assert(strcmp(d.ssl_ca, "/etc/ssl/ca.pem") == 0);
+    assert(strcmp(d.ssl_cert, "/etc/ssl/c.pem") == 0);
+    assert(strcmp(d.ssl_key, "/etc/ssl/k.pem") == 0);
+
+    assert(corm_mysql_parse_dsn("db.internal/prod?ssl-mode=required", &d, err, sizeof(err)) ==
+           CORM_OK);
+    assert(d.ssl_mode == CORM_MYSQL_SSL_REQUIRED);
+
+    /* Invalid ssl-mode, unknown param, malformed param rejected and scrubbed */
+    assert(corm_mysql_parse_dsn("u:secret@db.internal/prod?ssl-mode=bogus", &d, err, sizeof(err)) ==
+           CORM_ERR_TYPE);
+    assert(d.pass[0] == '\0' && d.ssl_mode == CORM_MYSQL_SSL_UNSET);
+
+    assert(corm_mysql_parse_dsn("db.internal/prod?unknown=1", &d, err, sizeof(err)) ==
+           CORM_ERR_TYPE);
+    assert(corm_mysql_parse_dsn("db.internal/prod?ssl-mode=", &d, err, sizeof(err)) ==
+           CORM_ERR_TYPE);
+    assert(corm_mysql_parse_dsn("db.internal/prod?flagonly", &d, err, sizeof(err)) ==
+           CORM_ERR_TYPE);
+
+    char long_ca[700];
+    snprintf(long_ca, sizeof(long_ca), "db.internal/prod?ssl-ca=");
+    memset(long_ca + strlen(long_ca), 'a', 600);
+    long_ca[strlen("db.internal/prod?ssl-ca=") + 600] = '\0';
+    assert(corm_mysql_parse_dsn(long_ca, &d, err, sizeof(err)) == CORM_ERR_BOUNDS);
 
     printf("PASS\n");
 }
@@ -1813,6 +1858,7 @@ main(void)
     test_sec48_ddl_default_and_fk_validation();
     test_sec49_mongo_identifier_validation();
     test_sec50_dsn_authority_and_zeroing();
+    test_sec51_mysql_tls_dsn();
 
     printf("All security tests passed!\n");
     return 0;
