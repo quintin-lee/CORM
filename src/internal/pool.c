@@ -92,18 +92,40 @@ corm_pool_health_check(void* arg)
         (min_ttl_ms == 0 || pool->config.idle_timeout_ms < min_ttl_ms)) {
         min_ttl_ms = pool->config.idle_timeout_ms;
     }
-    long interval_ms = 10000;
-    if (min_ttl_ms > 0) {
-        interval_ms = min_ttl_ms / 4;
-        if (interval_ms < 100) {
-            interval_ms = 100;
-        } else if (interval_ms > 10000) {
-            interval_ms = 10000;
-        }
-    }
     clockid_t wait_clk = pool->cond_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME;
 
     while (!atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
+        /* Dynamically adjust check interval based on idle connection count:
+         * more idle connections -> check more frequently to reap stale ones;
+         * fewer idle connections -> check less often to reduce overhead. */
+        long base_interval_ms = 10000;
+        if (min_ttl_ms > 0) {
+            base_interval_ms = min_ttl_ms / 4;
+            if (base_interval_ms < 50) {
+                base_interval_ms = 50;
+            } else if (base_interval_ms > 30000) {
+                base_interval_ms = 30000;
+            }
+        }
+        long interval_ms = base_interval_ms;
+        pthread_mutex_lock(&pool->lock);
+        int idle = pool->idle_count;
+        pthread_mutex_unlock(&pool->lock);
+        if (idle >= 10) {
+            interval_ms = base_interval_ms / 2;
+        } else if (idle >= 5) {
+            interval_ms = base_interval_ms;
+        } else if (idle >= 1) {
+            interval_ms = base_interval_ms * 2;
+        } else {
+            interval_ms = base_interval_ms * 4;
+        }
+        if (interval_ms < 50) {
+            interval_ms = 50;
+        } else if (interval_ms > 30000) {
+            interval_ms = 30000;
+        }
+
         struct timespec deadline = pool_deadline_ms(wait_clk, interval_ms);
 
         pthread_mutex_lock(&pool->lock);
