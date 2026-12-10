@@ -84,13 +84,35 @@ run_gen(const char* sql, const char* out_dir, const char* prefix)
 static char*
 read_file(const char* path)
 {
-    FILE* f = fopen(path, "r");
+    FILE* f = fopen(path, "rb");
     if (!f) {
         return NULL;
     }
-    char*  buf = malloc(65536);
-    size_t n = fread(buf, 1, 65535, f);
-    buf[n] = '\0';
+    size_t cap = 4096;
+    size_t len = 0;
+    char*  buf = malloc(cap);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    for (;;) {
+        if (len == cap - 1) {
+            cap *= 2;
+            char* nb = realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                fclose(f);
+                return NULL;
+            }
+            buf = nb;
+        }
+        size_t chunk = fread(buf + len, 1, (cap - 1) - len, f);
+        len += chunk;
+        if (chunk == 0) {
+            break;
+        }
+    }
+    buf[len] = '\0';
     fclose(f);
     return buf;
 }
@@ -537,6 +559,114 @@ main(void)
         ASSERT(system(cmd) == 0, "PROD-27 multi-TU compile+link+run failed");
 #endif
         system(rmcmd);
+        printf("PASS\n");
+    }
+
+    TEST("PROD-28: >256KB SQL file, missing --table error, and --db introspection");
+    {
+        /* 1. Large >256KB SQL DDL file must not truncate trailing tables */
+        size_t pad_len = 280u * 1024u;
+        char*  big_sql = malloc(pad_len + 512);
+        ASSERT(big_sql != NULL, "oom allocating large sql");
+        if (big_sql) {
+            memset(big_sql, ' ', pad_len);
+            memcpy(big_sql, "-- pad start\n", 13);
+            big_sql[pad_len - 1] = '\n';
+            strcpy(big_sql + pad_len,
+                   "CREATE TABLE tail_models (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT "
+                   "NULL);\n");
+            char outd[128];
+            snprintf(outd, sizeof(outd), "/tmp/cg_p28_big_%ld", (long)getpid());
+            char rmcmd[160];
+            snprintf(rmcmd, sizeof(rmcmd), "rm -rf %s", outd);
+            system(rmcmd);
+            ASSERT(run_gen(big_sql, outd, NULL) == 0, ">256KB SQL generation failed");
+            char hp[256];
+            snprintf(hp, sizeof(hp), "%s/tail_models.h", outd);
+            ASSERT(file_exists(hp), "tail_models.h truncated past 256KB");
+            system(rmcmd);
+            free(big_sql);
+        }
+
+        /* 2. --table referencing missing table must fail */
+        char sqlp[256], outd2[128], cmd2[2048];
+        snprintf(sqlp, sizeof(sqlp), "/tmp/cg_p28_tbl_%ld.sql", (long)getpid());
+        snprintf(outd2, sizeof(outd2), "/tmp/cg_p28_tbl_%ld", (long)getpid());
+        FILE* sf = fopen(sqlp, "w");
+        if (sf) {
+            fputs("CREATE TABLE present_t (id INTEGER PRIMARY KEY);\n", sf);
+            fclose(sf);
+        }
+        snprintf(cmd2,
+                 sizeof(cmd2),
+                 "%s --sql %s --table missing_t --output %s 2>/dev/null",
+                 gen_path(),
+                 sqlp,
+                 outd2);
+        ASSERT(system(cmd2) != 0, "--table missing_t should return non-zero");
+        remove(sqlp);
+        char rmcmd2[160];
+        snprintf(rmcmd2, sizeof(rmcmd2), "rm -rf %s", outd2);
+        system(rmcmd2);
+
+        /* 3. --db on nonexistent path must fail AND not create empty db file */
+        char nodb[256], cmd3[2048];
+        snprintf(nodb, sizeof(nodb), "/tmp/cg_p28_noexist_%ld.db", (long)getpid());
+        remove(nodb);
+        snprintf(cmd3, sizeof(cmd3), "%s --db %s --output %s 2>/dev/null", gen_path(), nodb, outd2);
+        ASSERT(system(cmd3) != 0, "--db nonexistent should fail");
+        ASSERT(!file_exists(nodb), "--db created nonexistent sqlite file");
+        system(rmcmd2);
+
+        /* 4. Real SQLite DB introspection (--db) incl. composite PK */
+        if (system("python3 -c \"import sqlite3\" 2>/dev/null") == 0) {
+            char dbp[256], db_out[128], pycmd[2048], dbcmd[2048], rmcmd3[160];
+            snprintf(dbp, sizeof(dbp), "/tmp/cg_p28_%ld.db", (long)getpid());
+            snprintf(db_out, sizeof(db_out), "/tmp/cg_p28_db_%ld", (long)getpid());
+            snprintf(rmcmd3, sizeof(rmcmd3), "rm -rf %s", db_out);
+            remove(dbp);
+            system(rmcmd3);
+            snprintf(pycmd,
+                     sizeof(pycmd),
+                     "python3 -c \"import sqlite3; c=sqlite3.connect('%s'); "
+                     "c.execute('CREATE TABLE db_users (id INTEGER PRIMARY KEY, email TEXT NOT "
+                     "NULL)'); "
+                     "c.execute('CREATE TABLE db_comp (a INTEGER NOT NULL, b INTEGER NOT NULL, "
+                     "val TEXT, PRIMARY KEY (a, b))'); c.commit(); c.close()\"",
+                     dbp);
+            ASSERT(system(pycmd) == 0, "failed creating temp sqlite db");
+            snprintf(dbcmd,
+                     sizeof(dbcmd),
+                     "%s --db %s --output %s 2>/dev/null",
+                     gen_path(),
+                     dbp,
+                     db_out);
+            ASSERT(system(dbcmd) == 0, "corm-gen --db failed");
+
+            char uh[256], uc[256], chp[256], ccp[256];
+            snprintf(uh, sizeof(uh), "%s/db_users.h", db_out);
+            snprintf(uc, sizeof(uc), "%s/db_users.c", db_out);
+            snprintf(chp, sizeof(chp), "%s/db_comp.h", db_out);
+            snprintf(ccp, sizeof(ccp), "%s/db_comp.c", db_out);
+            char* u_c = read_file(uc);
+            char* c_c = read_file(ccp);
+            ASSERT(file_exists(uh) && u_c != NULL, "db_users output missing");
+            ASSERT(file_exists(chp) && c_c != NULL, "db_comp output missing");
+            if (u_c) {
+                ASSERT(strstr(u_c, "CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC") != NULL,
+                       "--db single INTEGER PK missing AUTOINC");
+            }
+            if (c_c) {
+                ASSERT(strstr(c_c, ".primary_key_count = 2") != NULL,
+                       "--db composite PK dropped 2nd PK column (bitfield truncation)");
+                ASSERT(strstr(c_c, "CORM_FLAG_AUTOINC") == NULL,
+                       "--db composite PK should not set AUTOINC");
+            }
+            free(u_c);
+            free(c_c);
+            remove(dbp);
+            system(rmcmd3);
+        }
         printf("PASS\n");
     }
 

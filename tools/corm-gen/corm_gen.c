@@ -53,7 +53,7 @@ fopen_nofollow_write(const char* path)
 
 #define SQLITE_MAX_COLUMNS 64
 #define SQLITE_MAX_NAME 256
-#define SQL_BUF_SIZE (256 * 1024)
+#define SQL_MAX_FILE_BYTES (16u * 1024u * 1024u)
 
 /* ── Types ─────────────────────────────────────────────────────────── */
 
@@ -120,9 +120,14 @@ static void
 read_schema_from_db(const char* path, tbl_t** out_tables, int* out_count)
 {
     sqlite3* db = NULL;
-    int      rc = sqlite3_open(path, &db);
+    int      rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL);
     if (rc != SQLITE_OK) {
-        die_fmt("Cannot open database: %s", sqlite3_errmsg(db));
+        char msg[256];
+        snprintf(msg, sizeof(msg), "%s", db ? sqlite3_errmsg(db) : "out of memory");
+        if (db) {
+            sqlite3_close(db);
+        }
+        die_fmt("Cannot open database '%s': %s", path, msg);
     }
 
     /* Get all user table names. */
@@ -132,7 +137,10 @@ read_schema_from_db(const char* path, tbl_t** out_tables, int* out_count)
 
     sqlite3_stmt* st = NULL;
     if (sqlite3_prepare_v2(db, sql_tables, -1, &st, NULL) != SQLITE_OK) {
-        die_fmt("SQL error: %s", sqlite3_errmsg(db));
+        char msg[256];
+        snprintf(msg, sizeof(msg), "%s", sqlite3_errmsg(db));
+        sqlite3_close(db);
+        die_fmt("SQL error: %s", msg);
     }
 
     int    count = 0;
@@ -143,30 +151,44 @@ read_schema_from_db(const char* path, tbl_t** out_tables, int* out_count)
         if (!name || !name[0]) {
             continue;
         }
-        tables = (tbl_t*)realloc(tables, (size_t)(count + 1) * sizeof(tbl_t));
-        if (!tables) {
+        tbl_t* next = (tbl_t*)realloc(tables, (size_t)(count + 1) * sizeof(tbl_t));
+        if (!next) {
+            free(tables);
+            sqlite3_finalize(st);
+            sqlite3_close(db);
             die_fmt("realloc failed");
         }
+        tables = next;
         memset(&tables[count], 0, sizeof(tbl_t));
         strncpy(tables[count].name, name, sizeof(tables[count].name) - 1);
         count++;
     }
     sqlite3_finalize(st);
     if (rc != SQLITE_DONE) {
-        die_fmt("SQL error: %s", sqlite3_errmsg(db));
+        char msg[256];
+        snprintf(msg, sizeof(msg), "%s", sqlite3_errmsg(db));
+        free(tables);
+        sqlite3_close(db);
+        die_fmt("SQL error: %s", msg);
     }
 
     /* For each table, read column info via pragma_table_info. */
     for (int i = 0; i < count; i++) {
         char* sql = sqlite3_mprintf("PRAGMA table_info(\"%w\")", tables[i].name);
         if (!sql) {
+            free(tables);
+            sqlite3_close(db);
             die_fmt("Out of memory");
         }
 
         sqlite3_stmt* cs = NULL;
         if (sqlite3_prepare_v2(db, sql, -1, &cs, NULL) != SQLITE_OK) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "%s", sqlite3_errmsg(db));
             sqlite3_free(sql);
-            die_fmt("SQL error: %s", sqlite3_errmsg(db));
+            free(tables);
+            sqlite3_close(db);
+            die_fmt("SQL error: %s", msg);
         }
         sqlite3_free(sql);
 
@@ -184,15 +206,20 @@ read_schema_from_db(const char* path, tbl_t** out_tables, int* out_count)
             int                  pk = sqlite3_column_int(cs, 5);
 
             if (!nm || !((const char*)nm)[0]) {
+                char tname[SQLITE_MAX_NAME];
+                snprintf(tname, sizeof(tname), "%s", tables[i].name);
                 sqlite3_finalize(cs);
-                die_fmt("NULL or empty column name in table %s", tables[i].name);
+                free(tables);
+                sqlite3_close(db);
+                die_fmt("NULL or empty column name in table %s", tname);
             }
             strncpy(c->name, (const char*)nm, sizeof(c->name) - 1);
             if (tp) {
                 strncpy(c->sql_type, (const char*)tp, sizeof(c->sql_type) - 1);
             }
-            c->not_null = nul;
-            c->pk = pk;
+            c->not_null = nul ? 1u : 0u;
+            /* PRAGMA table_info returns 1,2,... for composite PK columns; normalize to 1 bit. */
+            c->pk = (pk != 0) ? 1u : 0u;
             if (dv) {
                 strncpy(c->default_val, (const char*)dv, sizeof(c->default_val) - 1);
                 c->has_default = 1;
@@ -200,13 +227,28 @@ read_schema_from_db(const char* path, tbl_t** out_tables, int* out_count)
             tables[i].col_count++;
         }
         sqlite3_finalize(cs);
+        if (rc != SQLITE_DONE && tables[i].col_count < SQLITE_MAX_COLUMNS) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "%s", sqlite3_errmsg(db));
+            free(tables);
+            sqlite3_close(db);
+            die_fmt("SQL error: %s", msg);
+        }
 
-        /* Detect AUTOINCREMENT: only valid when the PK column is INTEGER. */
+        int pk_total = 0;
         for (int j = 0; j < tables[i].col_count; j++) {
             if (tables[i].cols[j].pk) {
-                char* t = tables[i].cols[j].sql_type;
-                if (strcasecmp(t, "INTEGER") == 0 || strcasecmp(t, "INT") == 0) {
-                    tables[i].cols[j].autoinc = 1;
+                pk_total++;
+            }
+        }
+        /* Detect AUTOINCREMENT: only valid when there is a single INTEGER/INT PK column. */
+        if (pk_total == 1) {
+            for (int j = 0; j < tables[i].col_count; j++) {
+                if (tables[i].cols[j].pk) {
+                    char* t = tables[i].cols[j].sql_type;
+                    if (strcasecmp(t, "INTEGER") == 0 || strcasecmp(t, "INT") == 0) {
+                        tables[i].cols[j].autoinc = 1;
+                    }
                 }
             }
         }
@@ -565,21 +607,77 @@ mark_table_unique_if_single(tbl_t* tbl, const char** pp)
     *pp = p;
 }
 
-static void
-read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
+static char*
+read_entire_sql_file(const char* path, size_t* out_len)
 {
-    FILE* fp = fopen(path, "r");
+    FILE* fp = fopen(path, "rb");
     if (!fp) {
         die_fmt("Cannot open SQL file: %s", path);
     }
 
-    char* buf = (char*)malloc(SQL_BUF_SIZE);
+    size_t cap = 4096;
+    size_t len = 0;
+    char*  buf = (char*)malloc(cap);
     if (!buf) {
+        fclose(fp);
         die_fmt("malloc failed");
     }
-    size_t n = fread(buf, 1, SQL_BUF_SIZE - 1, fp);
-    buf[n] = '\0';
+
+    for (;;) {
+        if (len == cap - 1) {
+            if (len >= SQL_MAX_FILE_BYTES) {
+                /* Probe one extra byte to confirm overflow rather than exact limit. */
+                int extra = fgetc(fp);
+                if (extra != EOF) {
+                    free(buf);
+                    fclose(fp);
+                    die_fmt("SQL file exceeds maximum supported size (%u bytes): %s",
+                            (unsigned)SQL_MAX_FILE_BYTES,
+                            path);
+                }
+                if (ferror(fp)) {
+                    free(buf);
+                    fclose(fp);
+                    die_fmt("Error reading SQL file: %s", path);
+                }
+                break;
+            }
+            size_t new_cap = cap * 2;
+            if (new_cap > SQL_MAX_FILE_BYTES + 1) {
+                new_cap = SQL_MAX_FILE_BYTES + 1;
+            }
+            char* nb = (char*)realloc(buf, new_cap);
+            if (!nb) {
+                free(buf);
+                fclose(fp);
+                die_fmt("realloc failed");
+            }
+            buf = nb;
+            cap = new_cap;
+        }
+        size_t chunk = fread(buf + len, 1, (cap - 1) - len, fp);
+        len += chunk;
+        if (chunk == 0) {
+            if (ferror(fp)) {
+                free(buf);
+                fclose(fp);
+                die_fmt("Error reading SQL file: %s", path);
+            }
+            break;
+        }
+    }
+
     fclose(fp);
+    buf[len] = '\0';
+    *out_len = len;
+    return buf;
+}
+
+static void
+read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
+{
+    size_t n = 0;
+    char*  buf = read_entire_sql_file(path, &n);
 
     /* Strip SQL comments outside quoted literals/identifiers ('...', "...", `...`). */
     char* clean = (char*)malloc(n + 1);
@@ -1417,6 +1515,7 @@ main(int argc, char* argv[])
     }
 
     if (count == 0) {
+        free(tables);
         fprintf(stderr, "No tables found.\n");
         return 1;
     }
@@ -1438,6 +1537,11 @@ main(int argc, char* argv[])
     }
 
     free(tables);
+
+    if (g_filter && generated == 0) {
+        fprintf(stderr, "Error: table '%s' not found.\n", g_filter);
+        return 1;
+    }
 
     fprintf(stderr, "Generated %d model file(s) in %s/\n", generated, g_output_dir);
     return 0;
