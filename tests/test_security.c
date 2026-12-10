@@ -2229,6 +2229,37 @@ test_sec64_dialect_and_datetime(void)
     printf("PASS\n");
 }
 
+static void
+test_sec68_hash_guards(void)
+{
+    printf("  TEST: [SEC-68] Hash NULL/rehash-zero/load-factor bounds guards ... ");
+    assert(corm_hash_init(NULL, 16) == CORM_ERR_NULL);
+    assert(corm_hash_rehash(NULL, 16) == CORM_ERR_NULL);
+    corm_hash_free(NULL);
+
+    corm_hash_t ht = CORM_HASH_INIT;
+    assert(corm_hash_init(&ht, SIZE_MAX / sizeof(corm_hash_entry_t*) + 1) == CORM_ERR_BOUNDS);
+    assert(corm_hash_init(&ht, 4) == CORM_OK);
+    assert(corm_hash_rehash(&ht, 0) == CORM_ERR_BOUNDS);
+    assert(corm_hash_rehash(&ht, SIZE_MAX) == CORM_ERR_BOUNDS);
+
+    for (int i = 0; i < 64; i++) {
+        char k[32];
+        snprintf(k, sizeof(k), "k_%d", i);
+        assert(corm_hash_insert(&ht, k, (void*)(intptr_t)(i + 1)) == CORM_OK);
+    }
+    assert(corm_hash_find(&ht, "k_42") == (void*)(intptr_t)43);
+    corm_hash_free(&ht);
+
+    /* Stale size with NULL buckets must not crash in corm_hash_free */
+    ht.size = 10;
+    ht.buckets = NULL;
+    corm_hash_free(&ht);
+    assert(ht.size == 0);
+
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2279,6 +2310,7 @@ main(void)
     test_sec62_sqlite_row_oom();
     test_sec63_tx_error_no_wedge();
     test_sec64_dialect_and_datetime();
+    test_sec68_hash_guards();
 
     printf("All security tests passed!\n");
     return 0;

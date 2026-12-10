@@ -2,6 +2,7 @@
 #define CROM_HASH_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,8 +29,14 @@ typedef struct {
 static inline corm_err_t
 corm_hash_init(corm_hash_t* ht, size_t initial_size)
 {
+    if (!ht) {
+        return CORM_ERR_NULL;
+    }
     if (initial_size == 0) {
         initial_size = 32;
+    }
+    if (initial_size > SIZE_MAX / sizeof(corm_hash_entry_t*)) {
+        return CORM_ERR_BOUNDS;
     }
     ht->buckets = (corm_hash_entry_t**)corm_calloc(initial_size, sizeof(corm_hash_entry_t*));
     if (!ht->buckets) {
@@ -53,24 +60,32 @@ corm_hash_str(const char* key, size_t bucket_count)
 static inline corm_err_t
 corm_hash_rehash(corm_hash_t* ht, size_t new_size)
 {
+    if (!ht) {
+        return CORM_ERR_NULL;
+    }
+    if (new_size == 0 || new_size > SIZE_MAX / sizeof(corm_hash_entry_t*)) {
+        return CORM_ERR_BOUNDS;
+    }
     corm_hash_entry_t** new_buckets =
         (corm_hash_entry_t**)corm_calloc(new_size, sizeof(corm_hash_entry_t*));
     if (!new_buckets) {
         return CORM_ERR_NOMEM;
     }
 
-    for (size_t i = 0; i < ht->size; i++) {
-        corm_hash_entry_t* entry = ht->buckets[i];
-        while (entry) {
-            corm_hash_entry_t* next = entry->next;
-            size_t             new_idx = corm_hash_str(entry->key, new_size);
-            entry->next = new_buckets[new_idx];
-            new_buckets[new_idx] = entry;
-            entry = next;
+    if (ht->buckets) {
+        for (size_t i = 0; i < ht->size; i++) {
+            corm_hash_entry_t* entry = ht->buckets[i];
+            while (entry) {
+                corm_hash_entry_t* next = entry->next;
+                size_t             new_idx = corm_hash_str(entry->key, new_size);
+                entry->next = new_buckets[new_idx];
+                new_buckets[new_idx] = entry;
+                entry = next;
+            }
         }
+        corm_free(ht->buckets);
     }
 
-    corm_free(ht->buckets);
     ht->buckets = new_buckets;
     ht->size = new_size;
     return CORM_OK;
@@ -95,8 +110,8 @@ corm_hash_insert(corm_hash_t* ht, const char* key, void* value)
             return CORM_OK;
         }
     }
-    if (ht->count * 4 >= ht->size * 3) {
-        corm_hash_rehash(ht, ht->size * 2);
+    if (ht->count >= ht->size - (ht->size / 4) && ht->size <= SIZE_MAX / 2) {
+        (void)corm_hash_rehash(ht, ht->size * 2);
         idx = corm_hash_str(key, ht->size);
     }
     corm_hash_entry_t* entry = (corm_hash_entry_t*)corm_malloc(sizeof(corm_hash_entry_t));
@@ -156,16 +171,21 @@ corm_hash_remove(corm_hash_t* ht, const char* key)
 static inline void
 corm_hash_free(corm_hash_t* ht)
 {
-    for (size_t i = 0; i < ht->size; i++) {
-        corm_hash_entry_t* entry = ht->buckets[i];
-        while (entry) {
-            corm_hash_entry_t* next = entry->next;
-            corm_free(entry->key);
-            corm_free(entry);
-            entry = next;
-        }
+    if (!ht) {
+        return;
     }
-    corm_free(ht->buckets);
+    if (ht->buckets) {
+        for (size_t i = 0; i < ht->size; i++) {
+            corm_hash_entry_t* entry = ht->buckets[i];
+            while (entry) {
+                corm_hash_entry_t* next = entry->next;
+                corm_free(entry->key);
+                corm_free(entry);
+                entry = next;
+            }
+        }
+        corm_free(ht->buckets);
+    }
     ht->buckets = NULL;
     ht->size = 0;
     ht->count = 0;
