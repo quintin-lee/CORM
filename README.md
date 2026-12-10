@@ -608,18 +608,22 @@ fprintf(stderr, "code=0x%04X msg=%s sql=%s backend=%d\n",
 
 ### Supported Types
 
-| Type | SQLite | MySQL | PostgreSQL |
-|---|---|---|---|
-| `CORM_INT` | INTEGER | INT | INTEGER |
-| `CORM_INT64` | INTEGER | BIGINT | BIGINT |
-| `CORM_FLOAT` | REAL | FLOAT | REAL |
-| `CORM_DOUBLE` | REAL | DOUBLE | DOUBLE PRECISION |
-| `CORM_STRING` | TEXT | VARCHAR(n) | VARCHAR(n) |
-| `CORM_TEXT` | TEXT | TEXT | TEXT |
-| `CORM_BLOB` | BLOB | BLOB | BYTEA |
-| `CORM_BOOL` | INTEGER | TINYINT(1) | BOOLEAN |
-| `CORM_DATETIME` | TEXT | DATETIME/TIMESTAMP | TIMESTAMP/Timestamp |
-| `CORM_JSON` | TEXT | JSON | JSONB |
+| Type | SQLite | MySQL | PostgreSQL | MongoDB |
+|---|---|---|---|---|
+| `CORM_INT` | INTEGER | INT | INTEGER | BSON int64 |
+| `CORM_INT64` | INTEGER | BIGINT | BIGINT | BSON int64 |
+| `CORM_FLOAT` | REAL | FLOAT | REAL | BSON double |
+| `CORM_DOUBLE` | REAL | DOUBLE | DOUBLE PRECISION | BSON double |
+| `CORM_STRING` | TEXT | VARCHAR(n) | VARCHAR(n) | BSON string (UTF-8) |
+| `CORM_TEXT` | TEXT | TEXT | TEXT | BSON string (UTF-8) |
+| `CORM_BLOB` | BLOB | BLOB | BYTEA | BSON binary |
+| `CORM_BOOL` | INTEGER | TINYINT(1) | BOOLEAN | BSON bool |
+| `CORM_DATETIME` | DATETIME | DATETIME | TIMESTAMP | BSON int64 (Unix epoch seconds) |
+| `CORM_JSON` | TEXT | JSON | JSONB | BSON string (UTF-8) |
+| `CORM_JSONB` | TEXT | JSON | JSONB | BSON string (UTF-8) |
+
+> [!NOTE]
+> SQL mappings come from `corm_dialect_type_name_str()` (`src/dialect.c:78`); MongoDB mappings come from the BSON helpers (`src/backend/mongodb.c:485` and `src/backend/mongodb.c:1120`) and do not use SQL DDL. `CORM_INT64` with `CORM_FLAG_AUTOINC` is `BIGSERIAL` on PostgreSQL. On read, the backend infers the value type: `CORM_BOOL` returns as `CORM_INT64` on SQLite/MySQL, and JSON/JSONB returns as `CORM_JSON` (PostgreSQL/MySQL) or `CORM_TEXT` (SQLite). In MongoDB, JSON/JSONB is stored as a UTF-8 string, not a BSON document.
 
 ## Soft Delete
 
