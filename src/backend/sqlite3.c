@@ -53,7 +53,9 @@ sqlite_bind_params(sqlite3_stmt* stmt, corm_value_t* params, int param_count)
                 break;
             case CORM_DATETIME: {
                 char iso_buf[32];
-                corm_datetime_to_iso(val->v.i, iso_buf, sizeof(iso_buf));
+                if (!corm_datetime_to_iso(val->v.i, iso_buf, sizeof(iso_buf))) {
+                    return CORM_ERR_BOUNDS;
+                }
                 rc = sqlite3_bind_text(stmt, idx, iso_buf, -1, SQLITE_TRANSIENT);
                 break;
             }

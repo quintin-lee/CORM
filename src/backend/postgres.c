@@ -467,7 +467,10 @@ pg_bind_params(const corm_value_t* params, int count, pg_prepared_params_t* out)
                 break;
             case CORM_DATETIME: {
                 char iso_buf[32];
-                corm_datetime_to_iso(params[i].v.i, iso_buf, sizeof(iso_buf));
+                if (!corm_datetime_to_iso(params[i].v.i, iso_buf, sizeof(iso_buf))) {
+                    pg_free_params(out);
+                    return CORM_ERR_BOUNDS;
+                }
                 out->tmp_strs[i] = corm_strdup(iso_buf);
                 if (!out->tmp_strs[i]) {
                     pg_free_params(out);

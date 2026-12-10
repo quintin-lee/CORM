@@ -1098,6 +1098,39 @@ test_sec34_mysql_param_count_mismatch(void)
     printf("PASS\n");
 }
 
+static void
+test_sec35_datetime_to_iso_bounds(void)
+{
+    printf("  TEST: [SEC-35] corm_datetime_to_iso & backend bind bounds checks ... ");
+    char buf24[24];
+    memset(buf24, 0x5A, sizeof(buf24));
+
+    /* INT64_MAX / INT64_MIN overflow gmtime_r -> must return NULL & NUL-terminate buf */
+    assert(corm_datetime_to_iso(INT64_MAX, buf24, sizeof(buf24)) == NULL);
+    assert(buf24[0] == '\0');
+    memset(buf24, 0x5A, sizeof(buf24));
+    assert(corm_datetime_to_iso(INT64_MIN, buf24, sizeof(buf24)) == NULL);
+    assert(buf24[0] == '\0');
+
+    /* Year requiring >=25 bytes overflows 24-byte buffer -> strftime returns 0 -> NULL */
+    memset(buf24, 0x5A, sizeof(buf24));
+    assert(corm_datetime_to_iso(-3200000000000000LL, buf24, sizeof(buf24)) == NULL);
+    assert(buf24[0] == '\0');
+
+    /* Valid timestamp still succeeds */
+    assert(corm_datetime_to_iso(0, buf24, sizeof(buf24)) == buf24);
+    assert(strcmp(buf24, "1970-01-01T00:00:00Z") == 0);
+
+    /* SQLite bind with INT64_MAX CORM_DATETIME must return CORM_ERR_BOUNDS */
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE sec35_dt (ts TEXT)") == CORM_OK);
+    corm_value_t dt = {.type = CORM_DATETIME, .is_null = false, .v.i = INT64_MAX};
+    assert(corm_exec_params(db, "INSERT INTO sec35_dt (ts) VALUES (?)", &dt, 1) == CORM_ERR_BOUNDS);
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1126,6 +1159,7 @@ main(void)
     test_sec31_preload_union_type_confusion();
     test_sec33_find_all_bounds();
     test_sec34_mysql_param_count_mismatch();
+    test_sec35_datetime_to_iso_bounds();
 
     printf("All security tests passed!\n");
     return 0;

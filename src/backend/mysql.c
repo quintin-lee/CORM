@@ -215,16 +215,17 @@ mysql_free_bind(MYSQL_BIND* bind, corm_value_t* params, int param_count)
 
 /* Bind corm_value_t params into a MYSQL_BIND array (caller frees with
  * mysql_free_bind, which also releases DATETIME string buffers) */
-static MYSQL_BIND*
-mysql_bind_params(corm_value_t* params, int param_count)
+static corm_err_t
+mysql_bind_params(corm_value_t* params, int param_count, MYSQL_BIND** out_bind)
 {
-    if (param_count <= 0) {
-        return NULL;
+    if (param_count <= 0 || !out_bind) {
+        return CORM_ERR_NULL;
     }
+    *out_bind = NULL;
 
     MYSQL_BIND* bind = (MYSQL_BIND*)calloc((size_t)param_count, sizeof(MYSQL_BIND));
     if (!bind) {
-        return NULL;
+        return CORM_ERR_NOMEM;
     }
     for (int i = 0; i < param_count; i++) {
         if (params[i].is_null) {
@@ -255,11 +256,14 @@ mysql_bind_params(corm_value_t* params, int param_count)
                 break;
             case CORM_DATETIME: {
                 char iso_buf[32];
-                corm_datetime_to_iso(params[i].v.i, iso_buf, sizeof(iso_buf));
+                if (!corm_datetime_to_iso(params[i].v.i, iso_buf, sizeof(iso_buf))) {
+                    mysql_free_bind(bind, params, i);
+                    return CORM_ERR_BOUNDS;
+                }
                 char* iso_copy = strdup(iso_buf);
                 if (!iso_copy) {
                     mysql_free_bind(bind, params, i);
-                    return NULL;
+                    return CORM_ERR_NOMEM;
                 }
                 bind[i].buffer_type = MYSQL_TYPE_STRING;
                 bind[i].buffer = iso_copy;
@@ -283,7 +287,8 @@ mysql_bind_params(corm_value_t* params, int param_count)
             }
         }
     }
-    return bind;
+    *out_bind = bind;
+    return CORM_OK;
 }
 
 static corm_err_t
@@ -326,9 +331,10 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
         return CORM_ERR_BOUNDS;
     }
 
-    MYSQL_BIND* bind = mysql_bind_params(params, param_count);
-    if (!bind) {
-        return CORM_ERR_NOMEM;
+    MYSQL_BIND* bind = NULL;
+    corm_err_t  berr = mysql_bind_params(params, param_count, &bind);
+    if (berr != CORM_OK) {
+        return berr;
     }
 
     if (mysql_stmt_bind_param(stmt, bind) != 0) {
@@ -491,9 +497,9 @@ mysql_stmt_query(corm_t*         db,
 
     MYSQL_BIND* bind = NULL;
     if (param_count > 0) {
-        bind = mysql_bind_params(params, param_count);
-        if (!bind) {
-            return CORM_ERR_NOMEM;
+        corm_err_t berr = mysql_bind_params(params, param_count, &bind);
+        if (berr != CORM_OK) {
+            return berr;
         }
         if (mysql_stmt_bind_param(stmt, bind) != 0) {
             corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));

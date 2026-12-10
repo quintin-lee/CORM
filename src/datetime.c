@@ -62,12 +62,19 @@ corm_datetime_to_iso(int64_t ts, char* buf, size_t bufsz)
 {
     struct tm tm;
     time_t    t = (time_t)ts;
-    if (!buf || bufsz < 24) {
+    if (!buf || bufsz == 0) {
+        return NULL;
+    }
+    buf[0] = '\0';
+    if (bufsz < 24 || (int64_t)t != ts) {
         return NULL;
     }
     if (!gmtime_r(&t, &tm)) {
         return NULL;
     }
-    strftime(buf, bufsz, "%Y-%m-%dT%H:%M:%SZ", &tm);
+    if (strftime(buf, bufsz, "%Y-%m-%dT%H:%M:%SZ", &tm) == 0) {
+        buf[0] = '\0';
+        return NULL;
+    }
     return buf;
 }
