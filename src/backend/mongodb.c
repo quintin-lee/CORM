@@ -311,10 +311,14 @@ bson_append_corm_value(bson_t* doc, const char* key, const corm_value_t* v)
 }
 
 static corm_err_t
-mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out)
+mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out, int depth)
 {
     if (!e) {
         return CORM_OK;
+    }
+    if (depth > CORM_EXPR_MAX_DEPTH) {
+        corm_set_err_msg(db, "MongoDB expression nesting exceeds maximum depth");
+        return CORM_ERR_BOUNDS;
     }
 
     switch (e->type) {
@@ -328,7 +332,7 @@ mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out)
             }
             bson_t lhs, rhs;
             bson_init(&lhs);
-            corm_err_t err = mongo_expr_to_bson(db, e->data.bin.left, &lhs);
+            corm_err_t err = mongo_expr_to_bson(db, e->data.bin.left, &lhs, depth + 1);
             if (err != CORM_OK) {
                 bson_destroy(&lhs);
                 bson_append_array_end(out, &arr);
@@ -338,7 +342,7 @@ mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out)
             bson_destroy(&lhs);
 
             bson_init(&rhs);
-            err = mongo_expr_to_bson(db, e->data.bin.right, &rhs);
+            err = mongo_expr_to_bson(db, e->data.bin.right, &rhs, depth + 1);
             if (err != CORM_OK) {
                 bson_destroy(&rhs);
                 bson_append_array_end(out, &arr);
@@ -469,7 +473,7 @@ mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out)
             return CORM_ERR_NOMEM;
         }
         bson_init(&inner);
-        corm_err_t err = mongo_expr_to_bson(db, e->data.unop.operand, &inner);
+        corm_err_t err = mongo_expr_to_bson(db, e->data.unop.operand, &inner, depth + 1);
         if (err != CORM_OK) {
             bson_destroy(&inner);
             bson_append_array_end(out, &arr);
@@ -519,7 +523,7 @@ mongo_build_filter(corm_t* db, const corm_query_t* q, bson_t* filter)
         bson_t arr, expr_doc, sd_doc;
         bson_append_array_begin(filter, "$and", -1, &arr);
         bson_init(&expr_doc);
-        corm_err_t err = mongo_expr_to_bson(db, q->expr_where, &expr_doc);
+        corm_err_t err = mongo_expr_to_bson(db, q->expr_where, &expr_doc, 0);
         if (err != CORM_OK) {
             bson_destroy(&expr_doc);
             bson_append_array_end(filter, &arr);
@@ -538,7 +542,7 @@ mongo_build_filter(corm_t* db, const corm_query_t* q, bson_t* filter)
     }
 
     if (q->expr_where) {
-        corm_err_t err = mongo_expr_to_bson(db, q->expr_where, filter);
+        corm_err_t err = mongo_expr_to_bson(db, q->expr_where, filter, 0);
         if (err != CORM_OK) {
             bson_destroy(filter);
             return err;

@@ -1194,13 +1194,16 @@ sha256_value(corm_sha256_ctx_t* ctx, const corm_value_t* v)
     }
 }
 
-static void
-sha256_expr(corm_sha256_ctx_t* ctx, const corm_expr_t* e)
+static bool
+sha256_expr(corm_sha256_ctx_t* ctx, const corm_expr_t* e, int depth)
 {
+    if (depth > CORM_EXPR_MAX_DEPTH) {
+        return false;
+    }
     if (!e) {
         uint8_t tag = 0xFD;
         sha256_update(ctx, &tag, 1);
-        return;
+        return true;
     }
     uint32_t et = (uint32_t)e->type;
     sha256_update(ctx, &et, sizeof(et));
@@ -1214,15 +1217,19 @@ sha256_expr(corm_sha256_ctx_t* ctx, const corm_expr_t* e)
     case CORM_EXPR_BINOP: {
         uint32_t op = (uint32_t)e->data.bin.op;
         sha256_update(ctx, &op, sizeof(op));
-        sha256_expr(ctx, e->data.bin.left);
-        sha256_expr(ctx, e->data.bin.right);
+        if (!sha256_expr(ctx, e->data.bin.left, depth + 1) ||
+            !sha256_expr(ctx, e->data.bin.right, depth + 1)) {
+            return false;
+        }
         break;
     }
     case CORM_EXPR_UNOP:
     case CORM_EXPR_NOT: {
         uint32_t op = (uint32_t)e->data.unop.op;
         sha256_update(ctx, &op, sizeof(op));
-        sha256_expr(ctx, e->data.unop.operand);
+        if (!sha256_expr(ctx, e->data.unop.operand, depth + 1)) {
+            return false;
+        }
         break;
     }
     case CORM_EXPR_LIST:
@@ -1232,9 +1239,10 @@ sha256_expr(corm_sha256_ctx_t* ctx, const corm_expr_t* e)
         }
         break;
     }
+    return true;
 }
 
-static void
+static bool
 hash_query_sha256(const corm_t* db, const corm_query_t* q, char out_hex[65])
 {
     corm_sha256_ctx_t ctx;
@@ -1264,7 +1272,9 @@ hash_query_sha256(const corm_t* db, const corm_query_t* q, char out_hex[65])
         sha256_str(&ctx, q->order_items[i].field);
         sha256_update(&ctx, &desc, 1);
     }
-    sha256_expr(&ctx, q->expr_where);
+    if (!sha256_expr(&ctx, q->expr_where, 0)) {
+        return false;
+    }
     sha256_update(&ctx, &q->param_count, sizeof(q->param_count));
     for (int i = 0; i < q->param_count; i++) {
         sha256_value(&ctx, &q->params[i]);
@@ -1278,6 +1288,7 @@ hash_query_sha256(const corm_t* db, const corm_query_t* q, char out_hex[65])
         out_hex[i * 2 + 1] = hex[digest[i] & 0xF];
     }
     out_hex[64] = '\0';
+    return true;
 }
 
 static corm_err_t
@@ -1315,7 +1326,9 @@ build_query_cache_key(corm_t* db, const corm_query_t* q, char* key_buf, size_t k
     }
 
     char qhex[65];
-    hash_query_sha256(db, q, qhex);
+    if (!hash_query_sha256(db, q, qhex)) {
+        return CORM_ERR_BOUNDS;
+    }
     int n = snprintf(key_buf,
                      key_bufsz,
                      "%s:q:%s:v%s:%s",

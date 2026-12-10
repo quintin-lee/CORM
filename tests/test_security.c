@@ -631,6 +631,63 @@ test_sec22_dsn_at_password_and_scrub(void)
     printf("PASS\n");
 }
 
+static void
+test_sec24_expr_max_depth(void)
+{
+    printf("  TEST: [SEC-24] AST recursion depth limit and iterative free ... ");
+    corm_expr_t* e = corm_expr_eq(corm_expr_column("id"), corm_expr_int(1));
+    for (int i = 0; i < 80; i++) {
+        e = corm_expr_not(e);
+    }
+    assert(corm_expr_clone(e) == NULL);
+
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    int pi = 0;
+    assert(corm_expr_render(e, &sql, CORM_BACKEND_SQLITE, &pi) == CORM_ERR_BOUNDS);
+    corm_strbuf_free(&sql);
+
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE t24 (id INTEGER PRIMARY KEY)") == CORM_OK);
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+    corm_cache_config_t cfg = CORM_CACHE_DEFAULT_CONFIG;
+    cfg.fail_open = false;
+    assert(corm_attach_cache(db, cache, cfg) == CORM_OK);
+
+    static corm_field_t f24[] = {
+        {.name = "id",
+         .type = CORM_INT,
+         .offset = 0,
+         .size = sizeof(int),
+         .flags = CORM_FLAG_PRIMARY}
+    };
+    static corm_model_t m24 = {
+        .table_name = "t24", .struct_size = sizeof(int), .fields = f24, .field_count = 1};
+    corm_query_t* q = corm_query_new(db, &m24);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_query_where_expr(q, e);
+
+    corm_result_t* r = NULL;
+    assert(corm_find(q, &r) == CORM_ERR_BOUNDS);
+    assert(r == NULL);
+
+    /* corm_query_free iteratively frees the 81-deep expression */
+    corm_query_free(q);
+    corm_detach_cache(db);
+    corm_cache_close(cache);
+    corm_close(db);
+
+    /* Verify iterative free works even for a 500-deep chain */
+    corm_expr_t* deep500 = corm_expr_eq(corm_expr_column("id"), corm_expr_int(2));
+    for (int i = 0; i < 500; i++) {
+        deep500 = corm_expr_not(deep500);
+    }
+    corm_expr_free(deep500);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -651,6 +708,7 @@ main(void)
     test_sec19_blob_oom_no_invalid_free();
     test_sec21_describe_allocator_consistency();
     test_sec22_dsn_at_password_and_scrub();
+    test_sec24_expr_max_depth();
 
     printf("All security tests passed!\n");
     return 0;

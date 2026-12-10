@@ -3,6 +3,8 @@
 
 #include "corm_pub.h"
 
+#define CORM_EXPR_MAX_DEPTH 64
+
 void* corm_malloc(size_t size);
 void* corm_realloc(void* ptr, size_t size);
 void  corm_free(void* ptr);
