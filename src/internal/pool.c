@@ -184,27 +184,40 @@ pool_track_active(corm_pool_t* pool, corm_t* db)
     node->db = db;
     node->created_at_ms = 0;
     node->last_used_at_ms = 0;
+    node->prev = NULL;
     node->next = pool->active_head;
+    if (pool->active_head) {
+        pool->active_head->prev = node;
+    }
     pool->active_head = node;
+    db->pool_node = node;
     return CORM_OK;
 }
 
 /* Untrack a released connection. Caller must hold pool->lock.
- * Returns true iff db was checked out (false = double-release / foreign db). */
+ * Returns true iff db was checked out (false = double-release / foreign db).
+ * Uses db->pool_node for O(1) lookup instead of linear scan. */
 static bool
 pool_untrack_active(corm_pool_t* pool, corm_t* db)
 {
-    corm_pool_node_t** pp = &pool->active_head;
-    while (*pp) {
-        if ((*pp)->db == db) {
-            corm_pool_node_t* dead = *pp;
-            *pp = dead->next;
-            free(dead);
-            return true;
-        }
-        pp = &(*pp)->next;
+    corm_pool_node_t* node = db->pool_node;
+    if (!node || node->db != db) {
+        return false;
     }
-    return false;
+
+    /* Unlink from doubly-linked active list */
+    if (node->prev) {
+        node->prev->next = node->next;
+    } else {
+        pool->active_head = node->next;
+    }
+    if (node->next) {
+        node->next->prev = node->prev;
+    }
+
+    db->pool_node = NULL;
+    free(node);
+    return true;
 }
 
 corm_err_t

@@ -13,6 +13,7 @@ void* corm_calloc(size_t num, size_t size);
 
 #include "hash.h"
 #include "stmt_cache.h"
+#include "pool.h"
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
@@ -195,6 +196,10 @@ struct corm {
 
     /* Track which pool owns this connection (for deadlock detection) */
     corm_pool_t* owning_pool;
+
+    /* Pointer to this connection's node in the pool's active list, for O(1)
+     * untrack during release. NULL when not checked out from a pool. */
+    corm_pool_node_t* pool_node;
 
     /* ── Nested transaction state ── */
     uint64_t tx_seq;

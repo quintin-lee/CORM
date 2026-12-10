@@ -9,7 +9,8 @@ typedef struct corm_pool_node {
     corm_t*                db;
     int64_t                created_at_ms;
     int64_t                last_used_at_ms;
-    struct corm_pool_node* next;
+    struct corm_pool_node* prev; /**< Previous node in active list (doubly-linked) */
+    struct corm_pool_node* next; /**< Next node in active/idle list */
 } corm_pool_node_t;
 
 struct corm_pool {
