@@ -1,4 +1,5 @@
 #include "corm_pub.h"
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -109,23 +110,23 @@ corm_result_release(corm_result_t* r)
             }
         }
     }
-    corm_free(r->_data_block);
-    /* Free individually-allocated rows (used by backends that don't use
-   * _data_block). Must check: if rows[i] != _data_block offset, it was
-   * individually allocated and needs its own free. */
+    /* Free individually-allocated rows BEFORE freeing _data_block, comparing
+     * integer addresses (uintptr_t) so we neither read a dangling pointer nor
+     * perform UB relational pointer comparisons across unrelated objects. */
+    uintptr_t block_start = (uintptr_t)r->_data_block;
+    uintptr_t block_end =
+        block_start + (size_t)r->row_count * (size_t)r->column_count * sizeof(corm_value_t);
     for (int i = 0; i < r->row_count; i++) {
         if (r->rows && r->rows[i]) {
-            /* Check if this row pointer points into the _data_block */
-            char* block_start = (char*)r->_data_block;
-            char* row_ptr = (char*)r->rows[i];
-            if (block_start == NULL || row_ptr < block_start ||
-                row_ptr >= block_start + (size_t)r->row_count * (size_t)r->column_count *
-                                             sizeof(corm_value_t)) {
+            uintptr_t row_addr = (uintptr_t)r->rows[i];
+            if (block_start == 0 || r->column_count == 0 || row_addr < block_start ||
+                row_addr >= block_end) {
                 /* Individually allocated row — free it */
                 corm_free(r->rows[i]);
             }
         }
     }
+    corm_free(r->_data_block);
     corm_free(r->rows);
     for (int j = 0; j < r->column_count; j++) {
         corm_free(r->column_names[j]);

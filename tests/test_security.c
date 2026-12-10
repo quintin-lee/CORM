@@ -1209,6 +1209,26 @@ test_sec36_is_null_param_safety(void)
     printf("PASS\n");
 }
 
+static void
+test_sec37_result_release_pointer_ub(void)
+{
+    printf("  TEST: [SEC-37] corm_result_release mixed/contiguous row release without UAF ... ");
+    /* 1. Contiguous _data_block rows */
+    corm_result_t* r1 = corm_result_new(2, 3);
+    assert(r1 != NULL);
+    r1->rows[0][0] = (corm_value_t){.type = CORM_INT, .v.i = 1};
+    corm_result_release(r1);
+
+    /* 2. Replace one row pointer with individually heap-allocated row */
+    corm_result_t* r2 = corm_result_new(2, 2);
+    assert(r2 != NULL);
+    r2->rows[1] = (corm_value_t*)corm_calloc(2, sizeof(corm_value_t));
+    assert(r2->rows[1] != NULL);
+    r2->rows[1][0] = (corm_value_t){.type = CORM_INT, .v.i = 99};
+    corm_result_release(r2);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1239,6 +1259,7 @@ main(void)
     test_sec34_mysql_param_count_mismatch();
     test_sec35_datetime_to_iso_bounds();
     test_sec36_is_null_param_safety();
+    test_sec37_result_release_pointer_ub();
 
     printf("All security tests passed!\n");
     return 0;
