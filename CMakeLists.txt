@@ -448,6 +448,11 @@ if(CORM_BUILD_TESTS)
         target_link_libraries(test_security corm ${CORM_EXTRA_LIBS} pthread)
         add_test(NAME test_security COMMAND test_security)
 
+        # ── Hour-level soak test (SQLite only, no external server) ──
+        add_executable(test_soak tests/test_soak.c)
+        target_link_libraries(test_soak corm ${CORM_EXTRA_LIBS} pthread)
+        add_test(NAME test_soak COMMAND test_soak)
+
 # ── Code generator tests ──
 add_executable(test_corm_gen tests/test_corm_gen.c)
 target_compile_definitions(test_corm_gen PRIVATE CORM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -480,6 +485,24 @@ if(CORM_WITH_REDIS AND REDIS_FOUND)
         target_link_libraries(test_redis_integration corm ${HIREDIS_LIBRARIES} pthread)
         target_include_directories(test_redis_integration PRIVATE ${HIREDIS_INCLUDE_DIRS})
     endif()
+endif()
+
+# ── Additional targeted integration tests (optional, requires backend libs) ──
+if(CORM_WITH_REDIS AND REDIS_FOUND)
+    add_executable(test_redis_fencing tests/test_redis_fencing.c)
+    if(REDIS_SSL_FOUND)
+        target_link_libraries(test_redis_fencing corm ${HIREDIS_LIBRARIES} ${HIREDIS_SSL_LIBRARIES} OpenSSL::SSL OpenSSL::Crypto pthread)
+        target_include_directories(test_redis_fencing PRIVATE ${HIREDIS_INCLUDE_DIRS} ${HIREDIS_SSL_INCLUDE_DIRS})
+    else()
+        target_link_libraries(test_redis_fencing corm ${HIREDIS_LIBRARIES} pthread)
+        target_include_directories(test_redis_fencing PRIVATE ${HIREDIS_INCLUDE_DIRS})
+    endif()
+endif()
+
+if(CORM_WITH_MONGODB AND MONGODB_FOUND)
+    add_executable(test_mongodb_tls_txn tests/test_mongodb_tls_txn.c)
+    target_link_libraries(test_mongodb_tls_txn corm ${MONGOC_LIBS_USED} m pthread)
+    target_include_directories(test_mongodb_tls_txn PRIVATE ${MONGOC_INCLUDE_DIRS})
 endif()
 
 # Tests call side-effecting APIs inside assert(). Keep assertions live so the
