@@ -1531,6 +1531,112 @@ corm_err_string(corm_err_t err)
     return err_code_name(err);
 }
 
+/* Redact string literals in SQL to prevent leaking sensitive data through
+ * error messages. Replaces single-quoted, double-quoted, backtick-quoted,
+ * and dollar-quoted (PostgreSQL) string contents with [REDACTED].
+ * Returns a newly allocated buffer (caller must corm_free) or NULL on OOM. */
+static char*
+corm_sanitize_sql(const char* sql)
+{
+    if (!sql) {
+        return NULL;
+    }
+    size_t len = strlen(sql);
+    char* out = (char*)corm_malloc(len * 2 + 16); /* Upper bound for redact */
+    if (!out) {
+        return NULL;
+    }
+    size_t oi = 0;
+    const char* p = sql;
+    while (*p) {
+        /* Line comment: copy until newline */
+        if (p[0] == '-' && p[1] == '-') {
+            while (*p && *p != '\n') {
+                out[oi++] = *p++;
+            }
+            continue;
+        }
+        /* Block comment: copy until close */
+        if (p[0] == '/' && p[1] == '*') {
+            while (*p && !(p[0] == '*' && p[1] == '/')) {
+                out[oi++] = *p++;
+            }
+            if (*p) { out[oi++] = *p++; out[oi++] = *p++; }
+            continue;
+        }
+        /* Hash comment (MySQL) */
+        if (*p == '#') {
+            while (*p && *p != '\n') {
+                out[oi++] = *p++;
+            }
+            continue;
+        }
+        /* String literal: replace with [REDACTED] */
+        if (*p == '\'' || *p == '"' || *p == '`') {
+            char quote = *p++;
+            const char* redact = "[REDACTED]";
+            size_t rlen = strlen(redact);
+            if (oi + rlen > len * 2 + 15) {
+                corm_free(out);
+                return NULL;
+            }
+            memcpy(out + oi, redact, rlen);
+            oi += rlen;
+            while (*p && *p != quote) {
+                if (*p == '\\' && p[1]) {
+                    p += 2;
+                } else {
+                    p++;
+                }
+            }
+            if (*p) p++;
+            continue;
+        }
+        /* Dollar-quoted string (PostgreSQL): $tag$ ... $tag$ */
+        if (*p == '$') {
+            const char* tag_start = p;
+            p++;
+            while (*p && (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                   (*p >= '0' && *p <= '9') || *p == '_') {
+                p++;
+            }
+            if (*p == '$') {
+                /* Found opening tag, find closing tag */
+                size_t tag_len = (size_t)(p - tag_start);
+                const char* close = p + 1;
+                while (*close) {
+                    if (close[0] == '$' && strncmp(close, tag_start, tag_len) == 0 &&
+                        close[tag_len] == '$') {
+                        /* Replace entire dollar-quoted block */
+                        const char* redact = "[REDACTED]";
+                        size_t rlen = strlen(redact);
+                        if (oi + rlen > len * 2 + 15) {
+                            corm_free(out);
+                            return NULL;
+                        }
+                        memcpy(out + oi, redact, rlen);
+                        oi += rlen;
+                        p = close + tag_len + 1;
+                        break;
+                    }
+                    close++;
+                }
+                if (!*close) {
+                    /* Unterminated, copy rest */
+                    while (*p) { out[oi++] = *p++; }
+                }
+                continue;
+            }
+            /* Not a dollar quote, copy the '$' */
+            out[oi++] = '$';
+            continue;
+        }
+        out[oi++] = *p++;
+    }
+    out[oi] = '\0';
+    return out;
+}
+
 /* Per-thread error-string copy storage, keyed by pthread so that memory is
  * freed automatically when a thread exits (prevents ASan/UBSan/TSan leak
  * reports on thread-local allocations that outlive the thread). */
@@ -1604,11 +1710,24 @@ corm_get_error(const corm_t* db)
         }
     }
     if (db->last_error_sql) {
-        size_t len = strlen(db->last_error_sql) + 1;
-        tls->sql = (char*)corm_malloc(len);
-        if (tls->sql) {
-            memcpy(tls->sql, db->last_error_sql, len);
-            e->sql = tls->sql;
+        if (db->config.sanitize_errors) {
+            char* redacted = corm_sanitize_sql(db->last_error_sql);
+            if (redacted) {
+                size_t len = strlen(redacted) + 1;
+                tls->sql = (char*)corm_malloc(len);
+                if (tls->sql) {
+                    memcpy(tls->sql, redacted, len);
+                    e->sql = tls->sql;
+                }
+                corm_free(redacted);
+            }
+        } else {
+            size_t len = strlen(db->last_error_sql) + 1;
+            tls->sql = (char*)corm_malloc(len);
+            if (tls->sql) {
+                memcpy(tls->sql, db->last_error_sql, len);
+                e->sql = tls->sql;
+            }
         }
     }
     e->backend = db->backend ? db->backend->name : NULL;

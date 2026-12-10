@@ -39,11 +39,14 @@ typedef struct {
     int  timeout_ms;           /**< Pool acquire timeout in ms (default: 30000) */
     bool verbose_logging;      /**< Log all SQL queries when true */
     int  stmt_cache_size;      /**< Prepared statement cache size (0 = default 64) */
+    bool sanitize_errors;      /**< Redact string literals in error SQL messages
+                                * when true (prevents leaking sensitive data via
+                                * corm_get_error()) */
 } corm_config_t;
 
 /** Default config: max_open=0, max_idle=2, lifetime=0, idle_timeout=0,
- * timeout=30000ms, verbose=false */
-#define CORM_DEFAULT_CONFIG {0, 2, 0, 0, 30000, false, 0}
+ * timeout=30000ms, verbose=false, sanitize_errors=false */
+#define CORM_DEFAULT_CONFIG {0, 2, 0, 0, 30000, false, 0, false}
 
 #ifdef __cplusplus
 }
