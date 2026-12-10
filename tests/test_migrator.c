@@ -428,6 +428,33 @@ test_migrator_down_lifo_order(void)
     PASS();
 }
 
+static void
+test_prod24_migrator_empty_status_and_bigint(void)
+{
+    TEST("PROD-24 empty migrator status avoids calloc(0) & uses BIGINT");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_migrator_t* m = NULL;
+    assert(corm_migrator_create(db, &m) == CORM_OK);
+
+    corm_migration_info_t* info = (corm_migration_info_t*)(uintptr_t)0x1;
+    int                    count = -1;
+    assert(corm_migrator_status(m, &info, &count) == CORM_OK);
+    assert(info == NULL && count == 0);
+
+    corm_result_t* res = NULL;
+    assert(corm_raw(db, "SELECT sql FROM sqlite_master WHERE name='_corm_migrations'", &res) ==
+           CORM_OK);
+    assert(res && res->row_count == 1 &&
+           strstr(corm_result_string(res, 0, 0), "applied_at BIGINT NOT NULL") != NULL);
+    corm_result_release(res);
+
+    corm_migrator_free(m);
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -445,6 +472,7 @@ main(void)
     test_migrator_down_steps();
     test_migrator_reset();
     test_migrator_down_lifo_order();
+    test_prod24_migrator_empty_status_and_bigint();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

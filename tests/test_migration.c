@@ -1,4 +1,5 @@
 #include "corm_pub.h"
+#include "internal/corm_internal.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -665,6 +666,133 @@ test_migration_validation_and_error_propagation(void)
     printf("test_migration_validation_and_error_propagation PASSED\n");
 }
 
+static char g_p24_first_sql[1024];
+static char g_p24_last_sql[1024];
+
+static corm_err_t
+p24_mock_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
+{
+    (void)db;
+    (void)params;
+    (void)param_count;
+    if (g_p24_first_sql[0] == '\0') {
+        snprintf(g_p24_first_sql, sizeof(g_p24_first_sql), "%s", sql ? sql : "");
+    }
+    snprintf(g_p24_last_sql, sizeof(g_p24_last_sql), "%s", sql ? sql : "");
+    return CORM_OK;
+}
+
+static corm_err_t
+p24_mock_describe_fail(corm_t* db, const char* table, corm_column_info_t** out, int* cnt)
+{
+    (void)db;
+    (void)table;
+    *out = NULL;
+    *cnt = 0;
+    return CORM_ERR_BACKEND;
+}
+
+static corm_err_t
+p24_mock_describe_ok_idxs_fail(corm_t* db, const char* table, corm_index_info_t** out, int* cnt)
+{
+    (void)db;
+    (void)table;
+    *out = NULL;
+    *cnt = 0;
+    return CORM_ERR_BACKEND;
+}
+
+static corm_err_t
+p24_mock_mysql_query(
+    corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out)
+{
+    (void)db;
+    (void)sql;
+    if (param_count == 1 && params && !params[0].is_null && params[0].v.s &&
+        strcmp(params[0].v.s, "idx_p24_tbl_tag") == 0) {
+        corm_result_t* r = corm_result_new(1, 1);
+        assert(r != NULL);
+        r->column_names[0] = corm_strdup("TABLE_NAME");
+        r->column_types[0] = CORM_TEXT;
+        r->rows[0][0] = (corm_value_t){.type = CORM_TEXT, .v.s = corm_strdup("p24_tbl")};
+        *out = r;
+        return CORM_OK;
+    }
+    *out = NULL;
+    return CORM_OK;
+}
+
+static void
+test_prod24_dialect_failclosed_and_mysql_drop_index(void)
+{
+    /* Postgres default autoinc is 64-bit BIGSERIAL PRIMARY KEY */
+    assert(strcmp(corm_dialect_autoinc(CORM_BACKEND_POSTGRES), "BIGSERIAL PRIMARY KEY") == 0);
+
+    typedef struct {
+        int64_t a;
+        int64_t b;
+        char    tag[32];
+    } P24Comp;
+    static corm_field_t p24_comp_f[] = {
+        CORM_FIELD(P24Comp, a, CORM_INT64, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+        CORM_FIELD(P24Comp, b, CORM_INT64, CORM_FLAG_PRIMARY, NULL),
+        CORM_FIELD(P24Comp, tag, CORM_STRING, CORM_FLAG_INDEX, NULL),
+    };
+    static corm_model_t p24_comp_m = {
+        .table_name = "p24_tbl",
+        .struct_size = sizeof(P24Comp),
+        .fields = p24_comp_f,
+        .field_count = 3,
+        .primary_key = &p24_comp_f[0],
+    };
+
+    /* Composite PK + AUTOINCREMENT fails cleanly on SQLite */
+    corm_t* sdb = NULL;
+    assert(corm_open("sqlite3://:memory:", &sdb) == CORM_OK);
+    assert(corm_auto_migrate(sdb, (corm_model_t*[]){&p24_comp_m}, 1) == CORM_ERR_UNSUPPORTED);
+    corm_close(sdb);
+
+    /* Mock PG backend: composite PK + INT64 AUTOINC omits inline PRIMARY KEY & uses BIGSERIAL */
+    corm_backend_t pg_mock = {
+        .name = "p24_pg_mock",
+        .type = CORM_BACKEND_POSTGRES,
+        .exec = p24_mock_exec,
+    };
+    corm_t pg_db = {.backend = &pg_mock};
+    pthread_mutex_init(&pg_db.backend_lock, NULL);
+    g_p24_first_sql[0] = '\0';
+    g_p24_last_sql[0] = '\0';
+    assert(corm_auto_migrate(&pg_db, (corm_model_t*[]){&p24_comp_m}, 1) == CORM_OK);
+    assert(strstr(g_p24_first_sql, "BIGSERIAL") != NULL);
+    assert(strstr(g_p24_first_sql, "BIGSERIAL PRIMARY KEY") == NULL);
+    assert(strstr(g_p24_first_sql, "PRIMARY KEY (\"a\", \"b\")") != NULL);
+
+    /* Mock describe_table failure fails closed instead of blindly issuing ADD COLUMN */
+    pg_mock.describe_table = p24_mock_describe_fail;
+    assert(corm_auto_migrate(&pg_db, (corm_model_t*[]){&model_v2}, 1) == CORM_ERR_BACKEND);
+    pg_mock.describe_table = NULL;
+    pg_mock.describe_indexes = p24_mock_describe_ok_idxs_fail;
+    assert(corm_auto_migrate(&pg_db, (corm_model_t*[]){&model_v2}, 1) == CORM_ERR_BACKEND);
+    pthread_mutex_destroy(&pg_db.backend_lock);
+
+    /* Mock MySQL backend: corm_drop_index resolves table and emits DROP INDEX `...` ON `...` */
+    corm_backend_t my_mock = {
+        .name = "p24_mysql_mock",
+        .type = CORM_BACKEND_MYSQL,
+        .exec = p24_mock_exec,
+        .query = p24_mock_mysql_query,
+    };
+    corm_t my_db = {.backend = &my_mock};
+    pthread_mutex_init(&my_db.backend_lock, NULL);
+    g_p24_last_sql[0] = '\0';
+    assert(corm_drop_index(&my_db, "idx_p24_tbl_tag") == CORM_OK);
+    assert(strcmp(g_p24_last_sql, "DROP INDEX `idx_p24_tbl_tag` ON `p24_tbl`") == 0);
+    assert(corm_drop_index(&my_db, "nonexistent_idx") == CORM_ERR_NOTFOUND);
+    pthread_mutex_destroy(&my_db.backend_lock);
+
+    printf("test_prod24_dialect_failclosed_and_mysql_drop_index PASSED\n");
+}
+
 int
 main(void)
 {
@@ -681,5 +809,6 @@ main(void)
     test_auto_migrate_index_drop();
     test_datetime_conversion_helpers();
     test_migration_validation_and_error_propagation();
+    test_prod24_dialect_failclosed_and_mysql_drop_index();
     return 0;
 }
