@@ -503,6 +503,65 @@ test_prod22_mongo_model_and_update_validation(void)
     printf("  TEST: [PROD-22] mongo model/update duplicate-_id guards ... PASS\n");
 }
 
+static void
+test_prod23_mongo_unsupported_clause_guards(void)
+{
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    /* DISTINCT unsupported */
+    corm_query_t* q = corm_query_new(db, &item_model);
+    corm_query_distinct(q);
+    assert(corm_mongo_validate_filter_query(db, q) == CORM_ERR_UNSUPPORTED);
+    corm_query_free(q);
+
+    /* RETURNING unsupported */
+    q = corm_query_new(db, &item_model);
+    corm_query_returning(q, "id");
+    assert(corm_mongo_validate_filter_query(db, q) == CORM_ERR_UNSUPPORTED);
+    corm_query_free(q);
+
+    /* ON CONFLICT unsupported */
+    q = corm_query_new(db, &item_model);
+    corm_query_on_conflict(q, "id", "DO NOTHING");
+    assert(corm_mongo_validate_filter_query(db, q) == CORM_ERR_UNSUPPORTED);
+    corm_query_free(q);
+
+    /* Raw SQL ORDER BY expression rejected when simple order_items weren't parsed */
+    q = corm_query_new(db, &item_model);
+    corm_strbuf_append(&q->order, "score DESC");
+    assert(corm_mongo_validate_filter_query(db, q) == CORM_ERR_UNSUPPORTED);
+    corm_query_free(q);
+
+    /* Non-simple SELECT rejected when select_fields weren't parsed */
+    q = corm_query_new(db, &item_model);
+    corm_query_select(q, "COUNT(*)");
+    assert(corm_mongo_validate_filter_query(db, q) == CORM_ERR_UNSUPPORTED);
+    corm_query_free(q);
+
+    /* Simple column ORDER BY and SELECT accepted */
+    q = corm_query_new(db, &item_model);
+    corm_query_order(q, "score DESC");
+    corm_query_select(q, "id, name, score");
+    assert(corm_mongo_validate_filter_query(db, q) == CORM_OK);
+    corm_query_free(q);
+
+    /* Preload unsupported */
+    q = corm_query_new(db, &item_model);
+    corm_query_preload(q, "children");
+    assert(corm_mongo_validate_filter_query(db, q) == CORM_ERR_UNSUPPORTED);
+    corm_query_free(q);
+
+    /* Raw SQL SET unsupported */
+    q = corm_query_new(db, &item_model);
+    corm_query_set_raw(q, "score = score + 1");
+    assert(corm_mongo_validate_update_query(db, q) == CORM_ERR_UNSUPPORTED);
+    corm_query_free(q);
+
+    corm_close(db);
+    printf("  TEST: [PROD-23] mongo unsupported clause fail-closed guards ... PASS\n");
+}
+
 int
 main(void)
 {
@@ -512,6 +571,7 @@ main(void)
     test_query_structured_metadata();
     test_mock_structured_backend_dispatch();
     test_prod22_mongo_model_and_update_validation();
+    test_prod23_mongo_unsupported_clause_guards();
     printf("\nAll structured backend tests passed!\n");
     return 0;
 }
