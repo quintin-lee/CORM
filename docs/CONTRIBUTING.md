@@ -328,10 +328,11 @@ corm_err_t corm_register_<name>_backend(void) {
 
 4. **Update `src/dialect.c`**:
    - Add case in `corm_dialect_quote()` (identifier quote character)
-   - Add case in `corm_dialect_placeholder()` (parameter marker)
+   - Add case in `corm_dialect_placeholder_str()` (parameter marker)
    - Add case in `corm_dialect_autoinc()` (auto-increment syntax)
-   - Add case in `corm_dialect_limit_offset()` (pagination syntax)
-   - Add case in `corm_dialect_type_name()` (type mapping)
+   - Add case in `corm_dialect_type_name_str()` (type mapping)
+   - `corm_dialect_if_not_exists()` currently returns `"IF NOT EXISTS"` for all backends
+   - LIMIT/OFFSET is emitted inline in `builder.c`; there is no standalone dialect helper
 
 5. **Write tests** in `tests/test_<name>.c` covering basic CRUD operations.
 

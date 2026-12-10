@@ -7,7 +7,7 @@ A lightweight, GORM-inspired ORM/query builder for C with multi-backend support 
 - **Multi-backend**: SQLite3, MySQL, PostgreSQL, and MongoDB via vtable dispatch (SQL builder + optional structured document hooks) with distributed advisory locking (`pg_advisory_lock`, `GET_LOCK`)
 - **Redis Cache & Distributed Locks**: Pluggable `corm_cache_t` (in-memory & `hiredis` Redis) with query read-through caching, O(1) table-version invalidation, tx rollback isolation, `fail_open` fallback, and explicit `corm_lock_acquire` / `corm_lock_release` / `corm_lock_renew` APIs
 - **Auto-migration**: Create tables and missing columns from model definitions via dynamic buffer SQL generation with parameterized tracking queries
-- **Index Management**: Explicit index creation (`corm_create_index`), deletion (`corm_drop_index`), schema introspection (`corm_describe_indexes`), and auto-migration (`corm_auto_migrate_indexes`)
+- **Index Management**: Explicit index creation (`corm_create_index`) and deletion (`corm_drop_index`); `corm_auto_migrate()` creates indexes for fields carrying `CORM_FLAG_INDEX`. Index introspection is exposed through the backend vtable's `describe_indexes` hook (see `docs/BACKEND_DRIVER_GUIDE.md`).
 - **Query builder**: Fluent API for SELECT/INSERT/UPDATE/DELETE with SQL injection prevention, aggregate functions (SUM, AVG, MIN, MAX), and set expressions
 - **Expression tree**: AST-based WHERE conditions (`corm_expr_t`) with renderer into SQL and auto-parameter binding — supports comparisons, logical AND/OR/NOT, null tests, and infix operators
 - **Model hooks**: Before/after callbacks for Create/Update/Delete/Find operations
@@ -17,8 +17,8 @@ A lightweight, GORM-inspired ORM/query builder for C with multi-backend support 
 - **Async queries**: `corm_future_t` with pthread worker threads, condvar wait, non-blocking poll, and result extraction
 - **Prepared statement cache**: Thread-safe O(1) hash + LRU cache with configurable capacity and mutex protection (with PostgreSQL `PQprepare` support)
 - **Type-safe records**: Field offsets computed at compile time, automatic value mapping via `corm_value_t` tagged union (supporting DATETIME, JSON, and JSONB)
-- **Arena allocator**: Bump-pointer arena, fixed-size object pool (`corm_objpool`), and multi-size-class slab allocator — all with O(1) reset
-- **Arena-backed query/result**: `corm_arena_query_t` and `corm_arena_result_t` embed arenas for O(1) cleanup instead of N individual frees
+- **Arena allocator (experimental)**: Bump-pointer arena, fixed-size object pool (`corm_objpool`), and multi-size-class slab allocator — all with O(1) reset. Implemented in `src/memory/`; **not part of the `corm` library target** and not installed — only `test_arena` compiles these sources.
+- **Arena-backed query/result (experimental)**: `corm_arena_query_t` and `corm_arena_result_t` embed arenas for O(1) cleanup instead of N individual frees. Same experimental status as above.
 - **Schema metadata**: `corm_model_to_json()`, `corm_model_from_json()`, `corm_model_to_proto()`, `corm_model_to_openapi()` for record serialization and schema generation
 - **Transaction support**: BEGIN/COMMIT/ROLLBACK + named savepoints and nested transactions via `corm_tx_t` with auto-savepoint naming
 - **Contiguous Result Allocation**: Efficient single-block memory layout (`_data_block`) reducing N row heap allocations to 1
@@ -77,7 +77,7 @@ corm/
 │   │   ├── stmt_cache.h / c    # O(1) hash + LRU prepared statement cache
 │   │   ├── async.h             # Async future internal state
 │   │   └── ...
-│   ├── memory/                 # Allocator implementations
+│   ├── memory/                 # Experimental allocators (not in libcorm; test_arena only)
 │   │   ├── arena.c             # Bump-pointer arena allocator
 │   │   ├── pool_alloc.c        # Fixed-size object pool (corm_objpool)
 │   │   ├── slab.c              # Multi-size-class slab allocator
@@ -100,7 +100,7 @@ corm/
 │   ├── bench_transaction.c     # Transactions: BEGIN/COMMIT loop
 │   └── bench_pool.c            # Connection pool throughput
 ├── fuzzers/                    # LLVM fuzzer targets (fuzz_builder, fuzz_dialect)
-├── tests/                      # 24 CTest suites + integration tests
+├── tests/                      # 28 CTest suites + live-DB integration test binaries
 ├── examples/                   # Usage examples (basic.c, sqlite_full.c, mysql_example.c, postgres_example.c)
 └── docs/                       # Architecture, Driver Guide, RFCs & design specifications
     ├── ARCHITECTURE.md         # Internal architecture & design details
@@ -250,12 +250,13 @@ Logger callback signature: `void (*)(void *user_data, corm_log_level_t level, co
 
 | Function | Description |
 |---|---|
-| `corm_auto_migrate(db, models[], count)` | Auto-create tables and missing columns from model definitions |
+| `corm_auto_migrate(db, models[], count)` | Auto-create tables, missing columns, and indexes from `CORM_FLAG_INDEX` fields |
 | `corm_create_index(db, table, col, name, flags)` | Create index on table column (`IF NOT EXISTS`) |
 | `corm_drop_index(db, name)` | Drop index by name |
-| `corm_describe_indexes(db, table, &out, &count)` | Introspect existing database indexes for table |
-| `corm_auto_migrate_indexes(db, models[], count)` | Automatically diff model `CORM_FLAG_INDEX` flags against database and sync indexes |
-| `corm_index_info_free(info, count)` | Free array of index descriptors returned by `describe_indexes` |
+| `corm_index_info_free(info, count)` | Free array of index descriptors returned by the backend `describe_indexes` hook |
+
+> [!NOTE]
+> There is no standalone `corm_describe_indexes()` or `corm_auto_migrate_indexes()` public function. Index introspection is available through the `describe_indexes` backend vtable hook (`include/corm/backend.h`), and `corm_auto_migrate()` handles `CORM_FLAG_INDEX` fields (`src/migration.c:329`).
 
 ### Query Builder
 
@@ -306,7 +307,7 @@ Logger callback signature: `void (*)(void *user_data, corm_log_level_t level, co
 | `corm_create(q, record, &id)` | INSERT |
 | `corm_update(q, &affected)` | UPDATE (returns rows affected) |
 | `corm_delete(q, &affected)` | DELETE (returns rows affected) |
-| `corm_create_batch(db, model, records, count)` | Batch INSERT (auto-sharded based on backend parameter limits) |
+| `corm_create_batch(db, model, records, count, batch_size, inserted_count)` | Batch INSERT (`batch_size` chunks; auto-capped by backend parameter limits) |
 | `corm_update_batch(db, model, records, count, &affected)` | Batch UPDATE by primary key |
 | `corm_delete_batch(db, model, records, count, &affected)` | Batch DELETE (or soft delete) by primary key |
 
@@ -349,7 +350,7 @@ corm_query_where_expr(q, expr);  /* expr is owned by the query */
 | `corm_expr_text("hello")` | `?` + param bind |
 | `corm_expr_null()` | `NULL` |
 
-**Comparison operators**: `corm_expr_eq`, `corm_expr_neq`, `corm_expr_gt`, `corm_expr_ge`, `corm_expr_lt`, `corm_expr_le`, `corm_expr_like`
+**Comparison operators**: `corm_expr_eq`, `corm_expr_ne`, `corm_expr_gt`, `corm_expr_ge`, `corm_expr_lt`, `corm_expr_le`, `corm_expr_like`
 
 **Logical operators**: `corm_expr_and()`, `corm_expr_or()`, `corm_expr_not()`
 
@@ -424,6 +425,9 @@ corm_future_free(f);       /* joins thread, cleans up */
 
 ### Arena Allocator
 
+> [!WARNING]
+> **Experimental — not part of `libcorm`.** The implementations in `src/memory/*.c` are compiled only into the `test_arena` target, and their headers (`arena.h`, `arena_query.h`, `arena_result.h`, `pool_alloc.h`, `slab.h`) are excluded from `make install`. To use them, add `src/memory/*.c` to your own build and include headers from the source tree.
+
 Bump-pointer arena, fixed-size pool, and multi-class slab allocator:
 
 ```c
@@ -450,6 +454,9 @@ corm_slab_destroy(slab);
 ```
 
 ### Arena-Backed Query & Result
+
+> [!WARNING]
+> Same experimental status as the arena allocator above — not built into `libcorm` and not installed.
 
 `corm_arena_query_t` embeds a `corm_query_t` + arena. All internal buffers are allocated from the arena, so cleanup is O(1):
 
@@ -556,6 +563,8 @@ Error codes use hex layout `0xXYZZ` for category and sub-code identification:
 | `CORM_ERR_NOTFOUND` | `0x0400` | Table / record not found |
 | `CORM_ERR_MISMATCH` | `0x0401` | Schema/model mismatch |
 | `CORM_ERR_BACKEND` | `0x0402` | Backend unavailable or unsupported |
+| `CORM_ERR_NOBACKEND` | `0x0403` | Backend driver not compiled in |
+| `CORM_ERR_UNSUPPORTED` | `0x0404` | Operation unsupported by backend |
 | `CORM_ERR_TYPE` | `0x0500` | Type mismatch |
 | `CORM_ERR_NULL` | `0x0501` | NULL argument where prohibited |
 | `CORM_ERR_BOUNDS` | `0x0502` | Index or array out of bounds |
@@ -563,8 +572,8 @@ Error codes use hex layout `0xXYZZ` for category and sub-code identification:
 | `CORM_ERR_TX` | `0x0601` | Transaction error |
 | `CORM_ERR_POOL` | `0x0700` | Pool error |
 | `CORM_ERR_LOCK` | `0x0701` | Lock acquisition failed |
+| `CORM_ERR_BUSY` | `0x0702` | Resource busy (tx/async/close interleaving refused) |
 | `CORM_ERR_DRIVER` | `0x0800` | Driver registration error |
-| `CORM_ERR_ABORT` | `0x8000` | Internal abort (assertion failure) |
 
 ### Getting Error Details
 
@@ -650,16 +659,7 @@ corm_pool_destroy(pool);
 
 ## Backend Registration
 
-Backends auto-register via `__attribute__((constructor))`. For static linking without constructors:
-
-```c
-/* Call early in main() */
-corm_init();  /* Registers all available backends */
-/* Or individually: */
-corm_register_sqlite3_backend();
-corm_register_mysql_backend();
-corm_register_postgres_backend();
-```
+Backends auto-register via `__attribute__((constructor))`. For static linking without constructors, call `corm_init()` early in `main()` — it registers every backend that was compiled in (`src/corm.c:1612`). The individual `corm_register_<backend>_backend()` functions are internal symbols (not declared in the public headers); prefer `corm_init()`.
 
 ## Query Builder Usage
 
@@ -706,7 +706,7 @@ cd build
 ctest --output-on-failure
 ```
 
-24 CTest suites:
+28 CTest suites (plus 6 integration test binaries that are built when their backend libraries are available but are not registered with `ctest`):
 
 | Suite | Type | Purpose |
 |---|---|---|
@@ -730,10 +730,16 @@ ctest --output-on-failure
 | `test_logger` | Integration | Logger callback and timing |
 | `test_corm_api` | Unit | Savepoint validation, future API-level tests |
 | `test_optimization` | Unit | Performance sanity checks |
-| `test_arena` | Unit | Arena, objpool, slab, arena query/result, expression tree |
+| `test_arena` | Unit | Experimental arena, objpool, slab, arena query/result, expression tree (these sources are compiled only into this target) |
 | `test_model_schema` | Unit | JSON/proto/OpenAPI serialization, field introspection |
 | `test_async` | Unit | Async future API (pthread workers, condvar wait) |
 | `test_corm_gen` | Unit | Code generator from SQL DDL |
+| `test_structured_backend` | Integration | Structured backend hooks (`find_query`/`insert_record`/`aggregate_query`) |
+| `test_cache` | Integration | Query cache, table-version invalidation, Redis adapter (stub fallback) |
+| `test_security` | Integration | SQL injection, identifier validation, DSN parsing hardening |
+| `test_soak` | Integration | Long-run SQLite soak test (RSS/FD/connection stability; short by default) |
+
+The 6 integration binaries built only when their backend libraries are available (not registered with `ctest`): `test_mysql_integration`, `test_postgres_integration`, `test_mongodb_integration`, `test_redis_integration`, `test_mongodb_tls_txn`, `test_redis_fencing`.
 
 Sanitizer builds (each run in isolation):
 - `CORM_ENABLE_ASAN=ON` — AddressSanitizer (heap buffer overflows, use-after-free)

@@ -8,7 +8,7 @@ This guide explains how to develop, register, and integrate custom database back
 
 CORM abstracts database access through the `corm_backend_t` virtual method table defined in [`include/corm/backend.h`](../include/corm/backend.h). 
 
-Each backend driver implements functions for connection lifecycle, query execution, transaction control, table introspection, and distributed advisory locking.
+Each backend driver implements functions for connection lifecycle, query execution, transaction control, table introspection, and distributed advisory locking. The in-tree backends are SQLite3, MySQL, PostgreSQL, and MongoDB; non-SQL backends may implement the optional structured hooks instead of relying on the SQL builder.
 
 ```
 +-------------------------------------------------------------+
@@ -22,9 +22,9 @@ Each backend driver implements functions for connection lifecycle, query executi
                      +-------------------+
                        /       |       \
                       v        v        v
-           +------------+ +--------+ +------------+
-           |  sqlite3   | | mysql  | |  postgres  |
-           +------------+ +--------+ +------------+
+           +------------+ +--------+ +------------+ +----------+
+           |  sqlite3   | | mysql  | |  postgres  | | mongodb  |
+           +------------+ +--------+ +------------+ +----------+
 ```
 
 ---
@@ -62,6 +62,24 @@ typedef struct corm_backend {
   /* Distributed Locks */
   corm_err_t (*advisory_lock)(struct corm *db, int64_t lock_id);
   corm_err_t (*advisory_unlock)(struct corm *db, int64_t lock_id);
+
+  /* Atomic exec + attribution (required for in-tree backends).
+   * NULL = core falls back to exec + getters. Invoked with backend_lock
+   * already held; must NOT lock. */
+  corm_err_t (*exec2)(struct corm *db, const char *sql, corm_value_t *params, int param_count,
+                      int64_t *out_last_id, int *out_affected);
+
+  /* Optional structured hooks for non-SQL backends (NULL = use SQL builder) */
+  corm_err_t (*find_query)(struct corm *db, const struct corm_query *q, struct corm_result **out);
+  corm_err_t (*insert_record)(struct corm *db, const struct corm_model *model,
+                              const void *record, int64_t *out_insert_id);
+  corm_err_t (*insert_batch)(struct corm *db, const struct corm_model *model,
+                             const void *records, int count, int *out_inserted);
+  corm_err_t (*update_query)(struct corm *db, const struct corm_query *q, int *out_affected);
+  corm_err_t (*delete_query)(struct corm *db, const struct corm_query *q, int *out_affected);
+  corm_err_t (*aggregate_query)(struct corm *db, const struct corm_query *q, corm_agg_op_t op,
+                                const char *field, corm_value_t *out_val);
+  corm_err_t (*ensure_model)(struct corm *db, const struct corm_model *model);
 } corm_backend_t;
 ```
 
@@ -76,6 +94,7 @@ typedef struct corm_backend {
 ### Step 2: Implement `exec` and `query`
 - `exec`: Executes write queries (`INSERT`, `UPDATE`, `DELETE`, `DDL`). Sets `db->rows_affected_val` and `db->last_insert_id_val`.
 - `query`: Executes read queries (`SELECT`). Allocates and populates a `corm_result_t` using `corm_result_new(column_count, row_count)`.
+- `exec2` (required for in-tree backends): returns `last_insert_id` and `rows_affected` atomically with the exec, avoiding a race between separate exec and getter calls. It is invoked with `backend_lock` already held and must not lock; set it to `NULL` only if you accept the fallback race.
 
 ### Step 3: Implement Advisory Locking (`advisory_lock` / `advisory_unlock`)
 - Required for safe concurrent schema migrations across processes/nodes.

@@ -158,8 +158,10 @@ extern corm_err_t corm_create_index(
 /** Drop an index by name. */
 extern corm_err_t corm_drop_index(corm_t* db, const char* name);
 
-/** Initialize the library (currently a no-op; may be required in the future).
- */
+/** Register all compiled-in backends (sqlite3, mysql, postgres, mongodb).
+ *  Backends also self-register via constructor where supported; this explicit
+ *  call is for static linking / environments without constructors.
+ *  Returns CORM_OK, or the first backend registration error. */
 extern corm_err_t corm_init(void);
 
 /** Register custom memory allocation callbacks for CORM. */
@@ -239,7 +241,7 @@ corm_delete_batch(corm_t* db, corm_model_t* model, void* records, int count, int
 
 /* ── Dialect API ── */
 
-/** Return "IF NOT EXISTS" clause for CREATE TABLE (empty string for MySQL). */
+/** Return "IF NOT EXISTS" for every backend (the argument is currently ignored). */
 extern const char* corm_dialect_if_not_exists(corm_backend_type_t backend);
 /** Return the dialect-specific identifier quote character as a string. */
 extern const char* corm_dialect_quote(corm_backend_type_t backend, const char* name);

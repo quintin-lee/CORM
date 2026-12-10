@@ -10,13 +10,13 @@ CORM is a lightweight GORM-inspired ORM/query builder for C. It provides:
 - A fluent query builder that assembles SQL from fragments
 - Expression tree AST for parameterized WHERE conditions
 - Async query execution via pthread worker threads
-- Backend abstraction via vtable dispatch (SQLite3, MySQL, PostgreSQL)
+- Backend abstraction via vtable dispatch (SQLite3, MySQL, PostgreSQL, MongoDB)
 - Auto-migration from model definitions
 - Result sets with typed accessors and reference counting
-- Arena-backed query/result for O(1) cleanup
+- Experimental arena-backed query/result for O(1) cleanup (see §19)
 - Schema metadata serialization (JSON, Protocol Buffers, OpenAPI)
 
-**Public API surface**: `include/corm/corm.h` — include this header (or individual headers from `include/corm/`) for the full API.
+**Public API surface**: `include/corm/corm.h` — include this header (or individual headers from `include/corm/`) for the full API. Note: legacy tests and examples still include `src/corm_pub.h` (a thin forwarding header); this is a deferred header-layout refactor, not the recommended include path.
 
 ## Directory Structure
 
@@ -53,7 +53,7 @@ corm/
 │   ├── result.c                # Result set management, contiguous block alloc, refcount lock
 │   ├── async.c                 # Async future worker thread implementation
 │   ├── model_schema.c          # JSON/proto/OpenAPI model serialization
-│   ├── memory/                 # Allocator implementations
+│   ├── memory/                 # Experimental allocators (not in libcorm; test_arena only)
 │   │   ├── arena.c             # Bump-pointer arena (O(1) reset)
 │   │   ├── pool_alloc.c        # Fixed-size object pool (corm_objpool)
 │   │   ├── slab.c              # Multi-size-class slab allocator (16B–8KB)
@@ -77,7 +77,7 @@ corm/
 │   ├── bench_transaction.c     # Transaction benchmark
 │   └── bench_pool.c            # Connection pool throughput
 ├── fuzzers/                    # LLVM fuzzer targets (fuzz_builder, fuzz_dialect)
-├── tests/                      # 24 CTest suites + benchmarks & integration tests
+├── tests/                      # 28 CTest suites + benchmarks & integration binaries
 ├── examples/                   # Usage examples
 └── docs/                       # Architecture & design specifications
 ```
@@ -117,22 +117,25 @@ corm_result_next(r) / corm_result_int()      ← Iterate rows, typed access
 
 **DSN Parsing**: Minimal URI parser recognizes `sqlite3://`, `sqlite://`, `mysql://`, `postgres://`, `postgresql://`. Default is SQLite3. The DSN format is `<backend>://<path>` where path is the database filename (SQLite) or connection string (MySQL/PostgreSQL).
 
-**struct corm** (defined in `internal/corm_internal.h`):
+**struct corm** (defined in `src/internal/corm_internal.h:164` — condensed):
 ```c
 struct corm {
-    corm_backend_t *backend;     // Vtable for current backend
-    void *conn;                  // Backend-specific handle (sqlite3*/PGconn*)
-    corm_config_t config;        // Connection pool settings
-    corm_registry_t registry;    // Model lookup tables
-    corm_err_t last_err;         // Last error code
-    char err_msg[512];           // Error message string
-    char err_sql[1024];          // SQL that caused the error
-    int64_t last_insert_id_val;  // Cached last_insert_id
-    int rows_affected_val;       // Cached rows_affected
+    uint32_t              abi_version;   /* Runtime ABI check */
+    corm_backend_t*       backend;       /* Per-db ops copy with locked wrappers */
+    const corm_backend_t* backend_real;  /* Static backend ops backing the copy */
+    corm_backend_t        backend_ops;   /* exec/query replaced with locked wrappers */
+    pthread_mutex_t       backend_lock;  /* Recursive: serializes backend traffic,
+                                            tx bookkeeping and async_inflight */
+    void*                 conn;          /* Backend-specific handle (sqlite3*/PGconn*) */
+    corm_config_t         config;        /* Connection pool settings */
+    corm_registry_t       registry;      /* table_name -> corm_model_t* hash table */
+    /* error state; cached last_id/rows_affected; logger; stmt_cache;
+       per-connection allocator hooks; owning_pool; nested-tx state;
+       attached query cache + dirty-table tracking */
 };
 ```
 
-The `last_insert_id_val` and `rows_affected_val` fields cache values from the last exec/query call so they can be retrieved later via `backend->last_insert_id()` and `backend->rows_affected()`.
+The `backend` pointer references `backend_ops`, a per-connection copy of the static backend vtable whose `exec`/`query` slots are wrapped with `backend_lock`. The `last_insert_id_val` and `rows_affected_val` fields cache values from the last exec/query call so they can be retrieved later via `backend->last_insert_id()` and `backend->rows_affected()`.
 
 ### 2. Model Registry (`model.c`)
 
@@ -173,7 +176,7 @@ Assembles SQL from fragments stored in `corm_strbuf_t` members:
 `corm_build_sql()` generates SQL from query state. Key design decisions:
 
 - **Identifier quoting**: All table and field names are wrapped via `qident()` which calls `corm_dialect_quote()` — prevents SQL injection on structural elements
-- **Placeholder strategy**: INSERT/UPDATE use `?` (SQLite/MySQL) or `$1, $2` (PostgreSQL) based on `corm_dialect_placeholder(bt, index)`
+- **Placeholder strategy**: INSERT/UPDATE use `?` (SQLite/MySQL) or `$1, $2` (PostgreSQL) based on `corm_dialect_placeholder_str(bt, index, buf, bufsz)`
 - **LIMIT/OFFSET**: All backends use inline literal integers — limits and offsets are always set programmatically, never from user input, so there is no injection risk. This avoids PostgreSQL `$n` placeholder complexity.
 - **UPDATE SET**: Two paths — if `set_clause` has content, it scans for `?` and replaces with dialect placeholders; otherwise iterates non-PK fields
 
@@ -195,8 +198,8 @@ Assembles SQL from fragments stored in `corm_strbuf_t` members:
 **Index Migration**:
 - `corm_create_index()` generates `CREATE [UNIQUE] INDEX IF NOT EXISTS <name> ON <table> (<column>)`.
 - `corm_drop_index()` generates `DROP INDEX <name>`.
-- `corm_describe_indexes()` delegates to `backend->describe_indexes()` to inspect database catalog/PRAGMA tables.
-- `corm_auto_migrate_indexes()` compares `CORM_FLAG_INDEX` flags on registered model fields against current database indexes and automatically issues missing index creations or drops redundant indexes.
+- The backend `describe_indexes()` vtable hook inspects database catalog/PRAGMA tables. There is no standalone `corm_describe_indexes()` public function.
+- `corm_auto_migrate()` creates indexes for fields carrying `CORM_FLAG_INDEX` (`src/migration.c:329`). There is no standalone `corm_auto_migrate_indexes()` public function, and no automatic dropping of redundant indexes.
 
 ### 6. Dialect Abstraction (`dialect.c`)
 
@@ -205,11 +208,11 @@ Provides backend-specific SQL fragments:
 | Function | SQLite | MySQL | PostgreSQL |
 |---|---|---|---|
 | `corm_dialect_quote()` | `"` | `` ` `` | `"` |
-| `corm_dialect_placeholder()` | `?` | `?` | `$n` |
+| `corm_dialect_placeholder_str()` | `?` | `?` | `$n` |
 | `corm_dialect_autoinc()` | `INTEGER PRIMARY KEY AUTOINCREMENT` | `AUTO_INCREMENT` | `SERIAL PRIMARY KEY` |
-| `corm_dialect_limit_offset()` | `LIMIT %d OFFSET %d` (all backends use literal integers) | | |
+| (inlined in `builder.c`) | `LIMIT %d OFFSET %d` (all backends use literal integers; no standalone dialect helper) | | |
 | `corm_dialect_if_not_exists()` | `IF NOT EXISTS` (all) | `IF NOT EXISTS` (all) | `IF NOT EXISTS` (all) |
-| `corm_dialect_type_name()` | INTEGER/REAL/TEXT/BLOB | INT/BIGINT/FLOAT/VARCHAR(n)/TEXT/BLOB/TINYINT(1)/DATETIME/JSON | INTEGER/BIGINT/REAL/DOUBLE PRECISION/VARCHAR(n)/TEXT/BYTEA/BOOLEAN/TIMESTAMP/JSONB |
+| `corm_dialect_type_name_str()` | INTEGER/REAL/TEXT/BLOB | INT/BIGINT/FLOAT/VARCHAR(n)/TEXT/BLOB/TINYINT(1)/DATETIME/JSON | INTEGER/BIGINT/REAL/DOUBLE PRECISION/VARCHAR(n)/TEXT/BYTEA/BOOLEAN/TIMESTAMP/JSONB |
 
 ### 7. Backend Vtable Pattern
 
@@ -217,25 +220,42 @@ Each backend implements `corm_backend_t`:
 
 ```c
 typedef struct corm_backend {
-    const char *name;
+    const char* name;
     corm_backend_type_t type;
+    /* connection lifecycle */
     corm_err_t (*open)(corm_t*, const char*);
     corm_err_t (*close)(corm_t*);
     corm_err_t (*ping)(corm_t*);
+    /* SQL execution */
     corm_err_t (*exec)(corm_t*, const char*, corm_value_t*, int);
     corm_err_t (*query)(corm_t*, const char*, corm_value_t*, int, corm_result_t**);
+    corm_err_t (*exec2)(corm_t*, const char*, corm_value_t*, int,
+                        int64_t*, int*);  /* atomic exec + attribution; required in-tree */
+    /* transactions */
     corm_err_t (*begin)(corm_t*);
     corm_err_t (*commit)(corm_t*);
     corm_err_t (*rollback)(corm_t*);
+    /* utility / introspection */
     size_t (*escape_string)(corm_t*, char*, const char*, size_t);
     int64_t (*last_insert_id)(corm_t*);
     int (*rows_affected)(corm_t*);
     corm_err_t (*describe_table)(corm_t*, const char*, corm_column_info_t**, int*);
     corm_err_t (*describe_indexes)(corm_t*, const char*, corm_index_info_t**, int*);
+    corm_err_t (*advisory_lock)(corm_t*, int64_t);
+    corm_err_t (*advisory_unlock)(corm_t*, int64_t);
+    /* optional structured hooks for non-SQL backends (NULL = use SQL builder) */
+    corm_err_t (*find_query)(corm_t*, const corm_query_t*, corm_result_t**);
+    corm_err_t (*insert_record)(corm_t*, const corm_model_t*, const void*, int64_t*);
+    corm_err_t (*insert_batch)(corm_t*, const corm_model_t*, const void*, int, int*);
+    corm_err_t (*update_query)(corm_t*, const corm_query_t*, int*);
+    corm_err_t (*delete_query)(corm_t*, const corm_query_t*, int*);
+    corm_err_t (*aggregate_query)(corm_t*, const corm_query_t*, corm_agg_op_t,
+                                  const char*, corm_value_t*);
+    corm_err_t (*ensure_model)(corm_t*, const corm_model_t*);
 } corm_backend_t;
 ```
 
-**Registration**: Each backend file defines a static `corm_backend_t` instance and registers it via `__attribute__((constructor))`. For environments without constructors, explicit `corm_register_<backend>_backend()` functions are provided.
+**Registration**: Each backend file defines a static `corm_backend_t` instance and registers it via `__attribute__((constructor))`. For environments without constructors, `corm_init()` (`src/corm.c:1612`) registers every compiled-in backend. The individual `corm_register_<backend>_backend()` functions are internal symbols, not declared in the public headers.
 
 **Stub backends**: When a backend library is not found at build time, stub implementations with NULL function pointers are compiled in. `corm_open_with_config()` checks `db->backend->open != NULL` before calling.
 
@@ -394,7 +414,10 @@ corm_query_async(query, &future)
 
 **Thread safety**: The `completed` flag is written under `future->lock` and read under the same lock in `corm_future_wait()`, preventing TSan data races. `pthread_join()` in `corm_future_free()` ensures the worker thread is reaped.
 
-### 19. Arena Allocator (`src/memory/`)
+### 19. Arena Allocator (`src/memory/`) — experimental
+
+> [!WARNING]
+> Not part of the `corm` library target: `src/memory/*.c` is compiled only into `test_arena`, and the arena headers are excluded from `make install`. Consumers must add these sources to their own build.
 
 Three allocator types for different allocation patterns:
 
@@ -462,7 +485,7 @@ Runtime ABI safety for shared-library usage:
 - `corm_check_abi(db)` — returns 0 if runtime matches, non-zero if mismatch
 - `struct corm` has `uint32_t abi_version` as first field, set on open
 
-### 14. Internal Utilities (revised numbering)
+### 23. Internal Utilities
 
 **strbuf.h** — Dynamic string buffer for SQL assembly:
 - Exponential growth (doubling from initial 64 bytes)
@@ -489,7 +512,7 @@ Runtime ABI safety for shared-library usage:
    - Add source file to `CORM_SOURCES`
    - Link library to `corm` target
 7. Update `include/corm/backend.h`: add `CORM_BACKEND_<NAME>` to `corm_backend_type_t` enum
-8. Update `dialect.c`: add case for new backend in `corm_dialect_quote()`, `corm_dialect_placeholder()`, etc.
+8. Update `dialect.c`: add case for new backend in `corm_dialect_quote()`, `corm_dialect_placeholder_str()`, `corm_dialect_type_name_str()`, etc. (LIMIT/OFFSET is emitted inline in `builder.c`.)
 9. Write tests in `tests/test_<name>.c`
 
 ## Design Decisions
@@ -516,4 +539,4 @@ Raw SQL strings in WHERE clauses are prone to injection and typos. The expressio
 Per-future threads simplify the API: each future is independent, no queue ordering surprises, and cancellation is just `pthread_join`. A shared pool would need task queues, reference counting, and lifetime management across threads. For CORM's use case (bursty queries, not continuous streaming), the overhead of thread creation is acceptable.
 
 ### Why arena-backed query/result types?
-CORM queries allocate N strbufs, M params, and result rows from the heap. Arena-backed types do a single allocation and O(1) reset, reducing malloc overhead dramatically in hot loops. The arena layout means `corm_arena_query_free()` is a single `free()` call instead of N individual frees.
+Experimental (see §19; not part of `libcorm`). CORM queries allocate N strbufs, M params, and result rows from the heap. Arena-backed types do a single allocation and O(1) reset, reducing malloc overhead dramatically in hot loops. The arena layout means `corm_arena_query_free()` is a single `free()` call instead of N individual frees.
