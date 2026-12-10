@@ -599,6 +599,8 @@ corm_close(corm_t* db)
     corm_model_registry_free(&db->registry);
     corm_free(db->err_msg);
     corm_free(db->err_sql);
+    /* Scrub config (may contain sensitive data in future extensions) */
+    corm_secure_zero(&db->config, sizeof(db->config));
     pthread_mutex_destroy(&db->backend_lock);
     corm_free(db);
     return CORM_OK;
