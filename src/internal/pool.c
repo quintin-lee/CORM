@@ -213,15 +213,24 @@ corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
     if (!dsn || !out_pool) {
         return CORM_ERR_NULL;
     }
-    corm_pool_t* pool = calloc(1, sizeof(corm_pool_t));
+
+    corm_pool_t*  pool = NULL;
+    corm_err_t    err  = CORM_OK;
+    bool          lock_init  = false;
+    bool          cond_init  = false;
+    bool          health_cond_init = false;
+    bool          drain_cond_init  = false;
+    bool          cattr_init = false;
+
+    pool = calloc(1, sizeof(corm_pool_t));
     if (!pool) {
         return CORM_ERR_NOMEM;
     }
 
     pool->dsn = corm_strdup(dsn);
     if (!pool->dsn) {
-        free(pool);
-        return CORM_ERR_NOMEM;
+        err = CORM_ERR_NOMEM;
+        goto cleanup;
     }
     pool->config = config;
     atomic_store_explicit(&pool->total_count, 0, memory_order_relaxed);
@@ -229,37 +238,73 @@ corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
     atomic_store_explicit(&pool->waiter_count, 0, memory_order_relaxed);
     atomic_store_explicit(&pool->health_check_seq, 0, memory_order_relaxed);
     atomic_store_explicit(&pool->shutdown, 0, memory_order_relaxed);
-    pthread_mutex_init(&pool->lock, NULL);
+
+    if (pthread_mutex_init(&pool->lock, NULL) != 0) {
+        err = CORM_ERR_NOMEM;
+        goto cleanup;
+    }
+    lock_init = true;
 
     pthread_condattr_t cattr;
-    if (pthread_condattr_init(&cattr) == 0 &&
-        pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC) == 0 &&
-        pthread_cond_init(&pool->cond, &cattr) == 0 &&
-        pthread_cond_init(&pool->health_cond, &cattr) == 0) {
-        pool->cond_monotonic = true;
-    } else {
-        pool->cond_monotonic = false;
+    if (pthread_condattr_init(&cattr) == 0) {
+        cattr_init = true;
+        if (pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC) == 0 &&
+            pthread_cond_init(&pool->cond, &cattr) == 0 &&
+            pthread_cond_init(&pool->health_cond, &cattr) == 0) {
+            pool->cond_monotonic = true;
+            cond_init = true;
+            health_cond_init = true;
+        } else {
+            pool->cond_monotonic = false;
+        }
+    }
+    if (cattr_init) {
+        pthread_condattr_destroy(&cattr);
+    }
+
+    if (!cond_init) {
         pthread_cond_init(&pool->cond, NULL);
         pthread_cond_init(&pool->health_cond, NULL);
+        cond_init = true;
+        health_cond_init = true;
     }
-    pthread_condattr_destroy(&cattr);
-    pthread_cond_init(&pool->drain_cond, NULL);
+
+    if (pthread_cond_init(&pool->drain_cond, NULL) != 0) {
+        err = CORM_ERR_NOMEM;
+        goto cleanup;
+    }
+    drain_cond_init = true;
+
     pool->acquiring = 0;
 
     /* Start background health checker */
     if (pthread_create(&pool->health_tid, NULL, corm_pool_health_check, pool) != 0) {
-        pthread_mutex_destroy(&pool->lock);
-        pthread_cond_destroy(&pool->cond);
-        pthread_cond_destroy(&pool->health_cond);
-        pthread_cond_destroy(&pool->drain_cond);
-        corm_secure_zero(pool->dsn, strlen(pool->dsn));
-        corm_free(pool->dsn);
-        free(pool);
-        return CORM_ERR_GENERIC;
+        err = CORM_ERR_GENERIC;
+        goto cleanup;
     }
 
     *out_pool = pool;
     return CORM_OK;
+
+cleanup:
+    if (drain_cond_init) {
+        pthread_cond_destroy(&pool->drain_cond);
+    }
+    if (health_cond_init) {
+        pthread_cond_destroy(&pool->health_cond);
+    }
+    if (cond_init) {
+        pthread_cond_destroy(&pool->cond);
+    }
+    if (lock_init) {
+        pthread_mutex_destroy(&pool->lock);
+    }
+    if (pool->dsn) {
+        corm_secure_zero(pool->dsn, strlen(pool->dsn));
+        corm_free(pool->dsn);
+    }
+    free(pool);
+    return err;
 }
 
 corm_err_t

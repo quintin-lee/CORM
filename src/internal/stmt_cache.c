@@ -101,18 +101,28 @@ corm_stmt_cache_create(size_t capacity, corm_stmt_cache_t** out_cache)
     if (capacity == 0) {
         return CORM_ERR_NULL;
     }
-    corm_stmt_cache_t* cache = calloc(1, sizeof(corm_stmt_cache_t));
+
+    corm_stmt_cache_t* cache = NULL;
+    corm_err_t         err = CORM_OK;
+
+    cache = calloc(1, sizeof(corm_stmt_cache_t));
     if (!cache) {
         return CORM_ERR_NOMEM;
     }
 
     cache->capacity = capacity;
+
     if (pthread_mutex_init(&cache->lock, NULL) != 0) {
-        free(cache);
-        return CORM_ERR_NOMEM;
+        err = CORM_ERR_NOMEM;
+        goto cleanup;
     }
+
     *out_cache = cache;
     return CORM_OK;
+
+cleanup:
+    free(cache);
+    return err;
 }
 
 static void*
