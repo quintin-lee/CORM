@@ -34,11 +34,25 @@ corm_strbuf_init(corm_strbuf_t* sb)
 static inline corm_err_t
 corm_strbuf_grow(corm_strbuf_t* sb, size_t extra)
 {
-    if (sb->len + extra + 1 <= sb->cap) {
+    if (!sb) {
+        return CORM_ERR_NULL;
+    }
+    if (extra > SIZE_MAX - 1 || sb->len > SIZE_MAX - 1 - extra) {
+        return CORM_ERR_NOMEM;
+    }
+    size_t needed = sb->len + extra + 1;
+    if (needed <= sb->cap) {
         return CORM_OK;
     }
     size_t new_cap = sb->cap ? sb->cap * 2 : 64;
-    while (new_cap < sb->len + extra + 1) {
+    if (sb->cap > SIZE_MAX / 2) {
+        new_cap = needed;
+    }
+    while (new_cap < needed) {
+        if (new_cap > SIZE_MAX / 2) {
+            new_cap = needed;
+            break;
+        }
         new_cap *= 2;
     }
     char* tmp;
@@ -58,6 +72,9 @@ corm_strbuf_grow(corm_strbuf_t* sb, size_t extra)
 static inline corm_err_t
 corm_strbuf_append(corm_strbuf_t* sb, const char* s)
 {
+    if (!sb || !s) {
+        return CORM_ERR_NULL;
+    }
     size_t     slen = strlen(s);
     corm_err_t err = corm_strbuf_grow(sb, slen);
     if (err) {

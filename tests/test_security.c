@@ -237,6 +237,21 @@ test_sec07_type_confusion_guards(void)
     printf("PASS\n");
 }
 
+static void
+test_sec10_strbuf_overflow(void)
+{
+    printf("  TEST: [SEC-10] corm_strbuf_grow overflow & NULL guard ... ");
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+    assert(corm_strbuf_append(&sb, "hi") == CORM_OK);
+    assert(corm_strbuf_append(&sb, NULL) == CORM_ERR_NULL);
+    assert(corm_strbuf_grow(&sb, SIZE_MAX) == CORM_ERR_NOMEM);
+    assert(corm_strbuf_grow(&sb, SIZE_MAX - 1) == CORM_ERR_NOMEM);
+    assert(corm_strbuf_grow(&sb, SIZE_MAX - 2) == CORM_ERR_NOMEM);
+    corm_strbuf_free(&sb);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -248,6 +263,7 @@ main(void)
     test_sec05_pg_dsn_sslmode();
     test_sec06_cache_decode_oom_dos();
     test_sec07_type_confusion_guards();
+    test_sec10_strbuf_overflow();
 
     printf("All security tests passed!\n");
     return 0;
