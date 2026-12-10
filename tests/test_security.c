@@ -2012,6 +2012,32 @@ test_sec58_having_and_dialect_scanner(void)
     printf("PASS\n");
 }
 
+static void
+test_sec59_savepoint_validation(void)
+{
+    printf("  TEST: [SEC-59] Strict savepoint identifier validation ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_begin(db) == CORM_OK);
+
+    assert(corm_savepoint(db, "bad-name") == CORM_ERR_TYPE);
+    assert(corm_rollback_to(db, "1leading_digit") == CORM_ERR_TYPE);
+    assert(corm_release_savepoint(db, "a; DROP TABLE t") == CORM_ERR_TYPE);
+
+    char long_sp[200];
+    memset(long_sp, 's', sizeof(long_sp) - 1);
+    long_sp[sizeof(long_sp) - 1] = '\0';
+    assert(corm_savepoint(db, long_sp) == CORM_ERR_TYPE);
+
+    assert(corm_savepoint(db, "sp_valid_1") == CORM_OK);
+    assert(corm_rollback_to(db, "sp_valid_1") == CORM_OK);
+    assert(corm_release_savepoint(db, "sp_valid_1") == CORM_OK);
+    assert(corm_rollback(db) == CORM_OK);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2056,6 +2082,7 @@ main(void)
     test_sec56_negative_limit_offset();
     test_sec57_expr_bound_count();
     test_sec58_having_and_dialect_scanner();
+    test_sec59_savepoint_validation();
 
     printf("All security tests passed!\n");
     return 0;

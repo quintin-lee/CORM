@@ -576,61 +576,44 @@ corm_set_isolation(corm_t* db, corm_isolation_level_t level)
 static int
 is_valid_savepoint_name(const char* name)
 {
-    if (!name || !*name) {
-        return 0;
+    return corm_is_simple_identifier(name) && strlen(name) <= 128;
+}
+
+static corm_err_t
+exec_savepoint_cmd(corm_t* db, const char* cmd, const char* name)
+{
+    if (!db || !name) {
+        return CORM_ERR_NULL;
     }
-    for (const char* p = name; *p; p++) {
-        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
-              *p == '_' || *p == '-')) {
-            return 0;
-        }
+    if (!is_valid_savepoint_name(name)) {
+        corm_set_err_msg(db, "Invalid savepoint name: '%.64s'", name);
+        return CORM_ERR_TYPE;
     }
-    return 1;
+    char sql[256];
+    int  n = snprintf(sql, sizeof(sql), "%s %s", cmd, name);
+    if (n < 0 || (size_t)n >= sizeof(sql)) {
+        corm_set_err_msg(db, "Savepoint command too long");
+        return CORM_ERR_BOUNDS;
+    }
+    return corm_exec(db, sql);
 }
 
 corm_err_t
 corm_savepoint(corm_t* db, const char* name)
 {
-    if (!db || !name) {
-        return CORM_ERR_NULL;
-    }
-    if (!is_valid_savepoint_name(name)) {
-        corm_set_err_msg(db, "Invalid savepoint name: '%s'", name);
-        return CORM_ERR_NULL;
-    }
-    char sql[256];
-    snprintf(sql, sizeof(sql), "SAVEPOINT %s", name);
-    return corm_exec(db, sql);
+    return exec_savepoint_cmd(db, "SAVEPOINT", name);
 }
 
 corm_err_t
 corm_rollback_to(corm_t* db, const char* name)
 {
-    if (!db || !name) {
-        return CORM_ERR_NULL;
-    }
-    if (!is_valid_savepoint_name(name)) {
-        corm_set_err_msg(db, "Invalid savepoint name: '%s'", name);
-        return CORM_ERR_NULL;
-    }
-    char sql[256];
-    snprintf(sql, sizeof(sql), "ROLLBACK TO SAVEPOINT %s", name);
-    return corm_exec(db, sql);
+    return exec_savepoint_cmd(db, "ROLLBACK TO SAVEPOINT", name);
 }
 
 corm_err_t
 corm_release_savepoint(corm_t* db, const char* name)
 {
-    if (!db || !name) {
-        return CORM_ERR_NULL;
-    }
-    if (!is_valid_savepoint_name(name)) {
-        corm_set_err_msg(db, "Invalid savepoint name: '%s'", name);
-        return CORM_ERR_NULL;
-    }
-    char sql[256];
-    snprintf(sql, sizeof(sql), "RELEASE SAVEPOINT %s", name);
-    return corm_exec(db, sql);
+    return exec_savepoint_cmd(db, "RELEASE SAVEPOINT", name);
 }
 
 /* ── Nested Transaction API (corm_tx_t) ── */
