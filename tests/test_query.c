@@ -1,5 +1,7 @@
 #include "../src/corm_pub.h"
+#include "internal/corm_internal.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -501,6 +503,126 @@ test_expr_ownership_and_column_copy(void)
     PASS();
 }
 
+typedef struct {
+    int64_t id;
+    char    name[64];
+    int     score;
+} p13_item_t;
+
+static void
+test_prod13_query_builder_and_conversions(void)
+{
+    TEST("PROD-13 reset/OFFSET/upsert-ph/mix-where/float-int/find_all");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE p13_items (id INTEGER PRIMARY KEY, name TEXT, score INT)") ==
+           CORM_OK);
+
+    corm_field_t fields[] = {
+        CORM_FIELD(p13_item_t, id, CORM_INT64, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+        CORM_FIELD(p13_item_t, name, CORM_STRING, 0, NULL),
+        CORM_FIELD(p13_item_t, score, CORM_INT, 0, NULL),
+    };
+    corm_model_t model = {
+        .table_name = "p13_items",
+        .fields = fields,
+        .field_count = 3,
+        .struct_size = sizeof(p13_item_t),
+    };
+    assert(corm_register_model(db, &model) == CORM_OK);
+
+    /* 1. corm_query_reset resets expr_bound_count */
+    corm_query_t* q = corm_query_new(db, &model);
+    corm_query_where_expr(q, corm_expr_eq(corm_expr_column("name"), corm_expr_text("x")));
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+    q->op = CORM_OP_SELECT;
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(q->expr_bound_count == 1);
+    corm_query_reset(q);
+    assert(q->expr_bound_count == 0);
+    assert(q->param_count == 0);
+
+    /* 2. Mixing where_expr + where returns CORM_ERR_TYPE in corm_build_sql */
+    corm_query_where_expr(q, corm_expr_eq(corm_expr_column("name"), corm_expr_text("a")));
+    corm_query_where(q, "id = 1");
+    corm_strbuf_clear(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_SQLITE) == CORM_ERR_TYPE);
+    corm_query_reset(q);
+
+    /* 3. OFFSET without LIMIT per dialect & execution */
+    corm_query_offset(q, 2);
+    corm_query_order(q, "id ASC");
+    corm_strbuf_clear(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sb), "LIMIT -1 OFFSET 2") != NULL);
+    corm_strbuf_clear(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_POSTGRES) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sb), "OFFSET 2") != NULL &&
+           strstr(corm_strbuf_cstr(&sb), "LIMIT") == NULL);
+    corm_strbuf_clear(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_MYSQL) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sb), "LIMIT 18446744073709551615 OFFSET 2") != NULL);
+
+    /* Insert 4 rows & verify SQLite OFFSET without LIMIT actually returns 2 rows */
+    for (int i = 1; i <= 4; i++) {
+        char sql[128];
+        snprintf(sql,
+                 sizeof(sql),
+                 "INSERT INTO p13_items (id, name, score) VALUES (%d, 'n%d', %d)",
+                 i,
+                 i,
+                 i * 10);
+        assert(corm_exec(db, sql) == CORM_OK);
+    }
+    corm_result_t* res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(res->row_count == 2);
+    assert(corm_result_int(res, 0, 0) == 3);
+    assert(corm_result_int(res, 1, 0) == 4);
+    corm_result_release(res);
+
+    /* 4. PG upsert conflict_action placeholder rewrite ($3 after 2 non-autoinc VALUES) */
+    corm_query_reset(q);
+    q->op = CORM_OP_INSERT;
+    corm_query_on_conflict(q, "id", "DO UPDATE SET name = ?");
+    corm_strbuf_clear(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_POSTGRES) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sb), "DO UPDATE SET name = $3") != NULL);
+
+    corm_strbuf_free(&sb);
+    corm_query_free(q);
+
+    /* 5. Float -> int UB safety in corm_field_set_value */
+    p13_item_t   u = {0};
+    corm_value_t nan_v = {.type = CORM_DOUBLE, .v.f = NAN};
+    corm_value_t big_v = {.type = CORM_DOUBLE, .v.f = 1e30};
+    corm_field_set_value(&u, &fields[2], &nan_v);
+    assert(u.score == 0);
+    corm_field_set_value(&u, &fields[2], &big_v);
+    assert(u.score == 0);
+    corm_field_set_value(&u, &fields[0], &big_v);
+    assert(u.id == 0);
+
+    /* 6. corm_find_all respects buffer capacity via LIMIT */
+    p13_item_t buf[2] = {0};
+    int        cnt = 2;
+    assert(corm_find_all(db, &model, NULL, buf, &cnt) == CORM_OK);
+    assert(cnt == 2);
+
+    /* 7. Aggregate field bounds check */
+    corm_query_t* q_agg = corm_query_new(db, &model);
+    char          long_field[125];
+    memset(long_field, 'a', sizeof(long_field) - 1);
+    long_field[sizeof(long_field) - 1] = '\0';
+    double sum_out = 0.0;
+    assert(corm_query_sum(q_agg, long_field, &sum_out) == CORM_ERR_BOUNDS);
+    corm_query_free(q_agg);
+
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -522,6 +644,7 @@ main(void)
     test_query_count();
     test_raii_cleanup();
     test_expr_ownership_and_column_copy();
+    test_prod13_query_builder_and_conversions();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

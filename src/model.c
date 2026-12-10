@@ -296,6 +296,17 @@ corm_field_get_value(void* record, corm_field_t* field)
         val.v.i = *(int64_t*)ptr;
         break;
     }
+    if (!val.is_null && (field->flags & CORM_FLAG_SOFT_DELETE)) {
+        if ((field->type == CORM_DATETIME || field->type == CORM_INT ||
+             field->type == CORM_INT64) &&
+            val.v.i == 0) {
+            val.is_null = true;
+        } else if ((field->type == CORM_STRING || field->type == CORM_TEXT) &&
+                   (!val.v.s || val.v.s[0] == '\0')) {
+            val.is_null = true;
+            val.v.s = NULL;
+        }
+    }
     return val;
 }
 
@@ -353,7 +364,8 @@ corm_field_set_value(void* record, corm_field_t* field, corm_value_t* val)
         } else if (val->type == CORM_BOOL) {
             iv = val->v.b ? 1 : 0;
         } else if (val->type == CORM_FLOAT || val->type == CORM_DOUBLE) {
-            iv = (int)val->v.f;
+            int64_t tmp = corm_safe_double_to_i64(val->v.f);
+            iv = (tmp < INT_MIN || tmp > INT_MAX) ? 0 : (int)tmp;
         }
         *(int*)ptr = iv;
         break;
@@ -366,7 +378,7 @@ corm_field_set_value(void* record, corm_field_t* field, corm_value_t* val)
         } else if (val->type == CORM_BOOL) {
             iv = val->v.b ? 1 : 0;
         } else if (val->type == CORM_FLOAT || val->type == CORM_DOUBLE) {
-            iv = (int64_t)val->v.f;
+            iv = corm_safe_double_to_i64(val->v.f);
         } else if (field->type == CORM_DATETIME &&
                    (val->type == CORM_TEXT || val->type == CORM_STRING) && val->v.s) {
             iv = corm_datetime_from_iso(val->v.s, NULL);

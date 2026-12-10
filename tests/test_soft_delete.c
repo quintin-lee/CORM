@@ -1,6 +1,8 @@
 #include "corm/corm.h"
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 typedef struct {
     int  id;
@@ -94,9 +96,80 @@ test_soft_delete(void)
     printf("test_soft_delete PASSED\n");
 }
 
+typedef struct {
+    int64_t id;
+    char    name[32];
+    int64_t deleted_at;
+} SoftDtItem;
+
+static void
+test_update_soft_delete_filter_and_batch_datetime(void)
+{
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_field_t fields[] = {
+        CORM_FIELD(SoftDtItem, id, CORM_INT64, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+        CORM_FIELD(SoftDtItem, name, CORM_STRING, 0, NULL),
+        CORM_FIELD(SoftDtItem, deleted_at, CORM_DATETIME, CORM_FLAG_SOFT_DELETE, NULL),
+    };
+    corm_model_t model = {
+        .table_name = "soft_dt_items",
+        .struct_size = sizeof(SoftDtItem),
+        .fields = fields,
+        .field_count = 3,
+        .primary_key = &fields[0],
+    };
+    assert(corm_register_model(db, &model) == CORM_OK);
+    corm_model_t* models[] = {&model};
+    assert(corm_auto_migrate(db, models, 1) == CORM_OK);
+
+    SoftDtItem items[2] = {
+        {.name = "item1"},
+        {.name = "item2"},
+    };
+    int inserted = 0;
+    assert(corm_create_batch(db, &model, items, 2, 10, &inserted) == CORM_OK);
+    assert(inserted == 2);
+
+    assert(corm_find_one(db, &model, "name = 'item1'", &items[0]) == CORM_OK);
+    assert(corm_find_one(db, &model, "name = 'item2'", &items[1]) == CORM_OK);
+
+    /* Batch soft-delete with CORM_DATETIME column */
+    int deleted = 0;
+    assert(corm_delete_batch(db, &model, items, 2, &deleted) == CORM_OK);
+    assert(deleted == 2);
+
+    int active_cnt = -1;
+    assert(corm_count(db, &model, NULL, &active_cnt) == CORM_OK);
+    assert(active_cnt == 0);
+
+    /* Verify deleted_at holds epoch timestamp > 0 (not string "deleted") */
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT deleted_at FROM soft_dt_items WHERE id = 1", &r) == CORM_OK);
+    assert(r->row_count == 1 && !corm_result_is_null(r, 0, 0));
+    assert(corm_result_int(r, 0, 0) > 1000000000LL);
+    corm_result_release(r);
+
+    /* Scoped UPDATE must skip soft-deleted rows; unscoped UPDATE hits them */
+    corm_query_t* qu = corm_query_new(db, &model);
+    corm_query_set(qu, "name", (corm_value_t){.type = CORM_STRING, .v.s = "updated"});
+    corm_query_where(qu, "id = 1");
+    int aff = -1;
+    assert(corm_update(qu, &aff) == CORM_OK);
+    assert(aff == 0);
+    corm_query_unscoped(qu);
+    assert(corm_update(qu, &aff) == CORM_OK);
+    assert(aff == 1);
+    corm_query_free(qu);
+
+    corm_close(db);
+    printf("test_update_soft_delete_filter_and_batch_datetime PASSED\n");
+}
+
 int
 main(void)
 {
     test_soft_delete();
+    test_update_soft_delete_filter_and_batch_datetime();
     return 0;
 }

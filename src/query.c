@@ -737,6 +737,7 @@ corm_query_reset(corm_query_t* q)
     corm_strbuf_clear(&q->returning);
     corm_expr_free(q->expr_where);
     q->expr_where = NULL;
+    q->expr_bound_count = 0;
     q->build_err = CORM_OK;
 }
 

@@ -509,6 +509,11 @@ corm_create(corm_query_t* q, void* record, int64_t* insert_id)
             }
             corm_value_t val = corm_field_get_value(record, f);
             corm_query_bind(q, val);
+            if (q->build_err != CORM_OK) {
+                corm_strbuf_free(&sql);
+                corm_record_op_result(q->db, q->build_err, NULL, 0);
+                return q->build_err;
+            }
         }
 
         err = query_exec(q, &sql);
@@ -754,6 +759,9 @@ corm_find_all(corm_t* db, corm_model_t* model, const char* where, void* records,
     if (where) {
         corm_query_where(q, where);
     }
+    if (records && count && *count > 0) {
+        corm_query_limit(q, *count);
+    }
 
     corm_result_t* res = NULL;
     corm_err_t     err = corm_find(q, &res);
@@ -856,8 +864,13 @@ corm_count(corm_t* db, corm_model_t* model, const char* where, int* count)
     if (db && db->backend && db->backend->aggregate_query != NULL) {
         int64_t    c64 = 0;
         corm_err_t err = corm_query_count(q, &c64);
-        if (err == CORM_OK && count) {
-            *count = (int)c64;
+        if (err == CORM_OK) {
+            if (c64 < 0 || c64 > INT_MAX) {
+                err = CORM_ERR_BOUNDS;
+                corm_record_op_result(db, err, NULL, 0);
+            } else if (count) {
+                *count = (int)c64;
+            }
         }
         corm_query_free(q);
         return err;
@@ -870,8 +883,15 @@ corm_count(corm_t* db, corm_model_t* model, const char* where, int* count)
         corm_query_free(q);
         return err;
     }
-    if (res && res->row_count > 0 && count) {
-        *count = (int)res->rows[0][0].v.i;
+    if (res && res->row_count > 0 && res->column_count > 0 && count) {
+        int64_t c64 = corm_result_int(res, 0, 0);
+        if (c64 < 0 || c64 > INT_MAX) {
+            corm_result_release(res);
+            corm_query_free(q);
+            corm_record_op_result(db, CORM_ERR_BOUNDS, NULL, 0);
+            return CORM_ERR_BOUNDS;
+        }
+        *count = (int)c64;
     }
     corm_result_release(res);
     corm_query_free(q);
@@ -950,7 +970,11 @@ corm_query_aggregate(corm_query_t* q, const char* func, const char* field, corm_
         return CORM_ERR_TYPE;
     }
     char sel[128];
-    snprintf(sel, sizeof(sel), "%s(%s)", func, field);
+    int  n = snprintf(sel, sizeof(sel), "%s(%s)", func, field);
+    if (n < 0 || (size_t)n >= sizeof(sel)) {
+        corm_record_op_result(q->db, CORM_ERR_BOUNDS, NULL, 0);
+        return CORM_ERR_BOUNDS;
+    }
     corm_query_select(q, sel);
     return corm_find(q, out_res);
 }

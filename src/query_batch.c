@@ -311,6 +311,7 @@ corm_delete_batch_fast(corm_t*       db,
             corm_free(params);
             if (started_tx) {
                 corm_rollback(db);
+                total_affected = 0;
             }
             if (affected_count) {
                 *affected_count = total_affected;
@@ -320,8 +321,13 @@ corm_delete_batch_fast(corm_t*       db,
 
         int param_idx = 0;
         if (soft_delete_idx >= 0) {
-            params[param_idx++] =
-                (corm_value_t){.type = CORM_STRING, .is_null = false, .v.s = "deleted"};
+            if (model->fields[soft_delete_idx].type == CORM_DATETIME) {
+                params[param_idx++] = (corm_value_t){
+                    .type = CORM_DATETIME, .is_null = false, .v.i = (int64_t)time(NULL)};
+            } else {
+                params[param_idx++] =
+                    (corm_value_t){.type = CORM_STRING, .is_null = false, .v.s = "deleted"};
+            }
         }
 
         for (int r = 0; sb_err == CORM_OK && r < current_batch; r++) {
@@ -347,6 +353,7 @@ corm_delete_batch_fast(corm_t*       db,
             corm_record_op_result(db, sb_err, NULL, 0);
             if (started_tx) {
                 corm_rollback(db);
+                total_affected = 0;
             }
             if (affected_count) {
                 *affected_count = total_affected;
@@ -363,6 +370,7 @@ corm_delete_batch_fast(corm_t*       db,
         if (err != CORM_OK) {
             if (started_tx) {
                 corm_rollback(db);
+                total_affected = 0;
             }
             if (affected_count) {
                 *affected_count = total_affected;
@@ -455,6 +463,7 @@ corm_batch_op_common(corm_t*       db,
         if (!q) {
             if (started_tx) {
                 corm_rollback(db);
+                total_affected = 0;
             }
             if (affected_count) {
                 *affected_count = total_affected;
@@ -472,7 +481,13 @@ corm_batch_op_common(corm_t*       db,
                 corm_query_set(q, f->name, val);
             }
         } else if (soft_delete_idx >= 0) {
-            corm_value_t ts = {.type = CORM_STRING, .is_null = false, .v.s = "deleted"};
+            corm_value_t ts;
+            if (model->fields[soft_delete_idx].type == CORM_DATETIME) {
+                ts = (corm_value_t){
+                    .type = CORM_DATETIME, .is_null = false, .v.i = (int64_t)time(NULL)};
+            } else {
+                ts = (corm_value_t){.type = CORM_STRING, .is_null = false, .v.s = "deleted"};
+            }
             corm_query_set(q, model->fields[soft_delete_idx].name, ts);
         }
 
