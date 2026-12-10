@@ -2,19 +2,7 @@
 
 All notable changes to CORM will be documented in this file.
 
-## [0.2.1]
-
-### Changed
-- **Documentation**: Aligned README, ARCHITECTURE, BACKEND_DRIVER_GUIDE, CONTRIBUTING and public header comments with the implementation — removed non-existent public APIs (`corm_describe_indexes`, `corm_auto_migrate_indexes`), corrected the `corm_create_batch` signature and error-code table, refreshed the backend vtable and test inventory, and marked the arena allocators as experimental/test-only. Type mapping tables now cover all 11 `corm_field_type_t` values plus MongoDB BSON mappings and read-side type inference.
-
-### Fixed
-- **Core, query, dialect, and migrations (`PROD-01`..`PROD-08`, `PROD-24`)**: Fail-closed `corm_query_t` build error propagation (`build_err`), NULL/bounds guards on `result`/`model`/`tx`/`expr`/`query_exec`, `CLOCK_MONOTONIC` pool waits and stale eviction (`PROD-20`), `corm_preload` type coercion/chunked `IN`/soft-delete filtering (`PROD-21`), PostgreSQL `BIGSERIAL`/composite PK DDL, MySQL index lookup for `corm_drop_index`, and `_corm_migrations.applied_at` `BIGINT` schema
-- **Backends (`PROD-09`..`PROD-13`, `PROD-22`..`PROD-23`, `PROD-29`)**: SQLite multi-statement/URI/constraint error mapping and `O_NOFOLLOW` symlink defense; MySQL/PostgreSQL DSN percent-decoding via shared `corm_uri_percent_decode`, bounded timeout propagation, deterministic `describe_indexes` ordering, and `escape_string` handle/overflow guards; MongoDB stack `bson_t` safety, `db_name` bounds, `maxTimeMS` wiring, batch `$inc` sequence allocation, and fail-closed validation on unsupported SQL features
-- **Cache, Redis, concurrency, schema, and async (`PROD-14`..`PROD-19`, `PROD-25`)**: Refcounted in-memory KV blobs copied outside locks (`PROD-19`), hash-bucketed lock table with `CORM_LOCK_MAX_ENTRIES` cap, deterministic `redis_cache` DSN/TLS/timeout/fail-open handling, unified `CORM_OK`/`CORM_ERR_*` returns in `arena`/`objpool`/`slab`, deep-copied query metadata in `corm_query_async`, C++ header guard fixes (`query.h`/`result.h`/`pool.h`), and dynamic JSON/finite-float validation in `model_schema.c`
-- **Code generator & CI (`PROD-26`..`PROD-30`)**: Quote-aware SQL comment stripping and table constraint lookahead in `corm-gen`, multi-TU `extern` fields + `extern "C"` header guards + composite PK metadata, unbounded dynamic SQL file reads up to 16 MiB, SQLite `--db` composite PK bitfield/readonly fixes, and CI `UBSAN_OPTIONS=halt_on_error=1` + C++ header checks
-- **CI / test build**: Added missing `<inttypes.h>` / `<assert.h>` includes to `test_mongodb_tls_txn.c` and `test_redis_fencing.c`, formatted the four files introduced by the soak/fencing/TLS test commit with clang-format 19, and included `internal/corm_internal.h` in `test_mongodb_integration.c` so `db->backend` is a complete type — restoring a fully green CI run.
-
-## [0.2.0]
+## [0.1.0] - 2026-12-10
 
 ### Added
 - **MongoDB backend (`CORM_WITH_MONGODB`)**: `src/backend/mongodb.c` powered by `libmongoc-1.0` / `libbson-1.0` with structured AST filtering (`corm_expr_t` -> BSON), `IN` (`corm_expr_in`), `corm_expr_double`, autoinc counters (`_corm_counters`), CRUD, batch inserts, soft-delete, aggregations, index auto-migration, and session transactions
@@ -23,15 +11,8 @@ All notable changes to CORM will be documented in this file.
 - **Public strbuf header**: `corm_strbuf_t` promoted from `src/internal/` to `include/corm/strbuf.h`; no public header reaches outside `include/` anymore
 - **Atomic exec attribution**: optional `exec2` SPI hook (exec + last-id/affected out-params, called under `backend_lock`); all in-tree call sites migrated, legacy `exec` + getters kept as fallback
 - **Concurrency hardening**: per-db recursive `backend_lock`, `CORM_ERR_BUSY` tx/async mutual rejection, async submit deep-copies the expr tree (caller retains query ownership)
-
-### Changed
-- `CORM_ABI_VERSION` bumped from `1` to `2` for structured query/backend SPI extensions
-
-## [Unreleased]
-
-### Added
 - **Expression tree**: `corm_expr_t` AST with column/literal/binop/unop/not types; visitor-based SQL rendering with dialect-aware placeholders; auto-parameter binding for text/blob literals
-- **ABI version**: `CORM_ABI_VERSION 1`, `corm_abi_version()`, `corm_check_abi()` for shared-library runtime safety
+- **ABI version**: `CORM_ABI_VERSION 2`, `corm_abi_version()`, `corm_check_abi()` for shared-library runtime safety
 - **Structured error system**: Hex error codes `0xXYZZ`, `corm_error_t` struct (code, message, sql, backend, os_errno), `corm_get_error()`
 - **Schema metadata**: `corm_model_to_json()`, `corm_model_from_json()`, `corm_model_to_proto()`, `corm_model_to_openapi()` for record serialization and schema generation
 - **Async future API**: `corm_future_t` with pthread worker threads, `corm_query_async()`, condvar wait, non-blocking poll
@@ -43,9 +24,21 @@ All notable changes to CORM will be documented in this file.
 - **RFC document system**: `docs/rfcs/` with lifecycle states and 3 completed design docs
 - **CORM_FIELD2 macro**: Extended field macro with label and description fields
 - **CORM_FLAG_INDEX**: Index flag with auto-migration support
-- Test suites: `test_arena`, `test_model_schema`, `test_async`, `test_corm_gen` (24 total)
+- Test suites: `test_arena`, `test_model_schema`, `test_async`, `test_corm_gen` (28 CTest suites total)
+- Refactored `src/query.c` (1340 lines) into three focused modules: `query.c` (builder), `query_exec.c` (exec/aggregates), `query_batch.c` (batch ops)
+- Consolidated parameter binding in PostgreSQL backend into `pg_bind_params` helper, replacing duplicate allocations with `corm_allocator` calls
+- Consolidated query execution scaffolding (`corm_exec_scaffold`) in `src/corm.c` for timing, error reporting, and logging
+- Consolidated result set memory allocation into single contiguous block allocation (`r->_data_block`) to reduce N heap allocations to 1
+- Removed misleading variadic parameter (`...`) signatures from `corm_query_where()` and `corm_query_or_where()`
+- Removed hardcoded `STATIC` from `add_library(corm)` in `CMakeLists.txt` to support `BUILD_SHARED_LIBS=ON`
+- Core library: connection management, model registry, query builder
+- SQLite3 backend with full type support
+- 4 test suites: core (5), model (13), query (8), sqlite (32) = 58 tests total
+- Basic usage example
 
 ### Changed
+- **Documentation**: Aligned README, ARCHITECTURE, BACKEND_DRIVER_GUIDE, CONTRIBUTING and public header comments with the implementation — removed non-existent public APIs (`corm_describe_indexes`, `corm_auto_migrate_indexes`), corrected the `corm_create_batch` signature and error-code table, refreshed the backend vtable and test inventory, and marked the arena allocators as experimental/test-only. Type mapping tables now cover all 11 `corm_field_type_t` values plus MongoDB BSON mappings and read-side type inference.
+- `CORM_ABI_VERSION` bumped from `1` to `2` for structured query/backend SPI extensions
 - Error codes migrated from negative integers to positive hex codes (`0xXYZZ`)
 - `struct corm` gains `abi_version` (first field), `corm_error_t last_err` (structured)
 - `corm_pool_t` gains atomic `total_count`, `active_count`, `health_check_seq` fields and `_Atomic bool shutdown`
@@ -54,8 +47,17 @@ All notable changes to CORM will be documented in this file.
 - C standard upgraded from C99 to C11 (required for `_Atomic` and `<stdatomic.h>`)
 - Pool stats read `idle` under mutex to stay consistent with `current_open` snapshot
 - Benchmark results: INSERT 1.60x, SELECT 1.74x, UPDATE 1.30x, TXN 0.86x (CORM faster via stmt cache)
+- **MySQL backend**: Replaced `mysql_query()` with prepared statements (`mysql_stmt_prepare` + `mysql_stmt_bind_param`) — parameterized queries now work correctly instead of ignoring parameter values
+- **LIMIT/OFFSET**: All backends now use inline literal integers instead of PostgreSQL `$n` placeholders — avoids parameter binding mismatch and is safe since limits are never user-provided strings
+- **corm_internal.h**: Reformatted struct members one per line for readability; fixed `corm_backet_t` typo to `corm_backend_t`
+- **corm_pub.h** → modular headers: API split into `corm/types.h`, `corm/model.h`, `corm/query.h`, `corm/result.h`, `corm/config.h`, `corm/backend.h`, `corm/pool.h` under `include/corm/` — include `<corm/corm.h>` for the full API
 
 ### Fixed
+- **Core, query, dialect, and migrations (`PROD-01`..`PROD-08`, `PROD-24`)**: Fail-closed `corm_query_t` build error propagation (`build_err`), NULL/bounds guards on `result`/`model`/`tx`/`expr`/`query_exec`, `CLOCK_MONOTONIC` pool waits and stale eviction (`PROD-20`), `corm_preload` type coercion/chunked `IN`/soft-delete filtering (`PROD-21`), PostgreSQL `BIGSERIAL`/composite PK DDL, MySQL index lookup for `corm_drop_index`, and `_corm_migrations.applied_at` `BIGINT` schema
+- **Backends (`PROD-09`..`PROD-13`, `PROD-22`..`PROD-23`, `PROD-29`)**: SQLite multi-statement/URI/constraint error mapping and `O_NOFOLLOW` symlink defense; MySQL/PostgreSQL DSN percent-decoding via shared `corm_uri_percent_decode`, bounded timeout propagation, deterministic `describe_indexes` ordering, and `escape_string` handle/overflow guards; MongoDB stack `bson_t` safety, `db_name` bounds, `maxTimeMS` wiring, batch `$inc` sequence allocation, and fail-closed validation on unsupported SQL features
+- **Cache, Redis, concurrency, schema, and async (`PROD-14`..`PROD-19`, `PROD-25`)**: Refcounted in-memory KV blobs copied outside locks (`PROD-19`), hash-bucketed lock table with `CORM_LOCK_MAX_ENTRIES` cap, deterministic `redis_cache` DSN/TLS/timeout/fail-open handling, unified `CORM_OK`/`CORM_ERR_*` returns in `arena`/`objpool`/`slab`, deep-copied query metadata in `corm_query_async`, C++ header guard fixes (`query.h`/`result.h`/`pool.h`), and dynamic JSON/finite-float validation in `model_schema.c`
+- **Code generator & CI (`PROD-26`..`PROD-30`)**: Quote-aware SQL comment stripping and table constraint lookahead in `corm-gen`, multi-TU `extern` fields + `extern "C"` header guards + composite PK metadata, unbounded dynamic SQL file reads up to 16 MiB, SQLite `--db` composite PK bitfield/readonly fixes, and CI `UBSAN_OPTIONS=halt_on_error=1` + C++ header checks
+- **CI / test build**: Added missing `<inttypes.h>` / `<assert.h>` includes to `test_mongodb_tls_txn.c` and `test_redis_fencing.c`, formatted the four files introduced by the soak/fencing/TLS test commit with clang-format 19, and included `internal/corm_internal.h` in `test_mongodb_integration.c` so `db->backend` is a complete type — restoring a fully green CI run.
 - **SQLite row leak**: `rows[]` individually-allocated pointers not freed in `corm_result_release()` — added `_data_block` overlap check before free
 - **MySQL build**: Missing `#include <inttypes.h>` for `PRId64`
 - **Arena query lifetime**: `arena_query_t` allocated from arena via `calloc` so it survives arena destroy
@@ -81,19 +83,6 @@ All notable changes to CORM will be documented in this file.
 - **Expression & query safety**: Supported `expr_where` in `UPDATE`/`DELETE` (eliminating silent full-table writes), fixed `corm_expr_not()` rendering and uninitialized node memory, propagated `CORM_EXPR_BINOP` param OOM errors, validated `corm_expr_column()` identifiers, and formatted PostgreSQL `CORM_BOOL` literals as `TRUE`/`FALSE`
 - **Transaction & schema safety**: Unified `corm_tx_commit()`/`corm_tx_rollback()`/`corm_tx_free()` ownership so `CORM_AUTO_TX` cannot double-free, fixed `corm_model_to_openapi()` description buffer overflow, fixed `json_find_key()` colon/nested skipping and trailing backslash bounds, and added `\b`/`\f`/`\/` JSON unescaping
 - **Backend, model & codegen hardening**: Fixed `mysql_describe_indexes()` column indices and bounds, checked `GET_LOCK`/`RELEASE_LOCK` results and `mysql_stmt_*` attribution, added PostgreSQL `DEALLOCATE` + sequence-named SQL-keyed statement cache + schema filtering, added NULL/uninitialized struct safety in `model.c`/`query_exec.c`, propagated errors and MySQL DDL fixes in `migration.c`, fixed `corm-gen` (`BIGINT`, `TEXT`/`BLOB` struct layout, `IF NOT EXISTS`, 4-flag buffer, bare `NULL` default), and added `dialect`/`datetime`/`hash` bounds guards
-
-### Removed
-- **Arena allocators no longer shipped in the library**: `arena.c`, `pool_alloc.c`, `slab.c`, `arena_query.c`, `arena_result.c` moved out of `libcorm` (test-only via `test_arena`); the corresponding `include/corm/{arena,arena_query,arena_result,pool_alloc,slab}.h` headers are no longer installed
-
-## [0.1.0] - 2026-07-22
-- Refactored `src/query.c` (1340 lines) into three focused modules: `query.c` (builder), `query_exec.c` (exec/aggregates), `query_batch.c` (batch ops)
-- Consolidated parameter binding in PostgreSQL backend into `pg_bind_params` helper, replacing duplicate allocations with `corm_allocator` calls
-- Consolidated query execution scaffolding (`corm_exec_scaffold`) in `src/corm.c` for timing, error reporting, and logging
-- Consolidated result set memory allocation into single contiguous block allocation (`r->_data_block`) to reduce N heap allocations to 1
-- Removed misleading variadic parameter (`...`) signatures from `corm_query_where()` and `corm_query_or_where()`
-- Removed hardcoded `STATIC` from `add_library(corm)` in `CMakeLists.txt` to support `BUILD_SHARED_LIBS=ON`
-
-### Fixed
 - **Memory Allocator Consistency**: Replaced raw `calloc`/`free`/`strdup` with `corm_calloc`/`corm_free`/`corm_strdup` in `src/corm.c` and `src/model.c`
 - **SQL Injection**: Rewrote all string-formatted SQL queries in `src/migrator.c` to use parameterized queries (`corm_exec_params` and `corm_raw_params`)
 - **Placeholder Parser**: Replaced naive `strchr('?')` in `src/builder.c` with quote-aware scanner `find_next_placeholder()` to avoid treating `?` inside string literals as placeholders
@@ -146,14 +135,6 @@ All notable changes to CORM will be documented in this file.
 - Error introspection: `corm_last_error()`, `corm_err_string()`
 - Model/field lookup: `corm_find_model()`, `corm_find_field()`
 - Public headers refactored into modular headers under `include/corm/`
-
-### Changed
-- **MySQL backend**: Replaced `mysql_query()` with prepared statements (`mysql_stmt_prepare` + `mysql_stmt_bind_param`) — parameterized queries now work correctly instead of ignoring parameter values
-- **LIMIT/OFFSET**: All backends now use inline literal integers instead of PostgreSQL `$n` placeholders — avoids parameter binding mismatch and is safe since limits are never user-provided strings
-- **corm_internal.h**: Reformatted struct members one per line for readability; fixed `corm_backet_t` typo to `corm_backend_t`
-- **corm_pub.h** → modular headers: API split into `corm/types.h`, `corm/model.h`, `corm/query.h`, `corm/result.h`, `corm/config.h`, `corm/backend.h`, `corm/pool.h` under `include/corm/` — include `<corm/corm.h>` for the full API
-
-### Fixed
 - **query.c**: Fixed `corm_query_where` copy-paste bug — removed erroneous `q->op = CORM_OP_SELECT` inside where clause body
 - **query.c**: Fixed `corm_query_or_where` — removed stale `(void)condition` that ignored the condition parameter
 - **query.c**: Fixed variadic args UB in `corm_query_where` — removed broken `va_arg` usage, now requires explicit `corm_query_bind()`
@@ -170,10 +151,5 @@ All notable changes to CORM will be documented in this file.
 - **corm_open_with_config()**: Added NULL backend function pointer guard — prevents crashes when backend library unavailable
 - **All source files**: Applied clang-format LLVM style to eliminate all formatting violations caught by CI lint job
 
-## [0.1.0] - 2026-07-22
-
-### Initial Release
-- Core library: connection management, model registry, query builder
-- SQLite3 backend with full type support
-- 4 test suites: core (5), model (13), query (8), sqlite (32) = 58 tests total
-- Basic usage example
+### Removed
+- **Arena allocators no longer shipped in the library**: `arena.c`, `pool_alloc.c`, `slab.c`, `arena_query.c`, `arena_result.c` moved out of `libcorm` (test-only via `test_arena`); the corresponding `include/corm/{arena,arena_query,arena_result,pool_alloc,slab}.h` headers are no longer installed

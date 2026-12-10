@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 project(corm
-    VERSION 0.2.0
+    VERSION 0.1.0
     DESCRIPTION "C Database Adapter Layer (GORM-inspired)"
     LANGUAGES C
 )
@@ -267,7 +267,7 @@ set(CORM_SOURCES
 # ── Library ──
 add_library(corm ${CORM_SOURCES})
 # SOVERSION 0 while 0.x: any minor release may extend the ABI
-# (exec2, NOBACKEND, strbuf promotion all landed in 0.2.0).
+# (exec2, NOBACKEND, strbuf promotion all landed in 0.1.0).
 set_target_properties(corm PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 0)
 if(CORM_EXTRA_LIBS)
     target_link_libraries(corm PUBLIC ${CORM_EXTRA_LIBS})

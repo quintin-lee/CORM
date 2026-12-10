@@ -20,7 +20,7 @@
 | `include/corm/backend.h` | Append `exec2` field + contract comment |
 | `src/backend/{sqlite3,mysql,postgres}.c` | Implement `exec2` (exec + capture under caller's lock) |
 | `src/query_exec.c`, `src/query_batch.c`, `src/async.c`, `src/corm.c` | Migrate exec+getter pairs to `exec2` |
-| `CMakeLists.txt`, `CHANGELOG.md` | Version 0.1.0 → 0.2.0 + entries |
+| `CMakeLists.txt`, `CHANGELOG.md` | Version 0.1.0 + entries |
 
 ---
 
@@ -163,10 +163,10 @@ git commit -m "feat(spi): add optional exec2 for atomic exec attribution"
 
 ## Chunk C: Version + changelog (after A+B green)
 
-- [ ] **Step 1: Bump `project(corm VERSION 0.1.0` → `0.2.0` in `CMakeLists.txt:2`**
-- [ ] **Step 2: Check for other version literals** (`grep -rn "0\.1\.0" --include="*.in" --include="*.h" .`, e.g. `corm.pc.in`, `config.h`) and bump consistently
-- [ ] **Step 3: CHANGELOG `[Unreleased]` → `## [0.2.0]` with entries for strbuf promotion + exec2 + BUSY/attribution fixes if unlisted**
-- [ ] **Step 4: Rebuild + ctest 24/24, commit as `chore(release): bump to 0.2.0`**
+- [ ] **Step 1: Set `project(corm VERSION 0.1.0` in `CMakeLists.txt:2`**
+- [ ] **Step 2: Check for other version literals** (`grep -rn "0\.2\." --include="*.in" --include="*.h" .`, e.g. `corm.pc.in`, `config.h`) and align to 0.1.0
+- [ ] **Step 3: CHANGELOG → `## [0.1.0]` with entries for strbuf promotion + exec2 + BUSY/attribution fixes if unlisted**
+- [ ] **Step 4: Rebuild + ctest 28/28, commit as `chore(release): set version to 0.1.0`**
 
 ---
 

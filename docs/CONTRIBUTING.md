@@ -133,7 +133,7 @@ feat(mysql): implement prepared statement parameter binding
 docs: update ARCHITECTURE.md with result set section
 style(format): apply clang-format to entire codebase
 ci(github): add GitHub Actions CI workflow
-chore: bump version to 0.2.0
+chore: bump version to 0.1.0
 ```
 
 ### Pull Request Checklist
