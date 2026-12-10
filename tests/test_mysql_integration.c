@@ -311,6 +311,12 @@ test_mysql_simple_query(void)
         corm_close(db);
         return 0;
     }
+    (void)corm_drop_index(db, "idx_mysql_integ_comp");
+    if (corm_exec(db, "CREATE INDEX idx_mysql_integ_comp ON test_integ (name, id)") != CORM_OK) {
+        fprintf(stderr, "MySQL composite CREATE INDEX failed: %s\n", corm_get_error(db)->message);
+        corm_close(db);
+        return 0;
+    }
     corm_index_info_t* my_idxs = NULL;
     int                my_idx_cnt = 0;
     if (my_be->describe_indexes(db, "test_integ", &my_idxs, &my_idx_cnt) != CORM_OK) {
@@ -318,19 +324,34 @@ test_mysql_simple_query(void)
         return 0;
     }
     int found_my_idx = 0;
+    int found_my_comp = 0;
     for (int i = 0; i < my_idx_cnt; i++) {
-        if (my_idxs[i].name && strcmp(my_idxs[i].name, "idx_mysql_integ_name") == 0) {
+        if (my_idxs[i].name && strcmp(my_idxs[i].name, "idx_mysql_integ_name") == 0 &&
+            my_idxs[i].column && strcmp(my_idxs[i].column, "name") == 0 &&
+            my_idxs[i].column_count == 1 && my_idxs[i].columns &&
+            strcmp(my_idxs[i].columns[0], "name") == 0 && my_idxs[i].unique == 0) {
             found_my_idx = 1;
-            break;
+        }
+        if (my_idxs[i].name && strcmp(my_idxs[i].name, "idx_mysql_integ_comp") == 0 &&
+            my_idxs[i].column && strcmp(my_idxs[i].column, "name") == 0 &&
+            my_idxs[i].column_count == 2 && my_idxs[i].columns &&
+            strcmp(my_idxs[i].columns[0], "name") == 0 &&
+            strcmp(my_idxs[i].columns[1], "id") == 0 && my_idxs[i].unique == 0) {
+            found_my_comp = 1;
         }
     }
     corm_index_info_free(my_idxs, my_idx_cnt);
-    if (!found_my_idx) {
-        fprintf(stderr, "MySQL describe_indexes did not report idx_mysql_integ_name\n");
+    if (!found_my_idx || !found_my_comp) {
+        fprintf(stderr,
+                "MySQL describe_indexes incomplete: name=%d comp=%d\n",
+                found_my_idx,
+                found_my_comp);
+        (void)corm_drop_index(db, "idx_mysql_integ_comp");
         corm_close(db);
         return 0;
     }
-    if (corm_drop_index(db, "idx_mysql_integ_name") != CORM_OK ||
+    if (corm_drop_index(db, "idx_mysql_integ_comp") != CORM_OK ||
+        corm_drop_index(db, "idx_mysql_integ_name") != CORM_OK ||
         corm_drop_index(db, "idx_mysql_integ_name") != CORM_ERR_NOTFOUND) {
         fprintf(stderr, "MySQL drop_index check failed\n");
         corm_close(db);

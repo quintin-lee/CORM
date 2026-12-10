@@ -77,6 +77,49 @@ corm_index_info_free(corm_index_info_t* info, int count)
     for (int i = 0; i < count; i++) {
         corm_free(info[i].name);
         corm_free(info[i].column);
+        if (info[i].columns) {
+            for (int j = 0; j < info[i].column_count; j++) {
+                corm_free(info[i].columns[j]);
+            }
+            corm_free(info[i].columns);
+        }
     }
     corm_free(info);
+}
+
+corm_err_t
+corm_index_info_add_column(corm_index_info_t* info, const char* col)
+{
+    if (!info) {
+        return CORM_ERR_NULL;
+    }
+    if (!col || !col[0]) {
+        return CORM_OK;
+    }
+    if (info->column_count < 0 || info->column_count >= INT_MAX) {
+        return CORM_ERR_BOUNDS;
+    }
+    size_t next_cnt = (size_t)info->column_count + 1;
+    if (next_cnt > SIZE_MAX / sizeof(char*)) {
+        return CORM_ERR_BOUNDS;
+    }
+    char** cols = (char**)corm_realloc(info->columns, next_cnt * sizeof(char*));
+    if (!cols) {
+        return CORM_ERR_NOMEM;
+    }
+    info->columns = cols;
+
+    char* dup = corm_strdup(col);
+    if (!dup) {
+        return CORM_ERR_NOMEM;
+    }
+    info->columns[info->column_count++] = dup;
+
+    if (!info->column) {
+        info->column = corm_strdup(col);
+        if (!info->column) {
+            return CORM_ERR_NOMEM;
+        }
+    }
+    return CORM_OK;
 }

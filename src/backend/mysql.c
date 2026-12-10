@@ -1605,19 +1605,42 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
     return CORM_OK;
 }
 
-static int
-mysql_cmp_index_info(const void* a, const void* b)
+typedef struct {
+    char* key_name;
+    char* col_name;
+    int   seq;
+    int   unique;
+} mysql_idx_row_t;
+
+static void
+mysql_idx_rows_free(mysql_idx_row_t* rows, int count)
 {
-    const corm_index_info_t* ia = (const corm_index_info_t*)a;
-    const corm_index_info_t* ib = (const corm_index_info_t*)b;
-    const char*              na = ia->name ? ia->name : "";
-    const char*              nb = ib->name ? ib->name : "";
-    int                      c = strcmp(na, nb);
+    if (!rows) {
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        corm_free(rows[i].key_name);
+        corm_free(rows[i].col_name);
+    }
+    corm_free(rows);
+}
+
+static int
+mysql_cmp_idx_row(const void* a, const void* b)
+{
+    const mysql_idx_row_t* ra = (const mysql_idx_row_t*)a;
+    const mysql_idx_row_t* rb = (const mysql_idx_row_t*)b;
+    const char*            na = ra->key_name ? ra->key_name : "";
+    const char*            nb = rb->key_name ? rb->key_name : "";
+    int                    c = strcmp(na, nb);
     if (c != 0) {
         return c;
     }
-    const char* ca = ia->column ? ia->column : "";
-    const char* cb = ib->column ? ib->column : "";
+    if (ra->seq != rb->seq) {
+        return (ra->seq < rb->seq) ? -1 : 1;
+    }
+    const char* ca = ra->col_name ? ra->col_name : "";
+    const char* cb = rb->col_name ? rb->col_name : "";
     return strcmp(ca, cb);
 }
 
@@ -1627,6 +1650,9 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
     if (!db || !table_name || !out || !count) {
         return CORM_ERR_NULL;
     }
+    *out = NULL;
+    *count = 0;
+
     MYSQL* handle = (MYSQL*)db->conn;
     if (!handle) {
         return CORM_ERR_BACKEND;
@@ -1660,70 +1686,108 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
             corm_set_err_msg(db, "%s", mysql_error(handle));
             return CORM_ERR_BACKEND;
         }
-        *out = NULL;
-        *count = 0;
         return CORM_OK;
     }
 
-    int cap = 32;
-    *out = (corm_index_info_t*)corm_calloc((size_t)cap, sizeof(corm_index_info_t));
-    if (!*out) {
+    if (mysql_num_fields(mysql_res) < 5) {
+        mysql_free_result(mysql_res);
+        return CORM_ERR_BACKEND;
+    }
+
+    int              row_cap = 32;
+    int              row_cnt = 0;
+    mysql_idx_row_t* rows = (mysql_idx_row_t*)corm_calloc((size_t)row_cap, sizeof(mysql_idx_row_t));
+    if (!rows) {
         mysql_free_result(mysql_res);
         return CORM_ERR_NOMEM;
     }
-    int n = 0;
 
     /* SHOW INDEX columns: 0=Table, 1=Non_unique, 2=Key_name, 3=Seq_in_index, 4=Column_name */
     MYSQL_ROW row;
     while ((row = mysql_fetch_row(mysql_res))) {
-        int seq = row[3] ? atoi(row[3]) : 0;
-        if (seq != 1) {
-            continue;
-        }
-
-        if (n >= cap) {
-            if (cap > INT_MAX / 2) {
-                corm_index_info_free(*out, n);
-                *out = NULL;
+        if (row_cnt >= row_cap) {
+            if (row_cap > INT_MAX / 2) {
+                mysql_idx_rows_free(rows, row_cnt);
                 mysql_free_result(mysql_res);
                 return CORM_ERR_BOUNDS;
             }
-            cap *= 2;
-            corm_index_info_t* tmp =
-                (corm_index_info_t*)corm_realloc(*out, (size_t)cap * sizeof(corm_index_info_t));
+            row_cap *= 2;
+            mysql_idx_row_t* tmp =
+                (mysql_idx_row_t*)corm_realloc(rows, (size_t)row_cap * sizeof(mysql_idx_row_t));
             if (!tmp) {
-                corm_index_info_free(*out, n);
-                *out = NULL;
+                mysql_idx_rows_free(rows, row_cnt);
                 mysql_free_result(mysql_res);
                 return CORM_ERR_NOMEM;
             }
-            *out = tmp;
+            rows = tmp;
         }
 
-        corm_index_info_t* info = &(*out)[n++];
-        info->name = row[2] ? corm_strdup(row[2]) : NULL;
-        info->column = row[4] ? corm_strdup(row[4]) : NULL;
-        info->unique = (row[1] && strcmp(row[1], "0") == 0) ? 1 : 0;
-        if ((row[2] && !info->name) || (row[4] && !info->column)) {
-            corm_index_info_free(*out, n);
-            *out = NULL;
+        mysql_idx_row_t* r = &rows[row_cnt++];
+        memset(r, 0, sizeof(*r));
+        r->key_name = corm_strdup(row[2] ? row[2] : "");
+        r->col_name = (row[4] && row[4][0]) ? corm_strdup(row[4]) : NULL;
+        r->seq = row[3] ? atoi(row[3]) : 0;
+        r->unique = (row[1] && strcmp(row[1], "0") == 0) ? 1 : 0;
+        if (!r->key_name || ((row[4] && row[4][0]) && !r->col_name)) {
+            mysql_idx_rows_free(rows, row_cnt);
             mysql_free_result(mysql_res);
             return CORM_ERR_NOMEM;
         }
     }
     if (mysql_errno(handle) != 0) {
         corm_set_err_msg(db, "%s", mysql_error(handle));
-        corm_index_info_free(*out, n);
-        *out = NULL;
+        mysql_idx_rows_free(rows, row_cnt);
         mysql_free_result(mysql_res);
         return CORM_ERR_BACKEND;
     }
-
     mysql_free_result(mysql_res);
-    if (n > 1) {
-        qsort(*out, (size_t)n, sizeof(corm_index_info_t), mysql_cmp_index_info);
+
+    if (row_cnt == 0) {
+        mysql_idx_rows_free(rows, row_cnt);
+        return CORM_OK;
     }
-    *count = n;
+
+    if (row_cnt > 1) {
+        qsort(rows, (size_t)row_cnt, sizeof(mysql_idx_row_t), mysql_cmp_idx_row);
+    }
+
+    int unique_cnt = 0;
+    for (int i = 0; i < row_cnt; i++) {
+        if (i == 0 || strcmp(rows[i].key_name, rows[i - 1].key_name) != 0) {
+            unique_cnt++;
+        }
+    }
+
+    corm_index_info_t* infos =
+        (corm_index_info_t*)corm_calloc((size_t)unique_cnt, sizeof(corm_index_info_t));
+    if (!infos) {
+        mysql_idx_rows_free(rows, row_cnt);
+        return CORM_ERR_NOMEM;
+    }
+
+    int cur = -1;
+    for (int i = 0; i < row_cnt; i++) {
+        if (i == 0 || strcmp(rows[i].key_name, rows[i - 1].key_name) != 0) {
+            cur++;
+            infos[cur].name = corm_strdup(rows[i].key_name);
+            if (!infos[cur].name) {
+                corm_index_info_free(infos, cur + 1);
+                mysql_idx_rows_free(rows, row_cnt);
+                return CORM_ERR_NOMEM;
+            }
+            infos[cur].unique = rows[i].unique;
+        }
+        corm_err_t aerr = corm_index_info_add_column(&infos[cur], rows[i].col_name);
+        if (aerr != CORM_OK) {
+            corm_index_info_free(infos, cur + 1);
+            mysql_idx_rows_free(rows, row_cnt);
+            return aerr;
+        }
+    }
+
+    mysql_idx_rows_free(rows, row_cnt);
+    *out = infos;
+    *count = unique_cnt;
     return CORM_OK;
 }
 

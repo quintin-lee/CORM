@@ -923,10 +923,18 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
             *out = tmp;
         }
         corm_index_info_t* info = &(*out)[n++];
-        const char*        idx_name = (const char*)sqlite3_column_text(stmt, 0);
-        info->name = idx_name ? corm_strdup(idx_name) : NULL;
+        memset(info, 0, sizeof(*info));
+        const char* idx_name = (const char*)sqlite3_column_text(stmt, 0);
+        if (idx_name) {
+            info->name = corm_strdup(idx_name);
+            if (!info->name) {
+                sqlite3_finalize(stmt);
+                corm_index_info_free(*out, n);
+                *out = NULL;
+                return CORM_ERR_NOMEM;
+            }
+        }
         info->unique = sqlite3_column_int(stmt, 1);
-        info->column = NULL;
     }
     sqlite3_finalize(stmt);
     if (step_rc != SQLITE_DONE) {
@@ -935,7 +943,14 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
         return CORM_ERR_BACKEND;
     }
 
-    /* Step 2: get column for each index */
+    if (n == 0) {
+        corm_index_info_free(*out, 0);
+        *out = NULL;
+        *count = 0;
+        return CORM_OK;
+    }
+
+    /* Step 2: get all columns for each index in key sequence order */
     for (int i = 0; i < n; i++) {
         if (!(*out)[i].name) {
             continue;
@@ -956,19 +971,18 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
             return CORM_ERR_BACKEND;
         }
         sqlite3_free(idx_sql);
-        int idx_rc = sqlite3_step(stmt);
-        if (idx_rc == SQLITE_ROW) {
+        int idx_rc;
+        while ((idx_rc = sqlite3_step(stmt)) == SQLITE_ROW) {
             const char* col = (const char*)sqlite3_column_text(stmt, 0);
-            if (col) {
-                (*out)[i].column = corm_strdup(col);
-                if (!(*out)[i].column) {
-                    sqlite3_finalize(stmt);
-                    corm_index_info_free(*out, n);
-                    *out = NULL;
-                    return CORM_ERR_NOMEM;
-                }
+            corm_err_t  aerr = corm_index_info_add_column(&(*out)[i], col);
+            if (aerr != CORM_OK) {
+                sqlite3_finalize(stmt);
+                corm_index_info_free(*out, n);
+                *out = NULL;
+                return aerr;
             }
-        } else if (idx_rc != SQLITE_DONE) {
+        }
+        if (idx_rc != SQLITE_DONE) {
             sqlite3_finalize(stmt);
             corm_index_info_free(*out, n);
             *out = NULL;

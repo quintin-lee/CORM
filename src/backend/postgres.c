@@ -1235,25 +1235,30 @@ pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out,
     if (!db || !table_name || !out || !count) {
         return CORM_ERR_NULL;
     }
+    *out = NULL;
+    *count = 0;
+
     pg_conn_t* pconn = (pg_conn_t*)db->conn;
     PGconn*    handle = pconn ? pconn->conn : NULL;
     if (!handle) {
         return CORM_ERR_BACKEND;
     }
 
-    const char* sql = "SELECT DISTINCT ON (i.relname) "
-                      "  i.relname AS index_name,"
-                      "  a.attname AS column_name,"
-                      "  ix.indisunique AS unique "
-                      "FROM pg_class t "
-                      "JOIN pg_index ix ON t.oid = ix.indrelid "
-                      "JOIN pg_class i ON i.oid = ix.indexrelid "
-                      "JOIN pg_attribute a ON a.attrelid = t.oid "
-                      "  AND a.attnum = ANY(ix.indkey) "
-                      "WHERE t.relname = $1 "
-                      "  AND pg_table_is_visible(t.oid) "
-                      "  AND a.attnum > 0 "
-                      "ORDER BY i.relname ASC, a.attnum ASC";
+    const char* sql =
+        "SELECT "
+        "  i.relname AS index_name,"
+        "  a.attname AS column_name,"
+        "  ix.indisunique AS unique "
+        "FROM pg_class t "
+        "JOIN pg_index ix ON t.oid = ix.indrelid "
+        "JOIN pg_class i ON i.oid = ix.indexrelid "
+        "LEFT JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true "
+        "LEFT JOIN pg_attribute a ON a.attrelid = t.oid "
+        "  AND a.attnum = k.attnum "
+        "  AND a.attnum > 0 "
+        "WHERE t.relname = $1 "
+        "  AND pg_table_is_visible(t.oid) "
+        "ORDER BY i.relname ASC, k.ord ASC";
 
     const char* param_values[1] = {table_name};
     PGresult*   pgres = PQexecParams(handle, sql, 1, NULL, param_values, NULL, NULL, 0);
@@ -1266,30 +1271,52 @@ pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out,
         return CORM_ERR_BACKEND;
     }
 
-    int n = PQntuples(pgres);
-    *out = (corm_index_info_t*)corm_calloc((size_t)(n > 0 ? n : 0), sizeof(corm_index_info_t));
-    if (!*out && n > 0) {
+    int nrows = PQntuples(pgres);
+    if (nrows == 0) {
+        PQclear(pgres);
+        return CORM_OK;
+    }
+
+    int unique_cnt = 0;
+    for (int r = 0; r < nrows; r++) {
+        const char* iname = PQgetvalue(pgres, r, 0);
+        if (r == 0 || strcmp(iname, PQgetvalue(pgres, r - 1, 0)) != 0) {
+            unique_cnt++;
+        }
+    }
+
+    corm_index_info_t* infos =
+        (corm_index_info_t*)corm_calloc((size_t)unique_cnt, sizeof(corm_index_info_t));
+    if (!infos) {
         PQclear(pgres);
         return CORM_ERR_NOMEM;
     }
 
-    for (int i = 0; i < n; i++) {
-        corm_index_info_t* info = &(*out)[i];
-        const char*        iname = PQgetvalue(pgres, i, 0);
-        const char*        cname = PQgetvalue(pgres, i, 1);
-        info->name = iname ? corm_strdup(iname) : NULL;
-        info->column = cname ? corm_strdup(cname) : NULL;
-        info->unique = (PQgetvalue(pgres, i, 2)[0] == 't') ? 1 : 0;
-        if ((iname && !info->name) || (cname && !info->column)) {
-            corm_index_info_free(*out, i + 1);
-            *out = NULL;
+    int cur = -1;
+    for (int r = 0; r < nrows; r++) {
+        const char* iname = PQgetvalue(pgres, r, 0);
+        const char* cname = PQgetisnull(pgres, r, 1) ? NULL : PQgetvalue(pgres, r, 1);
+        if (r == 0 || strcmp(iname, PQgetvalue(pgres, r - 1, 0)) != 0) {
+            cur++;
+            infos[cur].name = corm_strdup(iname ? iname : "");
+            if (!infos[cur].name) {
+                corm_index_info_free(infos, cur + 1);
+                PQclear(pgres);
+                return CORM_ERR_NOMEM;
+            }
+            infos[cur].unique = (PQgetvalue(pgres, r, 2)[0] == 't') ? 1 : 0;
+        }
+        corm_err_t aerr = corm_index_info_add_column(&infos[cur], cname);
+        if (aerr != CORM_OK) {
+            corm_index_info_free(infos, cur + 1);
             PQclear(pgres);
-            return CORM_ERR_NOMEM;
+            return aerr;
         }
     }
 
     PQclear(pgres);
-    *count = n;
+    *out = infos;
+    *count = unique_cnt;
     return CORM_OK;
 }
 

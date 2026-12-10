@@ -760,10 +760,80 @@ test_prod24_dialect_failclosed_and_mysql_drop_index(void)
         .primary_key = &p24_comp_f[0],
     };
 
-    /* Composite PK + AUTOINCREMENT fails cleanly on SQLite */
+    /* Composite PK + AUTOINCREMENT now works natively on SQLite via trigger */
     corm_t* sdb = NULL;
     assert(corm_open("sqlite3://:memory:", &sdb) == CORM_OK);
-    assert(corm_auto_migrate(sdb, (corm_model_t*[]){&p24_comp_m}, 1) == CORM_ERR_UNSUPPORTED);
+    assert(corm_auto_migrate(sdb, (corm_model_t*[]){&p24_comp_m}, 1) == CORM_OK);
+    /* Second auto_migrate is idempotent */
+    assert(corm_auto_migrate(sdb, (corm_model_t*[]){&p24_comp_m}, 1) == CORM_OK);
+
+    P24Comp r1 = {.a = 0, .b = 10, .tag = "first"};
+    int64_t id1 = 0;
+    assert(corm_create_one(sdb, &p24_comp_m, &r1, &id1) == CORM_OK);
+    assert(id1 == 1 && r1.a == 1);
+
+    P24Comp r2 = {.a = 0, .b = 10, .tag = "second"};
+    int64_t id2 = 0;
+    assert(corm_create_one(sdb, &p24_comp_m, &r2, &id2) == CORM_OK);
+    assert(id2 == 2 && r2.a == 2);
+
+    P24Comp batch[2] = {
+        {.a = 0, .b = 10, .tag = "third" },
+        {.a = 0, .b = 10, .tag = "fourth"},
+    };
+    int inserted = 0;
+    assert(corm_create_batch(sdb, &p24_comp_m, batch, 2, 10, &inserted) == CORM_OK);
+    assert(inserted == 2);
+
+    corm_result_t* comp_res = NULL;
+    assert(corm_raw(sdb, "SELECT a, b, tag FROM p24_tbl ORDER BY a ASC", &comp_res) == CORM_OK);
+    assert(comp_res && comp_res->row_count == 4);
+    for (int i = 0; i < 4; i++) {
+        assert(corm_result_int(comp_res, i, 0) == i + 1);
+        assert(corm_result_int(comp_res, i, 1) == 10);
+    }
+    corm_result_release(comp_res);
+
+    /* Composite PK uniqueness still enforced */
+    assert(corm_exec(sdb, "INSERT INTO p24_tbl (a, b, tag) VALUES (1, 10, 'dup')") == CORM_ERR_DUP);
+
+    /* Composite PK with NOT NULL + AUTOINC succeeds when omitted on insert */
+    static corm_field_t p24_comp_nn_f[] = {
+        CORM_FIELD(P24Comp,
+                   a,
+                   CORM_INT64,
+                   CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC | CORM_FLAG_NOT_NULL,
+                   NULL),
+        CORM_FIELD(P24Comp, b, CORM_INT64, CORM_FLAG_PRIMARY | CORM_FLAG_NOT_NULL, NULL),
+        CORM_FIELD(P24Comp, tag, CORM_STRING, 0, NULL),
+    };
+    static corm_model_t p24_comp_nn_m = {
+        .table_name = "p24_tbl_nn",
+        .struct_size = sizeof(P24Comp),
+        .fields = p24_comp_nn_f,
+        .field_count = 3,
+        .primary_key = &p24_comp_nn_f[0],
+    };
+    assert(corm_auto_migrate(sdb, (corm_model_t*[]){&p24_comp_nn_m}, 1) == CORM_OK);
+    P24Comp rnn = {.a = 0, .b = 20, .tag = "nn"};
+    int64_t id_nn = 0;
+    assert(corm_create_one(sdb, &p24_comp_nn_m, &rnn, &id_nn) == CORM_OK);
+    assert(id_nn == 1 && rnn.a == 1);
+
+    /* Multiple AUTOINC columns on one SQLite table still fail closed */
+    static corm_field_t p24_two_auto_f[] = {
+        CORM_FIELD(P24Comp, a, CORM_INT64, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+        CORM_FIELD(P24Comp, b, CORM_INT64, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+        CORM_FIELD(P24Comp, tag, CORM_STRING, 0, NULL),
+    };
+    static corm_model_t p24_two_auto_m = {
+        .table_name = "p24_tbl_two_auto",
+        .struct_size = sizeof(P24Comp),
+        .fields = p24_two_auto_f,
+        .field_count = 3,
+        .primary_key = &p24_two_auto_f[0],
+    };
+    assert(corm_auto_migrate(sdb, (corm_model_t*[]){&p24_two_auto_m}, 1) == CORM_ERR_UNSUPPORTED);
     corm_close(sdb);
 
     /* Mock PG backend: composite PK + INT64 AUTOINC omits inline PRIMARY KEY & uses BIGSERIAL */

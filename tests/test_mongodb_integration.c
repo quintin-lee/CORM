@@ -78,9 +78,15 @@ run_mongo_core_suite(void)
     int found_custom = 0, found_model_idx = 0;
     for (int i = 0; i < idx_cnt; i++) {
         if (idxs[i].name && strcmp(idxs[i].name, "idx_integ_score") == 0) {
+            assert(idxs[i].column && strcmp(idxs[i].column, "score") == 0);
+            assert(idxs[i].column_count == 1 && idxs[i].columns != NULL);
+            assert(idxs[i].columns[0] && strcmp(idxs[i].columns[0], "score") == 0);
             found_custom = 1;
         }
         if (idxs[i].name && strcmp(idxs[i].name, "uidx_corm_integ_items_code") == 0) {
+            assert(idxs[i].column && strcmp(idxs[i].column, "code") == 0);
+            assert(idxs[i].column_count == 1 && idxs[i].columns != NULL);
+            assert(idxs[i].columns[0] && strcmp(idxs[i].columns[0], "code") == 0);
             found_model_idx = 1;
         }
     }

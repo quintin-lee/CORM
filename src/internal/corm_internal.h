@@ -853,4 +853,7 @@ corm_ascii_strncasecmp(const char* a, const char* b, size_t n)
 
 void corm_result_free_dt_cache(corm_result_t* r);
 
+/** Append a column name to an index descriptor, setting leading `column` if NULL. */
+corm_err_t corm_index_info_add_column(corm_index_info_t* info, const char* col);
+
 #endif

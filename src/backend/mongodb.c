@@ -2151,8 +2151,9 @@ mongo_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
             list = tmp;
         }
 
+        memset(&list[n], 0, sizeof(list[n]));
+
         const char* idx_name = "";
-        const char* col_name = "";
         int         is_unique = 0;
 
         bson_iter_t it;
@@ -2161,8 +2162,16 @@ mongo_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
         }
         if (bson_iter_init_find(&it, doc, "key") && BSON_ITER_HOLDS_DOCUMENT(&it)) {
             bson_iter_t kit;
-            if (bson_iter_recurse(&it, &kit) && bson_iter_next(&kit)) {
-                col_name = bson_iter_key(&kit);
+            if (bson_iter_recurse(&it, &kit)) {
+                while (bson_iter_next(&kit)) {
+                    corm_err_t aerr = corm_index_info_add_column(&list[n], bson_iter_key(&kit));
+                    if (aerr != CORM_OK) {
+                        corm_index_info_free(list, n + 1);
+                        mongoc_cursor_destroy(cursor);
+                        mongoc_collection_destroy(coll);
+                        return aerr;
+                    }
+                }
             }
         }
         if (bson_iter_init_find(&it, doc, "unique") && BSON_ITER_HOLDS_BOOL(&it)) {
@@ -2172,9 +2181,8 @@ mongo_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
         }
 
         list[n].name = corm_strdup(idx_name);
-        list[n].column = corm_strdup(col_name);
         list[n].unique = is_unique;
-        if (!list[n].name || !list[n].column) {
+        if (!list[n].name) {
             corm_index_info_free(list, n + 1);
             mongoc_cursor_destroy(cursor);
             mongoc_collection_destroy(coll);

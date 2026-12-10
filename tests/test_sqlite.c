@@ -512,17 +512,27 @@ test_sqlite_escape_and_describe_indexes_deterministic(void)
     assert(corm_exec(db, "CREATE UNIQUE INDEX idx_m ON idx_t(b)") == CORM_OK);
     assert(corm_exec(db, "CREATE INDEX idx_a ON idx_t(c)") == CORM_OK);
     assert(corm_exec(db, "CREATE INDEX idx_comp ON idx_t(c, a)") == CORM_OK);
+    assert(corm_exec(db, "CREATE INDEX idx_tri ON idx_t(b, c, a)") == CORM_OK);
 
     corm_index_info_t* idxs = NULL;
     int                cnt = 0;
     assert(bt->describe_indexes(db, "idx_t", &idxs, &cnt) == CORM_OK);
-    assert(cnt == 4);
+    assert(cnt == 5);
     assert(strcmp(idxs[0].name, "idx_a") == 0 && strcmp(idxs[0].column, "c") == 0 &&
-           idxs[0].unique == 0);
-    assert(strcmp(idxs[1].name, "idx_comp") == 0 && strcmp(idxs[1].column, "c") == 0);
+           idxs[0].unique == 0 && idxs[0].column_count == 1 && idxs[0].columns != NULL &&
+           strcmp(idxs[0].columns[0], "c") == 0);
+    assert(strcmp(idxs[1].name, "idx_comp") == 0 && strcmp(idxs[1].column, "c") == 0 &&
+           idxs[1].column_count == 2 && idxs[1].columns != NULL &&
+           strcmp(idxs[1].columns[0], "c") == 0 && strcmp(idxs[1].columns[1], "a") == 0);
     assert(strcmp(idxs[2].name, "idx_m") == 0 && strcmp(idxs[2].column, "b") == 0 &&
-           idxs[2].unique == 1);
-    assert(strcmp(idxs[3].name, "idx_z") == 0 && strcmp(idxs[3].column, "a") == 0);
+           idxs[2].unique == 1 && idxs[2].column_count == 1 && idxs[2].columns != NULL &&
+           strcmp(idxs[2].columns[0], "b") == 0);
+    assert(strcmp(idxs[3].name, "idx_tri") == 0 && strcmp(idxs[3].column, "b") == 0 &&
+           idxs[3].column_count == 3 && idxs[3].columns != NULL &&
+           strcmp(idxs[3].columns[0], "b") == 0 && strcmp(idxs[3].columns[1], "c") == 0 &&
+           strcmp(idxs[3].columns[2], "a") == 0);
+    assert(strcmp(idxs[4].name, "idx_z") == 0 && strcmp(idxs[4].column, "a") == 0 &&
+           idxs[4].column_count == 1);
     corm_index_info_free(idxs, cnt);
 
     corm_close(db);

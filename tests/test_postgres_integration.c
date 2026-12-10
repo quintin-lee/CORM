@@ -171,6 +171,13 @@ test_pg_simple_query(void)
         corm_close(db);
         return 0;
     }
+    if (corm_exec(db, "CREATE INDEX IF NOT EXISTS idx_pg_integ_comp ON test_integ (name, id)") !=
+        CORM_OK) {
+        fprintf(
+            stderr, "PostgreSQL composite CREATE INDEX failed: %s\n", corm_get_error(db)->message);
+        corm_close(db);
+        return 0;
+    }
     corm_index_info_t* pg_idxs = NULL;
     int                pg_idx_cnt = 0;
     if (pg_be->describe_indexes(db, "test_integ", &pg_idxs, &pg_idx_cnt) != CORM_OK) {
@@ -178,14 +185,25 @@ test_pg_simple_query(void)
         return 0;
     }
     int found_pg_idx = 0;
+    int found_pg_comp = 0;
     for (int i = 0; i < pg_idx_cnt; i++) {
-        if (pg_idxs[i].name && strcmp(pg_idxs[i].name, "idx_pg_integ_name") == 0) {
+        if (pg_idxs[i].name && strcmp(pg_idxs[i].name, "idx_pg_integ_name") == 0 &&
+            pg_idxs[i].column && strcmp(pg_idxs[i].column, "name") == 0 &&
+            pg_idxs[i].column_count == 1 && pg_idxs[i].columns &&
+            strcmp(pg_idxs[i].columns[0], "name") == 0) {
             found_pg_idx = 1;
-            break;
+        }
+        if (pg_idxs[i].name && strcmp(pg_idxs[i].name, "idx_pg_integ_comp") == 0 &&
+            pg_idxs[i].column && strcmp(pg_idxs[i].column, "name") == 0 &&
+            pg_idxs[i].column_count == 2 && pg_idxs[i].columns &&
+            strcmp(pg_idxs[i].columns[0], "name") == 0 &&
+            strcmp(pg_idxs[i].columns[1], "id") == 0) {
+            found_pg_comp = 1;
         }
     }
     corm_index_info_free(pg_idxs, pg_idx_cnt);
-    if (!found_pg_idx || corm_drop_index(db, "idx_pg_integ_name") != CORM_OK) {
+    if (!found_pg_idx || !found_pg_comp || corm_drop_index(db, "idx_pg_integ_comp") != CORM_OK ||
+        corm_drop_index(db, "idx_pg_integ_name") != CORM_OK) {
         fprintf(stderr, "PostgreSQL index lifecycle check failed\n");
         corm_close(db);
         return 0;
