@@ -255,8 +255,8 @@ mongo_append_session_opt(mongo_conn_t* mc, bson_t* opts, corm_t* db)
 static bool
 mongo_append_max_time_opt(const corm_t* db, bson_t* opts)
 {
-    if (db && db->timeout_ms > 0) {
-        return bson_append_int64(opts, "maxTimeMS", -1, db->timeout_ms);
+    if (db && db->config.timeout_ms > 0) {
+        return bson_append_int64(opts, "maxTimeMS", -1, db->config.timeout_ms);
     }
     return true;
 }
@@ -273,8 +273,9 @@ mongo_open(corm_t* db, const char* dsn)
         return CORM_ERR_CONN;
     }
 
-    if (db && db->timeout_ms > 0) {
-        int32_t tms = db->timeout_ms > INT32_MAX ? INT32_MAX : (int32_t)db->timeout_ms;
+    if (db && db->config.timeout_ms > 0) {
+        int64_t raw_tms = db->config.timeout_ms;
+        int32_t tms = raw_tms > INT32_MAX ? INT32_MAX : (int32_t)raw_tms;
         if (!mongoc_uri_set_option_as_int32(uri, MONGOC_URI_CONNECTTIMEOUTMS, tms) ||
             !mongoc_uri_set_option_as_int32(uri, MONGOC_URI_SOCKETTIMEOUTMS, tms) ||
             !mongoc_uri_set_option_as_int32(uri, MONGOC_URI_SERVERSELECTIONTIMEOUTMS, tms)) {
