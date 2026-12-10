@@ -114,13 +114,17 @@ main(void)
         system("rm -rf /tmp/cg_t1");
         ASSERT(run_gen(sql, "/tmp/cg_t1", NULL) == 0, "gen failed");
         char* h = read_file("/tmp/cg_t1/items.h");
-        ASSERT(h != NULL, "items.h missing");
-        if (h != NULL) {
-            ASSERT(strstr(h, "CORM_FIELD(Items, id, CORM_INT") != NULL, "missing CORM_INT for id");
-            ASSERT(strstr(h, "CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC") != NULL,
+        char* c = read_file("/tmp/cg_t1/items.c");
+        ASSERT(h != NULL && c != NULL, "items.h/c missing");
+        if (h != NULL && c != NULL) {
+            ASSERT(strstr(h, "extern corm_field_t Items_fields[];") != NULL,
+                   "missing extern Items_fields in header");
+            ASSERT(strstr(c, "CORM_FIELD(Items, id, CORM_INT") != NULL, "missing CORM_INT for id");
+            ASSERT(strstr(c, "CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC") != NULL,
                    "missing PK|AUTOINC flags");
         }
         free(h);
+        free(c);
         printf("PASS\n");
     }
 
@@ -130,14 +134,14 @@ main(void)
             "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL);\n";
         system("rm -rf /tmp/cg_t2");
         ASSERT(run_gen(sql, "/tmp/cg_t2", NULL) == 0, "gen failed");
-        char* h = read_file("/tmp/cg_t2/users.h");
-        ASSERT(h != NULL, "users.h missing");
-        if (h != NULL) {
-            ASSERT(strstr(h, "CORM_FIELD(Users, email, CORM_TEXT") != NULL,
+        char* c = read_file("/tmp/cg_t2/users.c");
+        ASSERT(c != NULL, "users.c missing");
+        if (c != NULL) {
+            ASSERT(strstr(c, "CORM_FIELD(Users, email, CORM_TEXT") != NULL,
                    "missing CORM_TEXT for email");
-            ASSERT(strstr(h, "CORM_FLAG_NOT_NULL") != NULL, "missing NOT NULL flag");
+            ASSERT(strstr(c, "CORM_FLAG_NOT_NULL") != NULL, "missing NOT NULL flag");
         }
-        free(h);
+        free(c);
         printf("PASS\n");
     }
 
@@ -147,12 +151,12 @@ main(void)
                           "NOT NULL DEFAULT 'pending');\n";
         system("rm -rf /tmp/cg_t3");
         ASSERT(run_gen(sql, "/tmp/cg_t3", NULL) == 0, "gen failed");
-        char* h = read_file("/tmp/cg_t3/orders.h");
-        ASSERT(h != NULL, "orders.h missing");
-        if (h != NULL) {
-            ASSERT(strstr(h, "\"'pending'\"") != NULL, "missing quoted string default");
+        char* c = read_file("/tmp/cg_t3/orders.c");
+        ASSERT(c != NULL, "orders.c missing");
+        if (c != NULL) {
+            ASSERT(strstr(c, "\"'pending'\"") != NULL, "missing quoted string default");
         }
-        free(h);
+        free(c);
         printf("PASS\n");
     }
 
@@ -162,12 +166,12 @@ main(void)
                           "BOOLEAN DEFAULT 1);\n";
         system("rm -rf /tmp/cg_t4");
         ASSERT(run_gen(sql, "/tmp/cg_t4", NULL) == 0, "gen failed");
-        char* h = read_file("/tmp/cg_t4/flags.h");
-        ASSERT(h != NULL, "flags.h missing");
-        if (h != NULL) {
-            ASSERT(strstr(h, "\"1\"") != NULL, "missing numeric default");
+        char* c = read_file("/tmp/cg_t4/flags.c");
+        ASSERT(c != NULL, "flags.c missing");
+        if (c != NULL) {
+            ASSERT(strstr(c, "\"1\"") != NULL, "missing numeric default");
         }
-        free(h);
+        free(c);
         printf("PASS\n");
     }
 
@@ -178,12 +182,14 @@ main(void)
         system("rm -rf /tmp/cg_t5");
         ASSERT(run_gen(sql, "/tmp/cg_t5", NULL) == 0, "gen failed");
         char* h = read_file("/tmp/cg_t5/prices.h");
-        ASSERT(h != NULL, "prices.h missing");
-        if (h != NULL) {
+        char* c = read_file("/tmp/cg_t5/prices.c");
+        ASSERT(h != NULL && c != NULL, "prices.h/c missing");
+        if (h != NULL && c != NULL) {
             ASSERT(strstr(h, "double") != NULL, "missing double type");
-            ASSERT(strstr(h, "CORM_DOUBLE") != NULL, "missing CORM_DOUBLE");
+            ASSERT(strstr(c, "CORM_DOUBLE") != NULL, "missing CORM_DOUBLE");
         }
         free(h);
+        free(c);
         printf("PASS\n");
     }
 
@@ -194,12 +200,14 @@ main(void)
         system("rm -rf /tmp/cg_t6");
         ASSERT(run_gen(sql, "/tmp/cg_t6", NULL) == 0, "gen failed");
         char* h = read_file("/tmp/cg_t6/events.h");
-        ASSERT(h != NULL, "events.h missing");
-        if (h != NULL) {
+        char* c = read_file("/tmp/cg_t6/events.c");
+        ASSERT(h != NULL && c != NULL, "events.h/c missing");
+        if (h != NULL && c != NULL) {
             ASSERT(strstr(h, "int64_t") != NULL, "missing int64_t");
-            ASSERT(strstr(h, "CORM_DATETIME") != NULL, "missing CORM_DATETIME");
+            ASSERT(strstr(c, "CORM_DATETIME") != NULL, "missing CORM_DATETIME");
         }
         free(h);
+        free(c);
         printf("PASS\n");
     }
 
@@ -240,15 +248,17 @@ main(void)
         system("rm -rf /tmp/cg_t10");
         ASSERT(run_gen(sql, "/tmp/cg_t10", NULL) == 0, "gen failed");
         char* h = read_file("/tmp/cg_t10/config.h");
-        ASSERT(h != NULL, "config.h missing");
-        if (h != NULL) {
+        char* c = read_file("/tmp/cg_t10/config.c");
+        ASSERT(h != NULL && c != NULL, "config.h/c missing");
+        if (h != NULL && c != NULL) {
             ASSERT(strstr(h, "key[128]") != NULL, "missing VARCHAR(128) -> key[128]");
-            ASSERT(strstr(h, "CORM_STRING") != NULL, "missing CORM_STRING for VARCHAR");
+            ASSERT(strstr(c, "CORM_STRING") != NULL, "missing CORM_STRING for VARCHAR");
             ASSERT(strstr(h, "char*") != NULL && strstr(h, "value;") != NULL,
                    "missing TEXT -> char* value");
-            ASSERT(strstr(h, "CORM_TEXT") != NULL, "missing CORM_TEXT for value");
+            ASSERT(strstr(c, "CORM_TEXT") != NULL, "missing CORM_TEXT for value");
         }
         free(h);
+        free(c);
         printf("PASS\n");
     }
 
@@ -281,19 +291,21 @@ main(void)
         system("rm -rf /tmp/cg_t12");
         ASSERT(run_gen(sql, "/tmp/cg_t12", NULL) == 0, "gen failed");
         char* h = read_file("/tmp/cg_t12/all_types.h");
-        ASSERT(h != NULL, "all_types.h missing");
-        if (h != NULL) {
-            ASSERT(strstr(h, "CORM_INT64") != NULL, "missing CORM_INT64 for BIGINT");
-            ASSERT(strstr(h, "CORM_BLOB") != NULL && strstr(h, "payload[256]") != NULL,
+        char* c = read_file("/tmp/cg_t12/all_types.c");
+        ASSERT(h != NULL && c != NULL, "all_types.h/c missing");
+        if (h != NULL && c != NULL) {
+            ASSERT(strstr(c, "CORM_INT64") != NULL, "missing CORM_INT64 for BIGINT");
+            ASSERT(strstr(c, "CORM_BLOB") != NULL && strstr(h, "payload[256]") != NULL,
                    "missing fixed-size BLOB buffer");
-            ASSERT(strstr(h,
+            ASSERT(strstr(c,
                           "CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC | CORM_FLAG_NOT_NULL | "
                           "CORM_FLAG_UNIQUE") != NULL,
                    "missing all 4 flags");
-            ASSERT(strstr(h, ", NULL),") != NULL, "missing bare NULL default");
-            ASSERT(strstr(h, "\"NULL\"") == NULL, "unexpected quoted NULL default");
+            ASSERT(strstr(c, ", NULL),") != NULL, "missing bare NULL default");
+            ASSERT(strstr(c, "\"NULL\"") == NULL, "unexpected quoted NULL default");
         }
         free(h);
+        free(c);
 #ifdef CORM_SOURCE_DIR
         char ccmd[2048];
         snprintf(ccmd,
@@ -329,13 +341,13 @@ main(void)
                               "note TEXT NOT NULL DEFAULT '\"); int hacked=1; \"'"
                               ");\n";
         ASSERT(run_gen(esc_sql, "/tmp/cg_sec25", NULL) == 0, "escaped default gen failed");
-        char* h = read_file("/tmp/cg_sec25/sec25_t.h");
-        ASSERT(h != NULL, "sec25_t.h missing");
-        if (h != NULL) {
-            ASSERT(strstr(h, "\\\"); int hacked=1; \\\"") != NULL,
+        char* c = read_file("/tmp/cg_sec25/sec25_t.c");
+        ASSERT(c != NULL, "sec25_t.c missing");
+        if (c != NULL) {
+            ASSERT(strstr(c, "\\\"); int hacked=1; \\\"") != NULL,
                    "quotes inside default_val were not C-escaped");
         }
-        free(h);
+        free(c);
 #ifdef CORM_SOURCE_DIR
         char ccmd[2048];
         snprintf(ccmd,
@@ -388,16 +400,18 @@ main(void)
         system("rm -rf /tmp/cg_sec76");
         ASSERT(run_gen(o_sql, "/tmp/cg_sec76", NULL) == 0, "SEC-76 codegen failed");
         char* h = read_file("/tmp/cg_sec76/sec76_t.h");
-        ASSERT(h != NULL, "sec76_t.h missing");
-        if (h != NULL) {
+        char* c = read_file("/tmp/cg_sec76/sec76_t.c");
+        ASSERT(h != NULL && c != NULL, "sec76_t.h/c missing");
+        if (h != NULL && c != NULL) {
             /* Invalid VARCHAR(16abc) must degrade safely to char* (TEXT), not fixed array */
             ASSERT(strstr(h, "char*") != NULL && strstr(h, "bad_v;") != NULL,
                    "invalid VARCHAR(16abc) produced fixed array");
             /* Control byte 0x01 followed by 'a' must use 3-digit octal \001 */
-            ASSERT(strstr(h, "\\001a") != NULL && strstr(h, "\\x01a") == NULL,
+            ASSERT(strstr(c, "\\001a") != NULL && strstr(c, "\\x01a") == NULL,
                    "control byte used greedy \\x01 escape before hex digit");
         }
         free(h);
+        free(c);
 #ifdef CORM_SOURCE_DIR
         char ccmd[2048];
         snprintf(ccmd,
@@ -430,20 +444,98 @@ main(void)
         ASSERT(run_gen(p26_sql, outd, NULL) == 0, "PROD-26 gen failed");
         char hpath[256];
         snprintf(hpath, sizeof(hpath), "%s/p26_docs.h", outd);
+        char cpath[256];
+        snprintf(cpath, sizeof(cpath), "%s/p26_docs.c", outd);
         char* h = read_file(hpath);
-        ASSERT(h != NULL, "p26_docs.h missing");
-        if (h != NULL) {
-            ASSERT(strstr(h, "http://x.test/--keep/*comment*/") != NULL,
+        char* c = read_file(cpath);
+        ASSERT(h != NULL && c != NULL, "p26_docs.h/c missing");
+        if (h != NULL && c != NULL) {
+            ASSERT(strstr(c, "http://x.test/--keep/*comment*/") != NULL,
                    "comment markers inside string literal were stripped");
-            ASSERT(strstr(h, "it''s ok") != NULL, "escaped single quote in default lost");
-            ASSERT(strstr(h, "key_a") != NULL && strstr(h, "CORM_FLAG_PRIMARY") != NULL,
+            ASSERT(strstr(c, "it''s ok") != NULL, "escaped single quote in default lost");
+            ASSERT(strstr(c, "key_a") != NULL && strstr(c, "CORM_FLAG_PRIMARY") != NULL,
                    "CONSTRAINT PRIMARY KEY columns not marked PK");
-            ASSERT(strstr(h, "CORM_FLAG_UNIQUE") != NULL,
+            ASSERT(strstr(c, "CORM_FLAG_UNIQUE") != NULL,
                    "CONSTRAINT UNIQUE single column not marked UNIQUE");
-            ASSERT(strstr(h, "CORM_FIELD(P26_docs, status, CORM_TEXT, CORM_FLAG_NOT_NULL") != NULL,
+            ASSERT(strstr(c, "CORM_FIELD(P26_docs, status, CORM_TEXT, CORM_FLAG_NOT_NULL") != NULL,
                    "CHECK(...) with comma interfered with NOT NULL");
+            ASSERT(strstr(c, ".primary_key_count = 3") != NULL ||
+                       strstr(c, ".primary_keys") != NULL,
+                   "composite PK metadata missing");
         }
         free(h);
+        free(c);
+        system(rmcmd);
+        printf("PASS\n");
+    }
+
+    TEST("PROD-27: multi-TU link, composite PKs, BIGINT/JSONB/NUMERIC/UUID, C keyword");
+    {
+        const char* p27_sql = "CREATE TABLE p27_recs (\n"
+                              "  tenant_id BIGSERIAL NOT NULL,\n"
+                              "  item_id UUID NOT NULL,\n"
+                              "  amount NUMERIC(10,2),\n"
+                              "  meta JSONB,\n"
+                              "  default TEXT NOT NULL,\n"
+                              "  PRIMARY KEY (tenant_id, item_id)\n"
+                              ");\n";
+        char        outd[128];
+        snprintf(outd, sizeof(outd), "/tmp/cg_p27_%ld", (long)getpid());
+        char rmcmd[160];
+        snprintf(rmcmd, sizeof(rmcmd), "rm -rf %s", outd);
+        system(rmcmd);
+        ASSERT(run_gen(p27_sql, outd, NULL) == 0, "PROD-27 gen failed");
+
+        char hpath[256], cpath[256];
+        snprintf(hpath, sizeof(hpath), "%s/p27_recs.h", outd);
+        snprintf(cpath, sizeof(cpath), "%s/p27_recs.c", outd);
+        char* h = read_file(hpath);
+        char* c = read_file(cpath);
+        ASSERT(h != NULL && c != NULL, "p27_recs.h/c missing");
+        if (h && c) {
+            ASSERT(strstr(h, "item_id[37]") != NULL, "UUID did not map to char[37]");
+            ASSERT(strstr(h, "default_;") != NULL, "C keyword column not escaped in struct");
+            ASSERT(strstr(c, "CORM_DOUBLE") != NULL, "NUMERIC did not map to CORM_DOUBLE");
+            ASSERT(strstr(c, "CORM_JSONB") != NULL, "JSONB did not map to CORM_JSONB");
+            ASSERT(strstr(c, "CORM_INT64") != NULL, "BIGSERIAL did not map to CORM_INT64");
+            ASSERT(strstr(c, ".name = \"default\"") != NULL, "keyword field .name wrong");
+            ASSERT(strstr(c, ".primary_key_count = 2") != NULL, "composite PK count != 2");
+        }
+        free(h);
+        free(c);
+
+#ifdef CORM_SOURCE_DIR
+        /* Multi-TU compilation & linking check with -Werror (no unused static warnings) */
+        char tu1[256], tu2[256], cmd[4096];
+        snprintf(tu1, sizeof(tu1), "%s/tu1.c", outd);
+        snprintf(tu2, sizeof(tu2), "%s/tu2.c", outd);
+        FILE* f1 = fopen(tu1, "w");
+        if (f1) {
+            fprintf(f1,
+                    "#include \"p27_recs.h\"\nsize_t tu1_sz(void) { return sizeof(P27_recs); }\n");
+            fclose(f1);
+        }
+        FILE* f2 = fopen(tu2, "w");
+        if (f2) {
+            fprintf(f2,
+                    "#include \"p27_recs.h\"\nextern size_t tu1_sz(void);\n"
+                    "int main(void) { return P27_recs_model.field_count == 5 && tu1_sz() > 0 ? 0 : "
+                    "1; }\n");
+            fclose(f2);
+        }
+        snprintf(cmd,
+                 sizeof(cmd),
+                 "cc -Wall -Wextra -Werror -I%s/include -I%s %s/p27_recs.c %s %s -o %s/p27_app && "
+                 "%s/p27_app",
+                 CORM_SOURCE_DIR,
+                 outd,
+                 outd,
+                 tu1,
+                 tu2,
+                 outd,
+                 outd);
+        ASSERT(system(cmd) == 0, "PROD-27 multi-TU compile+link+run failed");
+#endif
         system(rmcmd);
         printf("PASS\n");
     }
