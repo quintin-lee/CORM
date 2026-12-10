@@ -12,6 +12,130 @@ sb_acc(corm_err_t* acc, corm_err_t step)
     }
 }
 
+/* Build a single column definition for CREATE TABLE.
+ * Appends: <quoted_name> <type> [constraints...] to sql.
+ * Returns CORM_OK on success, or error code on failure. */
+static corm_err_t
+build_column_def(corm_strbuf_t* sql, corm_backend_type_t backend,
+                 int pk_count, const corm_field_t* f)
+{
+    corm_err_t sb_err = CORM_OK;
+
+    /* Column name */
+    sb_err = corm_append_quoted_ident(sql, backend, f->name);
+    if (sb_err != CORM_OK) {
+        return sb_err;
+    }
+
+    /* Column type */
+    if (f->flags & CORM_FLAG_AUTOINC) {
+        if (backend == CORM_BACKEND_MYSQL) {
+            /* MySQL needs type before AUTO_INCREMENT, e.g. "INT AUTO_INCREMENT" */
+            char type_buf[64];
+            corm_dialect_type_name_str(backend, f->type, f->size, type_buf, sizeof(type_buf));
+            sb_err = corm_strbuf_appendf(sql, " %s AUTO_INCREMENT", type_buf);
+        } else if (backend == CORM_BACKEND_POSTGRES) {
+            const char* pg_seq = (f->type == CORM_INT64) ? "BIGSERIAL" : "SERIAL";
+            if ((f->flags & CORM_FLAG_PRIMARY) && pk_count == 1) {
+                sb_err = corm_strbuf_appendf(sql, " %s PRIMARY KEY", pg_seq);
+            } else {
+                sb_err = corm_strbuf_appendf(sql, " %s", pg_seq);
+            }
+        } else if (backend == CORM_BACKEND_SQLITE) {
+            if ((f->flags & CORM_FLAG_PRIMARY) && pk_count == 1) {
+                sb_err = corm_strbuf_appendf(sql, " %s", corm_dialect_autoinc(backend));
+            } else {
+                return CORM_ERR_UNSUPPORTED;
+            }
+        } else {
+            sb_err = corm_strbuf_appendf(sql, " %s", corm_dialect_autoinc(backend));
+        }
+        if (sb_err != CORM_OK) {
+            return sb_err;
+        }
+        return CORM_OK;
+    } else {
+        char type_buf[64];
+        corm_dialect_type_name_str(backend, f->type, f->size, type_buf, sizeof(type_buf));
+        sb_err = corm_strbuf_appendf(sql, " %s", type_buf);
+        if (sb_err != CORM_OK) {
+            return sb_err;
+        }
+    }
+
+    /* Constraints */
+    if (f->flags & CORM_FLAG_NOT_NULL) {
+        sb_err = corm_strbuf_append(sql, " NOT NULL");
+        if (sb_err != CORM_OK) {
+            return sb_err;
+        }
+    }
+    if (f->flags & CORM_FLAG_UNIQUE) {
+        sb_err = corm_strbuf_append(sql, " UNIQUE");
+        if (sb_err != CORM_OK) {
+            return sb_err;
+        }
+    }
+    if (f->default_value && f->default_value[0]) {
+        if (!corm_is_valid_default_value(f->default_value)) {
+            return CORM_ERR_TYPE;
+        }
+        sb_err = corm_strbuf_appendf(sql, " DEFAULT %s", f->default_value);
+        if (sb_err != CORM_OK) {
+            return sb_err;
+        }
+    }
+
+    /* Primary key constraint — inline for single PK */
+    if ((f->flags & CORM_FLAG_PRIMARY) && pk_count == 1) {
+        sb_err = corm_strbuf_append(sql, " PRIMARY KEY");
+        if (sb_err != CORM_OK) {
+            return sb_err;
+        }
+    }
+
+    /* Foreign key reference — format: "referenced_table.referenced_column" */
+    if (f->fk_ref) {
+        if (!corm_is_valid_fk_ref(f->fk_ref)) {
+            return CORM_ERR_TYPE;
+        }
+        sb_err = corm_strbuf_append(sql, " REFERENCES ");
+        if (sb_err != CORM_OK) {
+            return sb_err;
+        }
+        const char* dot = strchr(f->fk_ref, '.');
+        if (dot) {
+            size_t tlen = (size_t)(dot - f->fk_ref);
+            char   ref_tbl[128];
+            if (tlen >= sizeof(ref_tbl)) {
+                return CORM_ERR_BOUNDS;
+            }
+            memcpy(ref_tbl, f->fk_ref, tlen);
+            ref_tbl[tlen] = '\0';
+            sb_err = corm_append_quoted_ident(sql, backend, ref_tbl);
+        } else {
+            sb_err = corm_append_quoted_ident(sql, backend, f->fk_ref);
+        }
+        if (sb_err != CORM_OK) {
+            return sb_err;
+        }
+        sb_err = corm_strbuf_append(sql, "(");
+        if (sb_err != CORM_OK) {
+            return sb_err;
+        }
+        if (dot) {
+            sb_err = corm_append_quoted_ident(sql, backend, dot + 1);
+        } else {
+            sb_err = corm_append_quoted_ident(sql, backend, "id");
+        }
+        if (sb_err != CORM_OK) {
+            return sb_err;
+        }
+        sb_err = corm_strbuf_append(sql, ")");
+    }
+    return sb_err;
+}
+
 static corm_err_t
 create_table(corm_t* db, corm_backend_type_t backend, corm_model_t* model)
 {
@@ -23,6 +147,10 @@ create_table(corm_t* db, corm_backend_type_t backend, corm_model_t* model)
            corm_strbuf_appendf(&sql, "CREATE TABLE %s ", corm_dialect_if_not_exists(backend)));
     sb_acc(&sb_err, corm_append_quoted_ident(&sql, backend, model->table_name));
     sb_acc(&sb_err, corm_strbuf_append(&sql, " ("));
+    if (sb_err != CORM_OK) {
+        corm_strbuf_free(&sql);
+        return sb_err;
+    }
 
     int pk_count = 0;
     for (int i = 0; i < model->field_count; i++) {
@@ -32,95 +160,10 @@ create_table(corm_t* db, corm_backend_type_t backend, corm_model_t* model)
     }
 
     for (int i = 0; i < model->field_count && sb_err == CORM_OK; i++) {
-        corm_field_t* f = &model->fields[i];
-
         if (i > 0) {
             sb_acc(&sb_err, corm_strbuf_append(&sql, ", "));
         }
-
-        /* Column name */
-        sb_acc(&sb_err, corm_append_quoted_ident(&sql, backend, f->name));
-
-        /* Column type */
-        if (f->flags & CORM_FLAG_AUTOINC) {
-            if (backend == CORM_BACKEND_MYSQL) {
-                /* MySQL needs type before AUTO_INCREMENT, e.g. "INT AUTO_INCREMENT" */
-                char type_buf[64];
-                corm_dialect_type_name_str(backend, f->type, f->size, type_buf, sizeof(type_buf));
-                sb_acc(&sb_err, corm_strbuf_appendf(&sql, " %s AUTO_INCREMENT", type_buf));
-            } else if (backend == CORM_BACKEND_POSTGRES) {
-                const char* pg_seq = (f->type == CORM_INT64) ? "BIGSERIAL" : "SERIAL";
-                if ((f->flags & CORM_FLAG_PRIMARY) && pk_count == 1) {
-                    sb_acc(&sb_err, corm_strbuf_appendf(&sql, " %s PRIMARY KEY", pg_seq));
-                    continue;
-                }
-                sb_acc(&sb_err, corm_strbuf_appendf(&sql, " %s", pg_seq));
-            } else if (backend == CORM_BACKEND_SQLITE) {
-                if ((f->flags & CORM_FLAG_PRIMARY) && pk_count == 1) {
-                    sb_acc(&sb_err,
-                           corm_strbuf_appendf(&sql, " %s", corm_dialect_autoinc(backend)));
-                    continue; /* autoinc dialect already defines the full column */
-                }
-                corm_strbuf_free(&sql);
-                return CORM_ERR_UNSUPPORTED;
-            } else {
-                sb_acc(&sb_err, corm_strbuf_appendf(&sql, " %s", corm_dialect_autoinc(backend)));
-                continue;
-            }
-        } else {
-            char type_buf[64];
-            corm_dialect_type_name_str(backend, f->type, f->size, type_buf, sizeof(type_buf));
-            sb_acc(&sb_err, corm_strbuf_appendf(&sql, " %s", type_buf));
-        }
-
-        /* Constraints */
-        if (f->flags & CORM_FLAG_NOT_NULL) {
-            sb_acc(&sb_err, corm_strbuf_append(&sql, " NOT NULL"));
-        }
-        if (f->flags & CORM_FLAG_UNIQUE) {
-            sb_acc(&sb_err, corm_strbuf_append(&sql, " UNIQUE"));
-        }
-        if (f->default_value && f->default_value[0]) {
-            if (!corm_is_valid_default_value(f->default_value)) {
-                corm_strbuf_free(&sql);
-                return CORM_ERR_TYPE;
-            }
-            sb_acc(&sb_err, corm_strbuf_appendf(&sql, " DEFAULT %s", f->default_value));
-        }
-
-        /* Primary key constraint — inline for single PK */
-        if ((f->flags & CORM_FLAG_PRIMARY) && pk_count == 1) {
-            sb_acc(&sb_err, corm_strbuf_append(&sql, " PRIMARY KEY"));
-        }
-
-        /* Foreign key reference — format: "referenced_table.referenced_column" */
-        if (f->fk_ref) {
-            if (!corm_is_valid_fk_ref(f->fk_ref)) {
-                corm_strbuf_free(&sql);
-                return CORM_ERR_TYPE;
-            }
-            sb_acc(&sb_err, corm_strbuf_append(&sql, " REFERENCES "));
-            const char* dot = strchr(f->fk_ref, '.');
-            if (dot) {
-                size_t tlen = (size_t)(dot - f->fk_ref);
-                char   ref_tbl[128];
-                if (tlen >= sizeof(ref_tbl)) {
-                    corm_strbuf_free(&sql);
-                    return CORM_ERR_BOUNDS;
-                }
-                memcpy(ref_tbl, f->fk_ref, tlen);
-                ref_tbl[tlen] = '\0';
-                sb_acc(&sb_err, corm_append_quoted_ident(&sql, backend, ref_tbl));
-                sb_acc(&sb_err, corm_strbuf_append(&sql, "("));
-                sb_acc(&sb_err, corm_append_quoted_ident(&sql, backend, dot + 1));
-                sb_acc(&sb_err, corm_strbuf_append(&sql, ")"));
-            } else {
-                sb_acc(&sb_err, corm_append_quoted_ident(&sql, backend, f->fk_ref));
-                sb_acc(&sb_err, corm_strbuf_append(&sql, "("));
-                sb_acc(&sb_err, corm_append_quoted_ident(&sql, backend, "id"));
-                sb_acc(&sb_err, corm_strbuf_append(&sql, ")"));
-            }
-        }
+        sb_acc(&sb_err, build_column_def(&sql, backend, pk_count, &model->fields[i]));
     }
 
     /* Composite primary key if multiple PK fields defined */

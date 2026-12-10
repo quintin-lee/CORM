@@ -52,71 +52,93 @@ sqlite_finalize_stmt(void* s)
     sqlite3_finalize((sqlite3_stmt*)s);
 }
 
+/* Bind a single corm_value_t to a prepared statement parameter at index idx.
+ * Returns CORM_OK on success, or an error code on failure. */
+static corm_err_t
+sqlite_bind_value(sqlite3_stmt* stmt, int idx, corm_value_t* val)
+{
+    if (val->is_null) {
+        if (sqlite3_bind_null(stmt, idx) != SQLITE_OK) {
+            return CORM_ERR_BACKEND;
+        }
+        return CORM_OK;
+    }
+
+    corm_err_t bcheck = corm_validate_param_bounds(CORM_BACKEND_SQLITE, val);
+    if (bcheck != CORM_OK) {
+        return bcheck;
+    }
+
+    switch (val->type) {
+    case CORM_INT:
+    case CORM_INT64:
+        if (sqlite3_bind_int64(stmt, idx, val->v.i) != SQLITE_OK) {
+            return CORM_ERR_BACKEND;
+        }
+        break;
+    case CORM_FLOAT:
+    case CORM_DOUBLE:
+        if (sqlite3_bind_double(stmt, idx, val->v.f) != SQLITE_OK) {
+            return CORM_ERR_BACKEND;
+        }
+        break;
+    case CORM_STRING:
+    case CORM_TEXT:
+    case CORM_JSON:
+    case CORM_JSONB:
+        if (!val->v.s) {
+            if (sqlite3_bind_null(stmt, idx) != SQLITE_OK) {
+                return CORM_ERR_BACKEND;
+            }
+        } else if (sqlite3_bind_text(stmt, idx, val->v.s, -1, SQLITE_TRANSIENT) != SQLITE_OK) {
+            return CORM_ERR_BACKEND;
+        }
+        break;
+    case CORM_DATETIME: {
+        char iso_buf[32];
+        if (!corm_datetime_to_iso(val->v.i, iso_buf, sizeof(iso_buf))) {
+            return CORM_ERR_BOUNDS;
+        }
+        if (sqlite3_bind_text(stmt, idx, iso_buf, -1, SQLITE_TRANSIENT) != SQLITE_OK) {
+            return CORM_ERR_BACKEND;
+        }
+        break;
+    }
+    case CORM_BOOL:
+        if (sqlite3_bind_int(stmt, idx, val->v.b ? 1 : 0) != SQLITE_OK) {
+            return CORM_ERR_BACKEND;
+        }
+        break;
+    case CORM_BLOB: {
+        static const unsigned char empty_blob = 0;
+        if (val->v.blob.len > (size_t)INT_MAX) {
+            return CORM_ERR_BOUNDS;
+        }
+        /* Pass a non-NULL sentinel for 0-byte BLOBs: sqlite3_bind_blob
+         * treats NULL as SQL NULL regardless of byte length. */
+        if (val->v.blob.len == 0) {
+            if (sqlite3_bind_blob(stmt, idx, &empty_blob, 0, SQLITE_STATIC) != SQLITE_OK) {
+                return CORM_ERR_BACKEND;
+            }
+        } else if (sqlite3_bind_blob(stmt, idx, val->v.blob.data,
+                                     (int)val->v.blob.len, SQLITE_TRANSIENT) != SQLITE_OK) {
+            return CORM_ERR_BACKEND;
+        }
+        break;
+    }
+    default:
+        return CORM_ERR_TYPE;
+    }
+    return CORM_OK;
+}
+
 static corm_err_t
 sqlite_bind_params(sqlite3_stmt* stmt, corm_value_t* params, int param_count)
 {
     for (int i = 0; i < param_count; i++) {
-        corm_value_t* val = &params[i];
-        int           idx = i + 1;
-        int           rc = SQLITE_OK;
-        if (val->is_null) {
-            rc = sqlite3_bind_null(stmt, idx);
-        } else {
-            corm_err_t bcheck = corm_validate_param_bounds(CORM_BACKEND_SQLITE, val);
-            if (bcheck != CORM_OK) {
-                return bcheck;
-            }
-            switch (val->type) {
-            case CORM_INT:
-            case CORM_INT64:
-                rc = sqlite3_bind_int64(stmt, idx, val->v.i);
-                break;
-            case CORM_FLOAT:
-            case CORM_DOUBLE:
-                rc = sqlite3_bind_double(stmt, idx, val->v.f);
-                break;
-            case CORM_STRING:
-            case CORM_TEXT:
-            case CORM_JSON:
-            case CORM_JSONB:
-                if (!val->v.s) {
-                    rc = sqlite3_bind_null(stmt, idx);
-                } else {
-                    rc = sqlite3_bind_text(stmt, idx, val->v.s, -1, SQLITE_TRANSIENT);
-                }
-                break;
-            case CORM_DATETIME: {
-                char iso_buf[32];
-                if (!corm_datetime_to_iso(val->v.i, iso_buf, sizeof(iso_buf))) {
-                    return CORM_ERR_BOUNDS;
-                }
-                rc = sqlite3_bind_text(stmt, idx, iso_buf, -1, SQLITE_TRANSIENT);
-                break;
-            }
-            case CORM_BOOL:
-                rc = sqlite3_bind_int(stmt, idx, val->v.b ? 1 : 0);
-                break;
-            case CORM_BLOB: {
-                static const unsigned char empty_blob = 0;
-                if (val->v.blob.len > (size_t)INT_MAX) {
-                    return CORM_ERR_BOUNDS;
-                }
-                /* Pass a non-NULL sentinel for 0-byte BLOBs: sqlite3_bind_blob
-                 * treats NULL as SQL NULL regardless of byte length. */
-                if (val->v.blob.len == 0) {
-                    rc = sqlite3_bind_blob(stmt, idx, &empty_blob, 0, SQLITE_STATIC);
-                } else {
-                    rc = sqlite3_bind_blob(
-                        stmt, idx, val->v.blob.data, (int)val->v.blob.len, SQLITE_TRANSIENT);
-                }
-                break;
-            }
-            default:
-                return CORM_ERR_TYPE;
-            }
-        }
-        if (rc != SQLITE_OK) {
-            return CORM_ERR_BACKEND;
+        corm_err_t err = sqlite_bind_value(stmt, i + 1, &params[i]);
+        if (err != CORM_OK) {
+            return err;
         }
     }
     return CORM_OK;
