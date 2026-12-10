@@ -161,13 +161,19 @@ redis_parse_dsn(const char* dsn, redis_cache_impl_t* rc)
     return CORM_OK;
 }
 
-static corm_err_t
-redis_connect_ctx(redis_cache_impl_t* rc)
+static void
+redis_disconnect_locked(redis_cache_impl_t* rc)
 {
-    if (rc->ctx) {
+    if (rc && rc->ctx) {
         redisFree(rc->ctx);
         rc->ctx = NULL;
     }
+}
+
+static corm_err_t
+redis_connect_ctx(redis_cache_impl_t* rc)
+{
+    redis_disconnect_locked(rc);
     struct timeval tv = {.tv_sec = 3, .tv_usec = 0};
     redisContext*  ctx = redisConnectWithTimeout(rc->host, rc->port, tv);
     if (!ctx || ctx->err) {
@@ -208,20 +214,29 @@ redis_connect_ctx(redis_cache_impl_t* rc)
     return CORM_OK;
 }
 
-/* Executes an argv command under rc->mu with one automatic reconnect on transport failure. */
+/* Executes an argv command under rc->mu; allows single reconnect only for idempotent ops. */
 static redisReply*
-redis_exec_argv(redis_cache_impl_t* rc, int argc, const char** argv, const size_t* argvlen)
+redis_exec_argv(
+    redis_cache_impl_t* rc, int argc, const char** argv, const size_t* argvlen, bool allow_retry)
 {
-    for (int attempt = 0; attempt < 2; attempt++) {
+    int max_attempts = allow_retry ? 2 : 1;
+    for (int attempt = 0; attempt < max_attempts; attempt++) {
         if (!rc->ctx && redis_connect_ctx(rc) != CORM_OK) {
             return NULL;
         }
         redisReply* reply = (redisReply*)redisCommandArgv(rc->ctx, argc, argv, argvlen);
         if (reply) {
+            if (rc->ctx->err != 0) {
+                freeReplyObject(reply);
+                redis_disconnect_locked(rc);
+                return NULL;
+            }
             return reply;
         }
-        if (attempt == 0 &&
-            (rc->ctx->err == REDIS_ERR_IO || rc->ctx->err == REDIS_ERR_EOF || rc->ctx->err == 0)) {
+        int err = rc->ctx ? rc->ctx->err : 0;
+        redis_disconnect_locked(rc);
+        if (allow_retry && attempt == 0 &&
+            (err == REDIS_ERR_IO || err == REDIS_ERR_EOF || err == 0)) {
             if (redis_connect_ctx(rc) == CORM_OK) {
                 continue;
             }
@@ -244,7 +259,7 @@ rc_get(void* impl, const char* key, void** out_data, size_t* out_len)
     const size_t lens[2] = {3, strlen(rkey)};
 
     pthread_mutex_lock(&rc->mu);
-    redisReply* r = redis_exec_argv(rc, 2, argv, lens);
+    redisReply* r = redis_exec_argv(rc, 2, argv, lens, true);
     if (!r) {
         pthread_mutex_unlock(&rc->mu);
         return CORM_ERR_CONN;
@@ -306,7 +321,7 @@ rc_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_ms
     }
 
     pthread_mutex_lock(&rc->mu);
-    redisReply* r = redis_exec_argv(rc, argc, argv, lens);
+    redisReply* r = redis_exec_argv(rc, argc, argv, lens, true);
     if (!r) {
         pthread_mutex_unlock(&rc->mu);
         return CORM_ERR_CONN;
@@ -330,7 +345,7 @@ rc_del(void* impl, const char* key)
     const size_t lens[2] = {3, strlen(rkey)};
 
     pthread_mutex_lock(&rc->mu);
-    redisReply* r = redis_exec_argv(rc, 2, argv, lens);
+    redisReply* r = redis_exec_argv(rc, 2, argv, lens, true);
     if (!r) {
         pthread_mutex_unlock(&rc->mu);
         return CORM_ERR_CONN;
@@ -354,7 +369,8 @@ rc_incr(void* impl, const char* key, int64_t* out_val)
     const size_t lens[2] = {4, strlen(rkey)};
 
     pthread_mutex_lock(&rc->mu);
-    redisReply* r = redis_exec_argv(rc, 2, argv, lens);
+    /* Non-idempotent INCR must never auto-retry on transport error */
+    redisReply* r = redis_exec_argv(rc, 2, argv, lens, false);
     if (!r) {
         pthread_mutex_unlock(&rc->mu);
         return CORM_ERR_CONN;
@@ -387,7 +403,8 @@ rc_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
     const size_t lens[6] = {3, strlen(rkey), strlen(token), 2, 2, strlen(px_buf)};
 
     pthread_mutex_lock(&rc->mu);
-    redisReply* r = redis_exec_argv(rc, 6, argv, lens);
+    /* Non-idempotent SET NX PX must never auto-retry on transport error */
+    redisReply* r = redis_exec_argv(rc, 6, argv, lens, false);
     if (!r) {
         pthread_mutex_unlock(&rc->mu);
         return CORM_ERR_CONN;
@@ -418,7 +435,7 @@ rc_lock_release(void* impl, const char* key, const char* token)
     const size_t lens[5] = {4, strlen(lua), 1, strlen(rkey), strlen(token)};
 
     pthread_mutex_lock(&rc->mu);
-    redisReply* r = redis_exec_argv(rc, 5, argv, lens);
+    redisReply* r = redis_exec_argv(rc, 5, argv, lens, false);
     if (!r) {
         pthread_mutex_unlock(&rc->mu);
         return CORM_ERR_CONN;
@@ -446,7 +463,7 @@ rc_lock_renew(void* impl, const char* key, const char* token, int64_t ttl_ms)
     const size_t lens[6] = {4, strlen(lua), 1, strlen(rkey), strlen(token), strlen(px_buf)};
 
     pthread_mutex_lock(&rc->mu);
-    redisReply* r = redis_exec_argv(rc, 6, argv, lens);
+    redisReply* r = redis_exec_argv(rc, 6, argv, lens, false);
     if (!r) {
         pthread_mutex_unlock(&rc->mu);
         return CORM_ERR_CONN;
@@ -465,7 +482,7 @@ rc_ping(void* impl)
     const size_t        lens[1] = {4};
 
     pthread_mutex_lock(&rc->mu);
-    redisReply* r = redis_exec_argv(rc, 1, argv, lens);
+    redisReply* r = redis_exec_argv(rc, 1, argv, lens, true);
     if (!r) {
         pthread_mutex_unlock(&rc->mu);
         return CORM_ERR_CONN;
@@ -484,10 +501,7 @@ rc_close(void* impl)
         return;
     }
     pthread_mutex_lock(&rc->mu);
-    if (rc->ctx) {
-        redisFree(rc->ctx);
-        rc->ctx = NULL;
-    }
+    redis_disconnect_locked(rc);
     pthread_mutex_unlock(&rc->mu);
     pthread_mutex_destroy(&rc->mu);
     corm_secure_zero(rc->user, sizeof(rc->user));

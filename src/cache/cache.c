@@ -32,6 +32,41 @@ cache_add_ttl_ms(int64_t now, int64_t ttl_ms)
     return now + ttl_ms;
 }
 
+static bool
+consttime_str_eq(const char* a, const char* b)
+{
+    if (!a || !b) {
+        return false;
+    }
+    size_t alen = strlen(a);
+    size_t blen = strlen(b);
+    if (alen != blen) {
+        return false;
+    }
+    volatile unsigned char diff = 0;
+    for (size_t i = 0; i < alen; i++) {
+        diff |= (unsigned char)(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+static bool
+is_valid_cache_prefix(const char* pfx)
+{
+    if (!pfx || !pfx[0]) {
+        return false;
+    }
+    size_t n = 0;
+    for (const char* p = pfx; *p; p++, n++) {
+        unsigned char c = (unsigned char)*p;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '_' || c == '-' || c == '.')) {
+            return false;
+        }
+    }
+    return n > 0 && n < 64;
+}
+
 /* ── Lock token generator (128-bit CSPRNG hex, fail-closed) ── */
 
 static bool
@@ -456,7 +491,7 @@ mem_lock_release(void* impl, const char* key, const char* token)
     while (*pp) {
         mem_lock_entry_t* l = *pp;
         if (strcmp(l->key, key) == 0) {
-            if (strcmp(l->token, token) != 0) {
+            if (!consttime_str_eq(l->token, token)) {
                 pthread_mutex_unlock(&mc->mu);
                 return CORM_ERR_LOCK;
             }
@@ -481,7 +516,7 @@ mem_lock_renew(void* impl, const char* key, const char* token, int64_t ttl_ms)
     mem_prune_expired(mc, now);
     for (mem_lock_entry_t* l = mc->lock_head; l; l = l->next) {
         if (strcmp(l->key, key) == 0) {
-            if (strcmp(l->token, token) != 0) {
+            if (!consttime_str_eq(l->token, token)) {
                 pthread_mutex_unlock(&mc->mu);
                 return CORM_ERR_LOCK;
             }
@@ -1507,6 +1542,13 @@ corm_attach_cache(corm_t* db, corm_cache_t* cache, corm_cache_config_t cfg)
     if (!db || !cache || !cache->ops) {
         return CORM_ERR_NULL;
     }
+    const char* pfx = (cfg.key_prefix && cfg.key_prefix[0]) ? cfg.key_prefix : "corm";
+    if (strlen(pfx) >= sizeof(db->cache_prefix)) {
+        return CORM_ERR_BOUNDS;
+    }
+    if (!is_valid_cache_prefix(pfx)) {
+        return CORM_ERR_TYPE;
+    }
     pthread_mutex_lock(&db->backend_lock);
     db->cache = cache;
     db->cache_cfg = cfg;
@@ -1516,7 +1558,6 @@ corm_attach_cache(corm_t* db, corm_cache_t* cache, corm_cache_config_t cfg)
     if (db->cache_cfg.lock_ttl_ms <= 0) {
         db->cache_cfg.lock_ttl_ms = 10000;
     }
-    const char* pfx = (cfg.key_prefix && cfg.key_prefix[0]) ? cfg.key_prefix : "corm";
     snprintf(db->cache_prefix, sizeof(db->cache_prefix), "%s", pfx);
     pthread_mutex_unlock(&db->backend_lock);
     return CORM_OK;

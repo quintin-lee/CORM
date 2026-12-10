@@ -535,6 +535,54 @@ test_sec54_ttl_saturating_add(void)
     printf("PASS\n");
 }
 
+static void
+test_sec72_prefix_and_lock_token_hardening(void)
+{
+    printf("  TEST: [SEC-72] key_prefix validation & lock token mismatch ... ");
+    corm_t* db = NULL;
+    assert(corm_open(":memory:", &db) == CORM_OK);
+
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+
+    /* Reject oversized prefix (64+ bytes) */
+    char long_pfx[80];
+    memset(long_pfx, 'a', sizeof(long_pfx) - 1);
+    long_pfx[sizeof(long_pfx) - 1] = '\0';
+    corm_cache_config_t bad_len_cfg = CORM_CACHE_DEFAULT_CONFIG;
+    bad_len_cfg.key_prefix = long_pfx;
+    assert(corm_attach_cache(db, cache, bad_len_cfg) == CORM_ERR_BOUNDS);
+
+    /* Reject delimiter/control chars in prefix */
+    corm_cache_config_t bad_char_cfg = CORM_CACHE_DEFAULT_CONFIG;
+    bad_char_cfg.key_prefix = "app:ver:users";
+    assert(corm_attach_cache(db, cache, bad_char_cfg) == CORM_ERR_TYPE);
+    bad_char_cfg.key_prefix = "app prefix\n";
+    assert(corm_attach_cache(db, cache, bad_char_cfg) == CORM_ERR_TYPE);
+
+    /* Valid prefix works */
+    corm_cache_config_t ok_cfg = CORM_CACHE_DEFAULT_CONFIG;
+    ok_cfg.key_prefix = "svc_v1.prod-2";
+    assert(corm_attach_cache(db, cache, ok_cfg) == CORM_OK);
+
+    /* Lock release/renew with wrong token (same length & different length) must fail */
+    corm_lock_token_t tok = {0};
+    assert(corm_lock_acquire(cache, "sec72_lock", 5000, &tok) == CORM_OK);
+    corm_lock_token_t wrong = tok;
+    wrong.token[0] = (wrong.token[0] == 'a') ? 'b' : 'a';
+    assert(corm_lock_renew(cache, &wrong, 5000) == CORM_ERR_LOCK);
+    assert(corm_lock_release(cache, &wrong) == CORM_ERR_LOCK);
+    wrong.token[4] = '\0';
+    assert(corm_lock_release(cache, &wrong) == CORM_ERR_LOCK);
+    assert(corm_lock_renew(cache, &tok, 5000) == CORM_OK);
+    assert(corm_lock_release(cache, &tok) == CORM_OK);
+
+    corm_detach_cache(db);
+    corm_cache_close(cache);
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -546,6 +594,7 @@ main(void)
     test_cache_sec43_concurrency();
     test_sec52_mem_incr_bounds();
     test_sec54_ttl_saturating_add();
+    test_sec72_prefix_and_lock_token_hardening();
     printf("\nAll cache & lock tests passed!\n");
     return 0;
 }
