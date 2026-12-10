@@ -1520,6 +1520,89 @@ test_sec46_mongo_fail_closed_filter(void)
     printf("PASS\n");
 }
 
+static void
+test_sec47_clause_validation(void)
+{
+    printf("  TEST: [SEC-47] RETURNING/ON CONFLICT/ORDER BY injection guards ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db,
+                     "CREATE TABLE sec47_items (id INTEGER PRIMARY KEY, name TEXT, score "
+                     "INTEGER)") == CORM_OK);
+
+    corm_field_t fields[] = {
+        {.name = "id", .type = CORM_INT64, .flags = CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC},
+        {.name = "name", .type = CORM_STRING, .flags = CORM_FLAG_UNIQUE},
+        {.name = "score", .type = CORM_INT},
+    };
+    corm_model_t model = {
+        .table_name = "sec47_items",
+        .fields = fields,
+        .field_count = 3,
+        .struct_size = 64,
+    };
+
+    /* Malicious RETURNING rejected */
+    corm_query_t* q1 = corm_query_new(db, &model);
+    corm_query_returning(q1, "id; DROP TABLE sec47_items; --");
+    assert(q1->build_err == CORM_ERR_TYPE);
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    q1->op = CORM_OP_INSERT;
+    assert(corm_build_sql(q1, &sql, CORM_BACKEND_SQLITE) == CORM_ERR_TYPE);
+    corm_strbuf_free(&sql);
+    corm_query_free(q1);
+
+    /* Malicious ON CONFLICT cols and action rejected */
+    corm_query_t* q2 = corm_query_new(db, &model);
+    corm_query_on_conflict(q2, "name) DO NOTHING; DROP TABLE sec47_items; --", "DO NOTHING");
+    assert(q2->build_err == CORM_ERR_TYPE);
+    corm_query_free(q2);
+
+    corm_query_t* q3 = corm_query_new(db, &model);
+    corm_query_on_conflict(q3, "name", "DO NOTHING; DROP TABLE sec47_items");
+    assert(q3->build_err == CORM_ERR_TYPE);
+    corm_query_free(q3);
+
+    corm_query_t* q4 = corm_query_new(db, &model);
+    corm_query_on_conflict(q4, "name", "DO UPDATE SET score=(SELECT 1)");
+    assert(q4->build_err == CORM_ERR_TYPE);
+    corm_query_free(q4);
+
+    /* Malicious ORDER BY rejected */
+    corm_query_t* q5 = corm_query_new(db, &model);
+    corm_query_order(q5, "score DESC; DROP TABLE sec47_items");
+    assert(q5->build_err == CORM_ERR_TYPE);
+    corm_result_t* res = NULL;
+    assert(corm_find(q5, &res) == CORM_ERR_TYPE);
+    assert(res == NULL);
+    corm_query_free(q5);
+
+    /* Direct struct population bypassed builder must still fail in corm_build_sql */
+    corm_query_t* q6 = corm_query_new(db, &model);
+    corm_strbuf_append(&q6->order, "id DESC /*evil*/");
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q6, &sql, CORM_BACKEND_SQLITE) == CORM_ERR_TYPE);
+    corm_strbuf_free(&sql);
+    corm_query_free(q6);
+
+    /* Valid RETURNING, ON CONFLICT, ORDER BY succeed */
+    corm_query_t* q_ok = corm_query_new(db, &model);
+    corm_query_order(q_ok, "sec47_items.score DESC NULLS LAST, name ASC");
+    corm_query_returning(q_ok, "id, name");
+    corm_query_on_conflict(q_ok, "name", "DO UPDATE SET score=excluded.score, name='anon'");
+    assert(q_ok->build_err == CORM_OK);
+    corm_query_free(q_ok);
+
+    assert(corm_is_valid_conflict_action("age=VALUES(age), score=VALUES(score)"));
+    assert(corm_is_valid_returning_clause(" * "));
+    assert(!corm_is_valid_order_clause("score ASC, "));
+    assert(!corm_is_valid_conflict_cols("a, "));
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1555,6 +1638,7 @@ main(void)
     test_sec44_backend_blob_bounds();
     test_sec45_fail_closed_where_builder();
     test_sec46_mongo_fail_closed_filter();
+    test_sec47_clause_validation();
 
     printf("All security tests passed!\n");
     return 0;

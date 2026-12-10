@@ -446,7 +446,12 @@ corm_batch_op_common(corm_t*       db,
                         break;
                     }
                 }
-                werr = corm_strbuf_appendf(&where, "%s = ?", model->fields[pk_fields[k]].name);
+                werr = corm_append_quoted_ident(
+                    &where, db->backend->type, model->fields[pk_fields[k]].name);
+                if (werr != CORM_OK) {
+                    break;
+                }
+                werr = corm_strbuf_append(&where, " = ?");
                 if (werr != CORM_OK) {
                     break;
                 }

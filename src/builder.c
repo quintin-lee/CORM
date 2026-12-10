@@ -253,7 +253,11 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             SQL_TRY(corm_strbuf_appendf(sql, " HAVING %s", corm_strbuf_cstr(&q->having)));
         }
         if (q->order.len > 0) {
-            SQL_TRY(corm_strbuf_appendf(sql, " ORDER BY %s", corm_strbuf_cstr(&q->order)));
+            const char* ord = corm_strbuf_cstr(&q->order);
+            if (!corm_is_valid_order_clause(ord)) {
+                return CORM_ERR_TYPE;
+            }
+            SQL_TRY(corm_strbuf_appendf(sql, " ORDER BY %s", ord));
         }
         if (q->limit > 0 || q->offset > 0) {
             /* All backends: inline literal numbers — LIMIT/OFFSET are always
@@ -301,9 +305,12 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
         if (q->conflict_cols.len > 0 && q->conflict_action.len > 0) {
             const char* cols = corm_strbuf_cstr(&q->conflict_cols);
             const char* action = corm_strbuf_cstr(&q->conflict_action);
+            if (!corm_is_valid_conflict_cols(cols) || !corm_is_valid_conflict_action(action)) {
+                return CORM_ERR_TYPE;
+            }
             if (bt == CORM_BACKEND_MYSQL) {
                 /* MySQL uses ON DUPLICATE KEY UPDATE (no conflict cols, no excluded.)
-         */
+                 */
                 SQL_TRY(corm_strbuf_append(sql, " ON DUPLICATE KEY UPDATE "));
                 SQL_TRY(corm_strbuf_append(sql, action));
             } else {
@@ -317,7 +324,11 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 
         /* RETURNING clause — user-specified takes priority over PG auto */
         if (q->returning.len > 0) {
-            SQL_TRY(corm_strbuf_appendf(sql, " RETURNING %s", corm_strbuf_cstr(&q->returning)));
+            const char* ret = corm_strbuf_cstr(&q->returning);
+            if (!corm_is_valid_returning_clause(ret)) {
+                return CORM_ERR_TYPE;
+            }
+            SQL_TRY(corm_strbuf_appendf(sql, " RETURNING %s", ret));
         } else if (bt == CORM_BACKEND_POSTGRES) {
             /* Auto-add RETURNING pk so last_insert_id works */
             const corm_model_t* m = q->model;
@@ -401,7 +412,11 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             }
         }
         if (q->returning.len > 0) {
-            SQL_TRY(corm_strbuf_appendf(sql, " RETURNING %s", corm_strbuf_cstr(&q->returning)));
+            const char* ret = corm_strbuf_cstr(&q->returning);
+            if (!corm_is_valid_returning_clause(ret)) {
+                return CORM_ERR_TYPE;
+            }
+            SQL_TRY(corm_strbuf_appendf(sql, " RETURNING %s", ret));
         }
         return CORM_OK;
     }
@@ -425,7 +440,11 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), 0));
         }
         if (q->returning.len > 0) {
-            SQL_TRY(corm_strbuf_appendf(sql, " RETURNING %s", corm_strbuf_cstr(&q->returning)));
+            const char* ret = corm_strbuf_cstr(&q->returning);
+            if (!corm_is_valid_returning_clause(ret)) {
+                return CORM_ERR_TYPE;
+            }
+            SQL_TRY(corm_strbuf_appendf(sql, " RETURNING %s", ret));
         }
         return CORM_OK;
     }

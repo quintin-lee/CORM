@@ -262,6 +262,11 @@ corm_append_quoted_ident(corm_strbuf_t* sql, corm_backend_type_t bt, const char*
     return corm_strbuf_appendn(sql, &qch, 1);
 }
 
+bool corm_is_valid_order_clause(const char* s);
+bool corm_is_valid_returning_clause(const char* s);
+bool corm_is_valid_conflict_cols(const char* s);
+bool corm_is_valid_conflict_action(const char* s);
+
 corm_err_t corm_update_internal(corm_query_t* q, int* affected, void* record);
 corm_err_t corm_delete_internal(corm_query_t* q, int* affected, void* record);
 void       corm_query_free_structured_fields(corm_query_t* q);
