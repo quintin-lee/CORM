@@ -2333,6 +2333,88 @@ test_sec70_null_guards(void)
     printf("PASS\n");
 }
 
+static void
+sec74_logger_cb(corm_log_level_t level, const char* sql, uint64_t elapsed_us, void* ud)
+{
+    (void)level;
+    (void)sql;
+    uint64_t* max_seen = (uint64_t*)ud;
+    if (elapsed_us > *max_seen) {
+        *max_seen = elapsed_us;
+    }
+}
+
+typedef struct {
+    corm_tx_t* tx;
+    int        ok_count;
+    int        tx_err_count;
+} sec74_race_t;
+
+static void*
+sec74_commit_worker(void* arg)
+{
+    sec74_race_t* r = (sec74_race_t*)arg;
+    corm_err_t    e = corm_tx_commit(r->tx);
+    if (e == CORM_OK) {
+        __atomic_add_fetch(&r->ok_count, 1, __ATOMIC_RELAXED);
+    } else if (e == CORM_ERR_TX) {
+        __atomic_add_fetch(&r->tx_err_count, 1, __ATOMIC_RELAXED);
+    }
+    return NULL;
+}
+
+static void
+test_sec74_tx_lifecycle_and_elapsed(void)
+{
+    printf("Testing SEC-74: tx locked finished/depth guards & elapsed_us... ");
+    corm_t* db = NULL;
+    assert(corm_open(":memory:", &db) == CORM_OK);
+
+    uint64_t max_elapsed = 0;
+    corm_set_logger(db, sec74_logger_cb, &max_elapsed);
+    assert(corm_exec(db, "CREATE TABLE sec74_t (id INTEGER PRIMARY KEY, v INT)") == CORM_OK);
+    /* Unsigned nsec wrap would produce ~1.8e16 us; expect < 10 seconds */
+    assert(max_elapsed < 10000000ULL);
+    corm_set_logger(db, NULL, NULL);
+
+    /* Out-of-order commit/rollback on outer tx while inner is open must fail CORM_ERR_TX */
+    corm_tx_t* outer = NULL;
+    corm_tx_t* inner = NULL;
+    assert(corm_tx_begin(db, &outer) == CORM_OK);
+    assert(corm_tx_begin(db, &inner) == CORM_OK);
+    assert(db->tx_depth == 2);
+    assert(corm_tx_commit(outer) == CORM_ERR_TX);
+    assert(corm_tx_rollback(outer) == CORM_ERR_TX);
+    assert(db->tx_depth == 2);
+
+    /* Proper LIFO unwind succeeds; double commit fails CORM_ERR_TX */
+    assert(corm_tx_rollback(inner) == CORM_OK);
+    assert(db->tx_depth == 1);
+    assert(corm_tx_rollback(inner) == CORM_ERR_TX);
+    assert(corm_tx_savepoint(inner, "sp1") == CORM_ERR_TX);
+    assert(corm_tx_commit(outer) == CORM_OK);
+    assert(db->tx_depth == 0);
+    assert(corm_tx_commit(outer) == CORM_ERR_TX);
+    corm_tx_free(inner);
+    corm_tx_free(outer);
+
+    /* Concurrent commit race: exactly one succeeds, the other gets CORM_ERR_TX cleanly */
+    corm_tx_t* raced = NULL;
+    assert(corm_tx_begin(db, &raced) == CORM_OK);
+    sec74_race_t r = {.tx = raced, .ok_count = 0, .tx_err_count = 0};
+    pthread_t    t1, t2;
+    assert(pthread_create(&t1, NULL, sec74_commit_worker, &r) == 0);
+    assert(pthread_create(&t2, NULL, sec74_commit_worker, &r) == 0);
+    pthread_join(t1, NULL);
+    pthread_join(t2, NULL);
+    assert(r.ok_count == 1 && r.tx_err_count == 1);
+    assert(db->tx_depth == 0);
+    corm_tx_free(raced);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2385,6 +2467,7 @@ main(void)
     test_sec64_dialect_and_datetime();
     test_sec68_hash_guards();
     test_sec70_null_guards();
+    test_sec74_tx_lifecycle_and_elapsed();
 
     printf("All security tests passed!\n");
     return 0;

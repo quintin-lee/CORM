@@ -733,12 +733,21 @@ corm_tx_commit(corm_tx_t* tx)
     if (!tx || !tx->db) {
         return CORM_ERR_NULL;
     }
-    if (tx->finished) {
-        return CORM_ERR_TX;
-    }
     corm_t* db = tx->db;
 
     pthread_mutex_lock(&db->backend_lock);
+    if (tx->finished || db->tx_depth <= 0) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_TX;
+    }
+    if (db->tx_depth != tx->depth + 1) {
+        corm_set_err_msg(db,
+                         "Out-of-order transaction commit (expected depth %d, got %d)",
+                         tx->depth + 1,
+                         db->tx_depth);
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_TX;
+    }
     corm_err_t err;
     if (db->tx_depth == 1) {
         /* Top-level: COMMIT */
@@ -779,12 +788,21 @@ corm_tx_rollback(corm_tx_t* tx)
     if (!tx || !tx->db) {
         return CORM_ERR_NULL;
     }
-    if (tx->finished) {
-        return CORM_ERR_TX;
-    }
     corm_t* db = tx->db;
 
     pthread_mutex_lock(&db->backend_lock);
+    if (tx->finished || db->tx_depth <= 0) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_TX;
+    }
+    if (db->tx_depth != tx->depth + 1) {
+        corm_set_err_msg(db,
+                         "Out-of-order transaction rollback (expected depth %d, got %d)",
+                         tx->depth + 1,
+                         db->tx_depth);
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_TX;
+    }
     corm_err_t err;
     if (db->tx_depth == 1) {
         /* Top-level: ROLLBACK */
@@ -824,10 +842,17 @@ corm_tx_savepoint(corm_tx_t* tx, const char* name)
     if (!tx || !tx->db || !name) {
         return CORM_ERR_NULL;
     }
-    corm_err_t err = corm_savepoint(tx->db, name);
+    corm_t* db = tx->db;
+    pthread_mutex_lock(&db->backend_lock);
+    if (tx->finished || db->tx_depth <= 0) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_TX;
+    }
+    corm_err_t err = corm_savepoint(db, name);
     if (err == CORM_OK) {
         tx->sp_count++;
     }
+    pthread_mutex_unlock(&db->backend_lock);
     return err;
 }
 
@@ -837,7 +862,15 @@ corm_tx_rollback_to(corm_tx_t* tx, const char* name)
     if (!tx || !tx->db || !name) {
         return CORM_ERR_NULL;
     }
-    return corm_rollback_to(tx->db, name);
+    corm_t* db = tx->db;
+    pthread_mutex_lock(&db->backend_lock);
+    if (tx->finished || db->tx_depth <= 0) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_TX;
+    }
+    corm_err_t err = corm_rollback_to(db, name);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
 }
 
 corm_err_t
@@ -846,10 +879,17 @@ corm_tx_release_savepoint(corm_tx_t* tx, const char* name)
     if (!tx || !tx->db || !name) {
         return CORM_ERR_NULL;
     }
-    corm_err_t err = corm_release_savepoint(tx->db, name);
+    corm_t* db = tx->db;
+    pthread_mutex_lock(&db->backend_lock);
+    if (tx->finished || db->tx_depth <= 0) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_TX;
+    }
+    corm_err_t err = corm_release_savepoint(db, name);
     if (err == CORM_OK && tx->sp_count > 0) {
         tx->sp_count--;
     }
+    pthread_mutex_unlock(&db->backend_lock);
     return err;
 }
 
@@ -859,9 +899,9 @@ corm_tx_free(corm_tx_t* tx)
     if (!tx) {
         return;
     }
-    /* If uncommitted (still active), roll back to clean up */
-    if (!tx->finished && tx->db && tx->db->tx_depth > 0) {
-        corm_tx_rollback(tx);
+    /* Uncommitted active tx is safely checked and rolled back under backend_lock */
+    if (tx->db) {
+        (void)corm_tx_rollback(tx);
     }
     corm_free(tx);
 }
@@ -883,6 +923,21 @@ corm_set_logger(corm_t* db, corm_logger_fn logger, void* user_data)
 typedef corm_err_t (*corm_backend_op_fn)(
     corm_t* db, const char* sql, corm_value_t* params, int param_count, void* out_arg);
 
+static inline uint64_t
+corm_elapsed_us_monot(struct timespec start, struct timespec end)
+{
+    int64_t sec_diff = (int64_t)end.tv_sec - (int64_t)start.tv_sec;
+    int64_t nsec_diff = (int64_t)end.tv_nsec - (int64_t)start.tv_nsec;
+    if (sec_diff < 0) {
+        return 0;
+    }
+    if (sec_diff > (INT64_MAX - 1000000) / 1000000) {
+        return (uint64_t)INT64_MAX;
+    }
+    int64_t total_us = sec_diff * 1000000 + nsec_diff / 1000;
+    return total_us > 0 ? (uint64_t)total_us : 0;
+}
+
 static corm_err_t
 corm_exec_scaffold(corm_t*            db,
                    const char*        sql,
@@ -901,8 +956,7 @@ corm_exec_scaffold(corm_t*            db,
     corm_err_t err = op(db, sql, params, param_count, out_arg);
 
     clock_gettime(CLOCK_MONOTONIC, &end);
-    uint64_t elapsed_us = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000 +
-                          (uint64_t)(end.tv_nsec - start.tv_nsec) / 1000;
+    uint64_t elapsed_us = corm_elapsed_us_monot(start, end);
 
     pthread_mutex_lock(&db->backend_lock);
     if (err) {
