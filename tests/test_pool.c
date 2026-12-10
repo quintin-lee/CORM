@@ -308,6 +308,17 @@ test_sec55_release_busy_and_scrub(void)
     assert(corm_get_error(db2)->message == NULL && corm_get_error(db2)->sql == NULL);
     assert(db2->logger == NULL && db2->logger_user_data == NULL && db2->cache == NULL);
 
+    /* SEC-75: NULL stats & foreign connection release guard */
+    corm_pool_stats_t zero_st;
+    memset(&zero_st, 0xA5, sizeof(zero_st));
+    corm_pool_get_stats(NULL, &zero_st);
+    assert(zero_st.total == 0 && zero_st.active == 0 && zero_st.idle == 0);
+
+    corm_t* foreign = NULL;
+    assert(corm_open(":memory:", &foreign) == CORM_OK);
+    assert(corm_pool_release(pool, foreign) == CORM_ERR_POOL);
+    corm_close(foreign);
+
     assert(corm_pool_release(pool, db2) == CORM_OK);
     assert(corm_pool_destroy(pool) == CORM_OK);
     corm_cache_close(cache);

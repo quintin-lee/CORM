@@ -1,4 +1,5 @@
 #include "corm_pub.h"
+#include "internal/corm_internal.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,39 +25,32 @@ corm_result_new(int column_count, int row_count)
     r->row_count = row_count;
     r->current_row = -1;
     r->refcount = 1;
-    pthread_mutex_init(&r->refcount_lock, NULL);
+    if (pthread_mutex_init(&r->refcount_lock, NULL) != 0) {
+        corm_free(r);
+        return NULL;
+    }
 
     r->column_names = (char**)corm_calloc((size_t)column_count, sizeof(char*));
     if (!r->column_names) {
-        corm_free(r);
-        return NULL;
+        goto fail;
     }
 
     r->column_types =
         (corm_field_type_t*)corm_calloc((size_t)column_count, sizeof(corm_field_type_t));
     if (!r->column_types) {
-        corm_free(r->column_names);
-        corm_free(r);
-        return NULL;
+        goto fail;
     }
 
     if (row_count > 0 && column_count > 0) {
         r->rows = (corm_value_t**)corm_calloc((size_t)row_count, sizeof(corm_value_t*));
         if (!r->rows) {
-            corm_free(r->column_types);
-            corm_free(r->column_names);
-            corm_free(r);
-            return NULL;
+            goto fail;
         }
         /* Single contiguous block for all row data — reduces N allocations to 1 */
         r->_data_block = (corm_value_t*)corm_calloc((size_t)row_count * (size_t)column_count,
                                                     sizeof(corm_value_t));
         if (!r->_data_block) {
-            corm_free(r->rows);
-            corm_free(r->column_types);
-            corm_free(r->column_names);
-            corm_free(r);
-            return NULL;
+            goto fail;
         }
         for (int i = 0; i < row_count; i++) {
             r->rows[i] = r->_data_block + (size_t)i * (size_t)column_count;
@@ -64,6 +58,15 @@ corm_result_new(int column_count, int row_count)
     }
 
     return r;
+
+fail:
+    corm_free(r->_data_block);
+    corm_free(r->rows);
+    corm_free(r->column_types);
+    corm_free(r->column_names);
+    pthread_mutex_destroy(&r->refcount_lock);
+    corm_free(r);
+    return NULL;
 }
 
 void
@@ -223,7 +226,7 @@ corm_result_int(corm_result_t* r, int row, int col)
         return v->v.b ? 1 : 0;
     case CORM_FLOAT:
     case CORM_DOUBLE:
-        return (int64_t)v->v.f;
+        return corm_safe_double_to_i64(v->v.f);
     default:
         return 0;
     }

@@ -2415,6 +2415,108 @@ test_sec74_tx_lifecycle_and_elapsed(void)
     printf("PASS\n");
 }
 
+static void
+test_sec75_core_edge_cases(void)
+{
+    printf("Testing SEC-75: empty BLOB memcmp, float-to-int UB, dialect/result edge cases... ");
+
+    /* Empty BLOB comparison in preload/in-memory value handling & NULL buf/bounds in dialect */
+    corm_dialect_placeholder_str(CORM_BACKEND_POSTGRES, 0, NULL, 8);
+    char ph[4] = "abc";
+    corm_dialect_placeholder_str(CORM_BACKEND_POSTGRES, 0, ph, 0);
+    assert(strcmp(ph, "abc") == 0);
+    corm_dialect_placeholder_str(CORM_BACKEND_POSTGRES, -1, ph, sizeof(ph));
+    assert(ph[0] == '\0');
+    corm_dialect_placeholder_str(CORM_BACKEND_POSTGRES, INT_MAX, ph, sizeof(ph));
+    assert(ph[0] == '\0');
+    corm_dialect_placeholder_str(
+        CORM_BACKEND_POSTGRES, 12345, ph, sizeof(ph)); /* truncates "$12346" */
+    assert(ph[0] == '\0');
+    corm_dialect_placeholder_str(CORM_BACKEND_POSTGRES, 0, ph, sizeof(ph));
+    assert(strcmp(ph, "$1") == 0);
+
+    char small_ph[1] = {'x'};
+    corm_dialect_placeholder_str(CORM_BACKEND_SQLITE, 0, small_ph, sizeof(small_ph));
+    assert(small_ph[0] == '\0');
+
+    /* Float/double non-finite & out-of-range to int64 must not trigger UBSan */
+    corm_result_t* r = corm_result_new(1, 3);
+    assert(r != NULL);
+    r->column_names[0] = corm_strdup("v");
+    r->column_types[0] = CORM_DOUBLE;
+    r->rows[0][0] = (corm_value_t){.type = CORM_DOUBLE, .is_null = false, .v.f = 1e30};
+    r->rows[1][0] = (corm_value_t){.type = CORM_DOUBLE, .is_null = false, .v.f = -1e30};
+    r->rows[2][0] = (corm_value_t){.type = CORM_DOUBLE, .is_null = false, .v.f = NAN};
+    assert(corm_result_int(r, 0, 0) == 0);
+    assert(corm_result_int(r, 1, 0) == 0);
+    assert(corm_result_int(r, 2, 0) == 0);
+    corm_result_release(r);
+
+    /* SQLite empty BLOB preload join must not call memcmp(NULL, NULL, 0) */
+    corm_t* db = NULL;
+    assert(corm_open(":memory:", &db) == CORM_OK);
+    /* Two parent rows with empty BLOB X'' force corm_value_equal on empty BLOBs during preload */
+    assert(corm_exec(db, "CREATE TABLE p75 (id INTEGER PRIMARY KEY, bk BLOB)") == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE c75 (id INTEGER PRIMARY KEY, bk BLOB)") == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO p75 VALUES (1, X'')") == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO p75 VALUES (2, X'')") == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO c75 VALUES (1, X'')") == CORM_OK);
+    typedef struct {
+        void*  data;
+        size_t len;
+    } sec75_blob_t;
+    typedef struct {
+        int          id;
+        sec75_blob_t bk;
+    } rec75_t;
+    static corm_field_t pf75[] = {
+        {.name = "bk",
+         .type = CORM_BLOB,
+         .offset = offsetof(rec75_t, bk),
+         .size = sizeof(sec75_blob_t),
+         .flags = CORM_FLAG_PRIMARY},
+        {.name = "id", .type = CORM_INT, .offset = 0, .size = sizeof(int)},
+    };
+    static corm_field_t cf75[] = {
+        {.name = "id",
+         .type = CORM_INT,
+         .offset = 0,
+         .size = sizeof(int),
+         .flags = CORM_FLAG_PRIMARY  },
+        {.name = "bk",
+         .type = CORM_BLOB,
+         .offset = offsetof(rec75_t, bk),
+         .size = sizeof(sec75_blob_t)},
+    };
+    static corm_relation_t rel75[] = {
+        {.name = "children", .type = CORM_REL_HAS_MANY, .target_table = "c75", .foreign_key = "bk"},
+    };
+    static corm_model_t cm75 = {.table_name = "c75",
+                                .struct_size = sizeof(rec75_t),
+                                .fields = cf75,
+                                .field_count = 2,
+                                .primary_key = &cf75[0]};
+    static corm_model_t pm75 = {.table_name = "p75",
+                                .struct_size = sizeof(rec75_t),
+                                .fields = pf75,
+                                .field_count = 2,
+                                .primary_key = &pf75[0],
+                                .relations = rel75,
+                                .relation_count = 1};
+    assert(corm_register_model(db, &pm75) == CORM_OK);
+    assert(corm_register_model(db, &cm75) == CORM_OK);
+    corm_query_t* q = corm_query_new(db, &pm75);
+    corm_query_preload(q, "children");
+    corm_result_t* pres = NULL;
+    assert(corm_find(q, &pres) == CORM_OK);
+    assert(pres && pres->row_count == 2);
+    corm_result_release(pres);
+    corm_query_free(q);
+    corm_close(db);
+
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2468,6 +2570,7 @@ main(void)
     test_sec68_hash_guards();
     test_sec70_null_guards();
     test_sec74_tx_lifecycle_and_elapsed();
+    test_sec75_core_edge_cases();
 
     printf("All security tests passed!\n");
     return 0;

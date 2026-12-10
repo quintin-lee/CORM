@@ -62,7 +62,7 @@ corm_create_batch(
         max_params = 900;   /* conservative: SQLite default is 999 */
         break;
     case CORM_BACKEND_MYSQL:
-        max_params = 65535; /* MySQL has large limit */
+        max_params = 65534; /* MySQL protocol limit is uint16 (65535) */
         break;
     case CORM_BACKEND_POSTGRES:
         max_params = 10000; /* PostgreSQL practical limit */
@@ -86,79 +86,101 @@ corm_create_batch(
         return tx_err;
     }
 
-    for (int i = 0; i < count; i += batch_size) {
-        int                 current_batch = (i + batch_size > count) ? (count - i) : batch_size;
+    for (int i = 0; i < count;) {
+        int                 remaining = count - i;
+        int                 current_batch = (batch_size > remaining) ? remaining : batch_size;
         corm_backend_type_t bt = db->backend->type;
 
         /* Build SQL: INSERT INTO t (c1,c2,...) VALUES (p,p,...),(p,p,...) */
         corm_strbuf_t sql;
         corm_strbuf_init(&sql);
-        corm_strbuf_append(&sql, "INSERT INTO ");
-        corm_append_quoted_ident(&sql, bt, model->table_name);
-        corm_strbuf_append(&sql, " (");
+        corm_err_t sb_err = corm_strbuf_append(&sql, "INSERT INTO ");
+        if (sb_err == CORM_OK) {
+            sb_err = corm_append_quoted_ident(&sql, bt, model->table_name);
+        }
+        if (sb_err == CORM_OK) {
+            sb_err = corm_strbuf_append(&sql, " (");
+        }
         int ci = 0;
-        for (int j = 0; j < model->field_count; j++) {
+        for (int j = 0; sb_err == CORM_OK && j < model->field_count; j++) {
             corm_field_t* f = &model->fields[j];
             if (f->flags & CORM_FLAG_AUTOINC) {
                 continue;
             }
             if (ci > 0) {
-                corm_strbuf_append(&sql, ", ");
+                sb_err = corm_strbuf_append(&sql, ", ");
             }
-            corm_append_quoted_ident(&sql, bt, f->name);
+            if (sb_err == CORM_OK) {
+                sb_err = corm_append_quoted_ident(&sql, bt, f->name);
+            }
             ci++;
         }
-        corm_strbuf_append(&sql, ") VALUES ");
+        if (sb_err == CORM_OK) {
+            sb_err = corm_strbuf_append(&sql, ") VALUES ");
+        }
 
         /* Build query for bind params (deep-copy behavior via corm_query_bind) */
-        corm_query_t* q = corm_query_new(db, model);
-        if (!q) {
+        corm_query_t* q = (sb_err == CORM_OK) ? corm_query_new(db, model) : NULL;
+        if (!q || sb_err != CORM_OK) {
             corm_strbuf_free(&sql);
+            if (q) {
+                corm_query_free(q);
+            }
             if (started_tx) {
                 corm_rollback(db);
             }
             if (inserted_count) {
                 *inserted_count = started_tx ? 0 : total_inserted;
             }
-            return CORM_ERR_NOMEM;
+            return sb_err != CORM_OK ? sb_err : CORM_ERR_NOMEM;
         }
 
         int param_idx = 0;
-        for (int r = 0; r < current_batch; r++) {
+        for (int r = 0; sb_err == CORM_OK && r < current_batch; r++) {
             if (r > 0) {
-                corm_strbuf_append(&sql, ", (");
+                sb_err = corm_strbuf_append(&sql, ", (");
             } else {
-                corm_strbuf_append(&sql, "(");
+                sb_err = corm_strbuf_append(&sql, "(");
             }
-            void* rec = bytes + (i + r) * model->struct_size;
+            void* rec = bytes + ((size_t)i + (size_t)r) * model->struct_size;
             int   fi = 0;
-            for (int j = 0; j < model->field_count; j++) {
+            for (int j = 0; sb_err == CORM_OK && j < model->field_count; j++) {
                 corm_field_t* f = &model->fields[j];
                 if (f->flags & CORM_FLAG_AUTOINC) {
                     continue;
                 }
                 if (fi > 0) {
-                    corm_strbuf_append(&sql, ", ");
+                    sb_err = corm_strbuf_append(&sql, ", ");
                 }
-                char ph_buf[16];
-                corm_dialect_placeholder_str(bt, param_idx++, ph_buf, sizeof(ph_buf));
-                corm_strbuf_append(&sql, ph_buf);
+                if (sb_err == CORM_OK) {
+                    char ph_buf[16];
+                    corm_dialect_placeholder_str(bt, param_idx++, ph_buf, sizeof(ph_buf));
+                    sb_err = corm_strbuf_append(&sql, ph_buf);
+                }
                 fi++;
             }
-            corm_strbuf_append(&sql, ")");
+            if (sb_err == CORM_OK) {
+                sb_err = corm_strbuf_append(&sql, ")");
+            }
 
             /* Bind params for this row */
-            for (int j = 0; j < model->field_count; j++) {
+            for (int j = 0; sb_err == CORM_OK && j < model->field_count; j++) {
                 corm_field_t* f = &model->fields[j];
                 if (f->flags & CORM_FLAG_AUTOINC) {
                     continue;
                 }
                 corm_value_t val = corm_field_get_value(rec, f);
                 corm_query_bind(q, val);
+                if (q->build_err != CORM_OK) {
+                    sb_err = q->build_err;
+                }
             }
         }
 
-        corm_err_t err = db->backend->exec(db, corm_strbuf_cstr(&sql), q->params, q->param_count);
+        corm_err_t err =
+            (sb_err == CORM_OK)
+                ? db->backend->exec(db, corm_strbuf_cstr(&sql), q->params, q->param_count)
+                : sb_err;
         corm_strbuf_free(&sql);
         corm_query_free(q);
 
@@ -172,6 +194,7 @@ corm_create_batch(
             return err;
         }
         total_inserted += current_batch;
+        i += current_batch;
     }
 
     if (started_tx) {
@@ -207,7 +230,7 @@ corm_delete_batch_fast(corm_t*       db,
         max_params = 900;
         break;
     case CORM_BACKEND_MYSQL:
-        max_params = 65535;
+        max_params = 65534;
         break;
     case CORM_BACKEND_POSTGRES:
         max_params = 10000;
@@ -225,41 +248,69 @@ corm_delete_batch_fast(corm_t*       db,
         return tx_err;
     }
 
-    for (int i = 0; i < count; i += max_params) {
-        int           current_batch = (i + max_params > count) ? (count - i) : max_params;
+    for (int i = 0; i < count;) {
+        int remaining = count - i;
+        int current_batch = (max_params > remaining) ? remaining : max_params;
+        if (soft_delete_idx >= 0 && current_batch == max_params && current_batch > 1) {
+            current_batch--; /* Reserve 1 bind slot for 'deleted' SET value */
+        }
         corm_strbuf_t sql;
         corm_strbuf_init(&sql);
+        corm_err_t sb_err = CORM_OK;
 
         if (soft_delete_idx >= 0) {
             char ph[16];
             corm_dialect_placeholder_str(bt, 0, ph, sizeof(ph));
-            corm_strbuf_append(&sql, "UPDATE ");
-            corm_append_quoted_ident(&sql, bt, model->table_name);
-            corm_strbuf_append(&sql, " SET ");
-            corm_append_quoted_ident(&sql, bt, model->fields[soft_delete_idx].name);
-            corm_strbuf_appendf(&sql, " = %s WHERE ", ph);
-            corm_append_quoted_ident(&sql, bt, model->fields[pk_field_idx].name);
-            corm_strbuf_append(&sql, " IN (");
+            sb_err = corm_strbuf_append(&sql, "UPDATE ");
+            if (sb_err == CORM_OK) {
+                sb_err = corm_append_quoted_ident(&sql, bt, model->table_name);
+            }
+            if (sb_err == CORM_OK) {
+                sb_err = corm_strbuf_append(&sql, " SET ");
+            }
+            if (sb_err == CORM_OK) {
+                sb_err = corm_append_quoted_ident(&sql, bt, model->fields[soft_delete_idx].name);
+            }
+            if (sb_err == CORM_OK) {
+                sb_err = corm_strbuf_appendf(&sql, " = %s WHERE ", ph);
+            }
+            if (sb_err == CORM_OK) {
+                sb_err = corm_append_quoted_ident(&sql, bt, model->fields[pk_field_idx].name);
+            }
+            if (sb_err == CORM_OK) {
+                sb_err = corm_strbuf_append(&sql, " IN (");
+            }
         } else {
-            corm_strbuf_append(&sql, "DELETE FROM ");
-            corm_append_quoted_ident(&sql, bt, model->table_name);
-            corm_strbuf_append(&sql, " WHERE ");
-            corm_append_quoted_ident(&sql, bt, model->fields[pk_field_idx].name);
-            corm_strbuf_append(&sql, " IN (");
+            sb_err = corm_strbuf_append(&sql, "DELETE FROM ");
+            if (sb_err == CORM_OK) {
+                sb_err = corm_append_quoted_ident(&sql, bt, model->table_name);
+            }
+            if (sb_err == CORM_OK) {
+                sb_err = corm_strbuf_append(&sql, " WHERE ");
+            }
+            if (sb_err == CORM_OK) {
+                sb_err = corm_append_quoted_ident(&sql, bt, model->fields[pk_field_idx].name);
+            }
+            if (sb_err == CORM_OK) {
+                sb_err = corm_strbuf_append(&sql, " IN (");
+            }
         }
 
         int           total_binds = current_batch + (soft_delete_idx >= 0 ? 1 : 0);
         corm_value_t* params =
-            (corm_value_t*)corm_calloc((size_t)total_binds, sizeof(corm_value_t));
-        if (!params) {
+            (sb_err == CORM_OK)
+                ? (corm_value_t*)corm_calloc((size_t)total_binds, sizeof(corm_value_t))
+                : NULL;
+        if (!params || sb_err != CORM_OK) {
             corm_strbuf_free(&sql);
+            corm_free(params);
             if (started_tx) {
                 corm_rollback(db);
             }
             if (affected_count) {
                 *affected_count = total_affected;
             }
-            return CORM_ERR_NOMEM;
+            return sb_err != CORM_OK ? sb_err : CORM_ERR_NOMEM;
         }
 
         int param_idx = 0;
@@ -268,18 +319,34 @@ corm_delete_batch_fast(corm_t*       db,
                 (corm_value_t){.type = CORM_STRING, .is_null = false, .v.s = "deleted"};
         }
 
-        for (int r = 0; r < current_batch; r++) {
+        for (int r = 0; sb_err == CORM_OK && r < current_batch; r++) {
             if (r > 0) {
-                corm_strbuf_append(&sql, ", ");
+                sb_err = corm_strbuf_append(&sql, ", ");
             }
-            char ph_buf[16];
-            corm_dialect_placeholder_str(bt, param_idx, ph_buf, sizeof(ph_buf));
-            corm_strbuf_append(&sql, ph_buf);
+            if (sb_err == CORM_OK) {
+                char ph_buf[16];
+                corm_dialect_placeholder_str(bt, param_idx, ph_buf, sizeof(ph_buf));
+                sb_err = corm_strbuf_append(&sql, ph_buf);
+            }
 
-            void* rec = bytes + (i + r) * model->struct_size;
+            void* rec = bytes + ((size_t)i + (size_t)r) * model->struct_size;
             params[param_idx++] = corm_field_get_value(rec, &model->fields[pk_field_idx]);
         }
-        corm_strbuf_append(&sql, ")");
+        if (sb_err == CORM_OK) {
+            sb_err = corm_strbuf_append(&sql, ")");
+        }
+
+        if (sb_err != CORM_OK) {
+            corm_strbuf_free(&sql);
+            corm_free(params);
+            if (started_tx) {
+                corm_rollback(db);
+            }
+            if (affected_count) {
+                *affected_count = total_affected;
+            }
+            return sb_err;
+        }
 
         pthread_mutex_lock(&db->backend_lock);
         int        got_affected = 0;
@@ -308,6 +375,7 @@ corm_delete_batch_fast(corm_t*       db,
         }
         total_affected += got_affected;
         pthread_mutex_unlock(&db->backend_lock);
+        i += current_batch;
     }
 
     if (started_tx) {

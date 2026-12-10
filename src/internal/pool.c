@@ -262,6 +262,10 @@ corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_stats)
     if (!out_stats) {
         return;
     }
+    if (!pool) {
+        memset(out_stats, 0, sizeof(*out_stats));
+        return;
+    }
     out_stats->total = (int)atomic_load_explicit(&pool->total_count, memory_order_relaxed);
     out_stats->active = (int)atomic_load_explicit(&pool->active_count, memory_order_relaxed);
     out_stats->waiters = 0; /* Real waiter count requires per-waiter flags — omitted for now */
@@ -310,11 +314,22 @@ retry_acquire_locked:
         if (pool->config.timeout_ms > 0) {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_sec += pool->config.timeout_ms / 1000;
-            ts.tv_nsec += (pool->config.timeout_ms % 1000) * 1000000;
-            if (ts.tv_nsec >= 1000000000) {
-                ts.tv_sec += 1;
-                ts.tv_nsec -= 1000000000;
+            int64_t add_sec = pool->config.timeout_ms / 1000;
+            int64_t add_nsec = (pool->config.timeout_ms % 1000) * 1000000;
+            if (ts.tv_nsec >= 1000000000L - add_nsec) {
+                add_sec += 1;
+                ts.tv_nsec -= (1000000000L - add_nsec);
+            } else {
+                ts.tv_nsec += add_nsec;
+            }
+            /* Clamp deadline cleanly (~100 years max) to prevent time_t signed overflow */
+            const int64_t max_delta_sec = 3153600000LL;
+            if (add_sec > max_delta_sec || (int64_t)ts.tv_sec > INT64_MAX - max_delta_sec) {
+                ts.tv_sec = (time_t)((int64_t)ts.tv_sec <= INT64_MAX - max_delta_sec
+                                         ? (int64_t)ts.tv_sec + max_delta_sec
+                                         : INT64_MAX);
+            } else {
+                ts.tv_sec = (time_t)((int64_t)ts.tv_sec + add_sec);
             }
             int rc = pthread_cond_timedwait(&pool->cond, &pool->lock, &ts);
             if (rc == ETIMEDOUT && !pool->idle_head) {
@@ -466,20 +481,21 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BUSY;
     }
+    if (db->owning_pool != pool) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_POOL;
+    }
 
     pthread_mutex_lock(&pool->lock);
 
-    /* Reject double-release / foreign dbs before touching any counters */
+    /* Reject double-release / untracked dbs before touching any counters */
     if (!pool_untrack_active(pool, db)) {
         pthread_mutex_unlock(&pool->lock);
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_NOTFOUND;
     }
 
-    /* Clear the owning_pool reference only for verified owned connections */
-    if (db->owning_pool == pool) {
-        db->owning_pool = NULL;
-    }
+    db->owning_pool = NULL;
 
     atomic_fetch_sub_explicit(&pool->active_count, 1, memory_order_relaxed);
 

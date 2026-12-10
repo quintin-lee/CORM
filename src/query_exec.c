@@ -34,6 +34,12 @@ corm_value_equal(const corm_value_t* a, const corm_value_t* b)
         if (a->v.blob.len != b->v.blob.len) {
             return false;
         }
+        if (a->v.blob.len == 0) {
+            return true;
+        }
+        if (!a->v.blob.data || !b->v.blob.data) {
+            return a->v.blob.data == b->v.blob.data;
+        }
         return memcmp(a->v.blob.data, b->v.blob.data, a->v.blob.len) == 0;
     case CORM_BOOL:
         return a->v.b == b->v.b;
@@ -827,7 +833,7 @@ corm_value_as_i64(const corm_value_t* v)
         return 0;
     }
     if (v->type == CORM_DOUBLE || v->type == CORM_FLOAT) {
-        return (int64_t)v->v.f;
+        return corm_safe_double_to_i64(v->v.f);
     }
     return v->v.i;
 }

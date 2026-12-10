@@ -1,4 +1,5 @@
 #include "corm_pub.h"
+#include <limits.h>
 #include <string.h>
 
 /* ── SQL dialect abstraction (thread-safe: all functions write to
@@ -10,15 +11,27 @@ corm_dialect_placeholder_str(corm_backend_type_t backend, int index, char* buf, 
     if (!buf || bufsz == 0) {
         return;
     }
+    if (index < 0 || index == INT_MAX) {
+        buf[0] = '\0';
+        return;
+    }
     switch (backend) {
-    case CORM_BACKEND_POSTGRES:
-        snprintf(buf, bufsz, "$%d", index + 1);
+    case CORM_BACKEND_POSTGRES: {
+        int n = snprintf(buf, bufsz, "$%d", index + 1);
+        if (n < 0 || (size_t)n >= bufsz) {
+            buf[0] = '\0';
+        }
         break;
+    }
     case CORM_BACKEND_MYSQL:
     case CORM_BACKEND_SQLITE:
     default:
-        strncpy(buf, "?", bufsz);
-        buf[bufsz - 1] = '\0';
+        if (bufsz < 2) {
+            buf[0] = '\0';
+            return;
+        }
+        buf[0] = '?';
+        buf[1] = '\0';
         break;
     }
 }

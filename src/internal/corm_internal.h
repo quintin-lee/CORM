@@ -14,10 +14,20 @@ void* corm_calloc(size_t num, size_t size);
 #include "hash.h"
 #include "stmt_cache.h"
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+
+static inline int64_t
+corm_safe_double_to_i64(double f)
+{
+    if (!isfinite(f) || f < -0x1p63 || f >= 0x1p63) {
+        return 0;
+    }
+    return (int64_t)f;
+}
 
 /* Bounded field copy for DSN parsing: copies exactly len bytes, always
  * NUL-terminates. Returns CORM_OK, or CORM_ERR_BOUNDS when len overflows. */
