@@ -136,6 +136,9 @@ read_schema_from_db(const char* path, tbl_t** out_tables, int* out_count)
 
     while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
         const char* name = (const char*)sqlite3_column_text(st, 0);
+        if (!name || !name[0]) {
+            continue;
+        }
         tables = (tbl_t*)realloc(tables, (size_t)(count + 1) * sizeof(tbl_t));
         if (!tables) {
             die_fmt("realloc failed");
@@ -176,9 +179,11 @@ read_schema_from_db(const char* path, tbl_t** out_tables, int* out_count)
             const unsigned char* dv = sqlite3_column_text(cs, 4);
             int                  pk = sqlite3_column_int(cs, 5);
 
-            if (nm) {
-                strncpy(c->name, (const char*)nm, sizeof(c->name) - 1);
+            if (!nm || !((const char*)nm)[0]) {
+                sqlite3_finalize(cs);
+                die_fmt("NULL or empty column name in table %s", tables[i].name);
             }
+            strncpy(c->name, (const char*)nm, sizeof(c->name) - 1);
             if (tp) {
                 strncpy(c->sql_type, (const char*)tp, sizeof(c->sql_type) - 1);
             }
@@ -216,6 +221,39 @@ skip_whitespace(const char** p)
     while (**p && isspace((unsigned char)**p)) {
         (*p)++;
     }
+}
+
+static int
+parse_positive_int_strict(const char* s, int max_val)
+{
+    if (!s) {
+        return 0;
+    }
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    const char* end = s + strlen(s);
+    while (end > s && (end[-1] == ' ' || end[-1] == '\t')) {
+        end--;
+    }
+    if (end == s || (size_t)(end - s) > 10) {
+        return 0;
+    }
+    char buf[12];
+    for (const char* p = s; p < end; p++) {
+        if (*p < '0' || *p > '9') {
+            return 0;
+        }
+        buf[p - s] = *p;
+    }
+    buf[end - s] = '\0';
+    errno = 0;
+    char* endp = NULL;
+    long  v = strtol(buf, &endp, 10);
+    if (errno != 0 || endp != buf + (end - s) || v <= 0 || v > max_val) {
+        return 0;
+    }
+    return (int)v;
 }
 
 static corm_type_t
@@ -266,8 +304,7 @@ sql_type_to_corm(const char* type_str)
             char* end = strchr(paren + 1, ')');
             if (end) {
                 *end = '\0';
-                int n = atoi(paren + 1);
-                if (n > 0 && n < 65536) {
+                if (parse_positive_int_strict(paren + 1, 65535) > 0) {
                     return TYPE_STRING;
                 }
             }
@@ -675,7 +712,8 @@ emit_c_escaped_str(FILE* f, const char* s)
         } else if (ch == '\t') {
             fputs("\\t", f);
         } else if (ch < 0x20 || ch == 0x7f) {
-            fprintf(f, "\\x%02x", ch);
+            /* 3-digit octal prevents greedy hex digit absorption across adjacent literals */
+            fprintf(f, "\\%03o", ch);
         } else {
             fputc((int)ch, f);
         }
@@ -781,8 +819,8 @@ emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
                 char* eop = strchr(sep, ')');
                 if (eop) {
                     *eop = '\0';
-                    int sz = atoi(sep + 1);
-                    if (sz > 0 && sz < 65536) {
+                    int sz = parse_positive_int_strict(sep + 1, 65535);
+                    if (sz > 0) {
                         arr_size = sz;
                     }
                 }

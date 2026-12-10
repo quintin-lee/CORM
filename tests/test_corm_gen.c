@@ -377,6 +377,37 @@ main(void)
         printf("PASS\n");
     }
 
+    TEST("[SEC-76] octal default escape & strict VARCHAR length check");
+    {
+        /* SQL default containing '\x01' + 'a' must be emitted as '\001a' (octal), not '\x01a' */
+        const char* o_sql = "CREATE TABLE sec76_t (id INTEGER PRIMARY KEY, bad_v VARCHAR(16abc), "
+                            "ctrl TEXT DEFAULT '\x01"
+                            "a');\n";
+        system("rm -rf /tmp/cg_sec76");
+        ASSERT(run_gen(o_sql, "/tmp/cg_sec76", NULL) == 0, "SEC-76 codegen failed");
+        char* h = read_file("/tmp/cg_sec76/sec76_t.h");
+        ASSERT(h != NULL, "sec76_t.h missing");
+        if (h != NULL) {
+            /* Invalid VARCHAR(16abc) must degrade safely to char* (TEXT), not fixed array */
+            ASSERT(strstr(h, "char*") != NULL && strstr(h, "bad_v;") != NULL,
+                   "invalid VARCHAR(16abc) produced fixed array");
+            /* Control byte 0x01 followed by 'a' must use 3-digit octal \001 */
+            ASSERT(strstr(h, "\\001a") != NULL && strstr(h, "\\x01a") == NULL,
+                   "control byte used greedy \\x01 escape before hex digit");
+        }
+        free(h);
+#ifdef CORM_SOURCE_DIR
+        char ccmd[2048];
+        snprintf(ccmd,
+                 sizeof(ccmd),
+                 "cc -Wall -Wextra -Werror -I%s/include -I/tmp/cg_sec76 -c "
+                 "/tmp/cg_sec76/sec76_t.c -o /tmp/cg_sec76/sec76_t.o",
+                 CORM_SOURCE_DIR);
+        ASSERT(system(ccmd) == 0, "generated SEC-76 code failed to compile");
+#endif
+        printf("PASS\n");
+    }
+
     printf("\n=== %d failure(s) ===\n", failures);
     return failures;
 }

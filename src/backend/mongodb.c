@@ -16,7 +16,7 @@
 /* ── MongoDB backend ── */
 
 #define CORM_MONGO_LIKE_MAX_LEN 512
-#define CORM_MONGO_LIKE_MAX_WILDCARDS 16
+#define CORM_MONGO_LIKE_MAX_WILDCARDS 8
 
 corm_err_t
 corm_mongo_like_to_regex(const char* pattern, corm_strbuf_t* out)
@@ -29,7 +29,11 @@ corm_mongo_like_to_regex(const char* pattern, corm_strbuf_t* out)
         return CORM_ERR_BOUNDS;
     }
 
-    corm_strbuf_append(out, "^");
+    corm_err_t err = corm_strbuf_append(out, "^");
+    if (err != CORM_OK) {
+        corm_strbuf_free(out);
+        return err;
+    }
     int wildcard_groups = 0;
     for (const char* p = pattern; *p; p++) {
         if (*p == '%') {
@@ -38,19 +42,32 @@ corm_mongo_like_to_regex(const char* pattern, corm_strbuf_t* out)
             }
             wildcard_groups++;
             if (wildcard_groups > CORM_MONGO_LIKE_MAX_WILDCARDS) {
+                corm_strbuf_free(out);
                 return CORM_ERR_BOUNDS;
             }
-            corm_strbuf_append(out, ".*");
+            err = corm_strbuf_append(out, ".*");
         } else if (*p == '_') {
-            corm_strbuf_append(out, ".");
+            err = corm_strbuf_append(out, ".");
         } else {
             if (strchr("\\.^$|?*+()[]{}", *p) != NULL) {
-                corm_strbuf_appendn(out, "\\", 1);
+                err = corm_strbuf_appendn(out, "\\", 1);
+                if (err != CORM_OK) {
+                    corm_strbuf_free(out);
+                    return err;
+                }
             }
-            corm_strbuf_appendn(out, p, 1);
+            err = corm_strbuf_appendn(out, p, 1);
+        }
+        if (err != CORM_OK) {
+            corm_strbuf_free(out);
+            return err;
         }
     }
-    corm_strbuf_append(out, "$");
+    err = corm_strbuf_append(out, "$");
+    if (err != CORM_OK) {
+        corm_strbuf_free(out);
+        return err;
+    }
     return CORM_OK;
 }
 

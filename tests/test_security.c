@@ -2517,6 +2517,81 @@ test_sec75_core_edge_cases(void)
     printf("PASS\n");
 }
 
+static void*
+sec76_fail_malloc(size_t sz)
+{
+    (void)sz;
+    return NULL;
+}
+
+static void*
+sec76_fail_realloc(void* p, size_t sz)
+{
+    (void)p;
+    (void)sz;
+    return NULL;
+}
+
+static void
+test_sec76_dsn_ipv6_port_and_mongo_regex(void)
+{
+    printf("Testing SEC-76: strict IPv6/port DSN parsing & Mongo regex bounds/OOM... ");
+    char             err[128];
+    corm_mysql_dsn_t md = {0};
+
+    /* MySQL bracketed IPv6 + port */
+    assert(corm_mysql_parse_dsn("u:pw@[::1]:3307/appdb", &md, err, sizeof(err)) == CORM_OK);
+    assert(strcmp(md.host, "::1") == 0 && md.port == 3307 && strcmp(md.dbname, "appdb") == 0);
+    assert(corm_mysql_parse_dsn("[2001:db8::1]/appdb", &md, err, sizeof(err)) == CORM_OK);
+    assert(strcmp(md.host, "2001:db8::1") == 0 && md.port == 3306);
+    /* Invalid MySQL ports & malformed IPv6 brackets */
+    assert(corm_mysql_parse_dsn("127.0.0.1:0/db", &md, err, sizeof(err)) != CORM_OK);
+    assert(corm_mysql_parse_dsn("127.0.0.1:65536/db", &md, err, sizeof(err)) != CORM_OK);
+    assert(corm_mysql_parse_dsn("127.0.0.1:3306abc/db", &md, err, sizeof(err)) != CORM_OK);
+    assert(corm_mysql_parse_dsn("127.0.0.1:-1/db", &md, err, sizeof(err)) != CORM_OK);
+    assert(corm_mysql_parse_dsn("[::1/db", &md, err, sizeof(err)) != CORM_OK);
+    assert(corm_mysql_parse_dsn("[::1]junk/db", &md, err, sizeof(err)) != CORM_OK);
+    assert(corm_mysql_parse_dsn("::1/db", &md, err, sizeof(err)) != CORM_OK);
+
+    /* PostgreSQL bracketed IPv6 + strict port */
+    char conninfo[512];
+    assert(corm_pg_build_conninfo(
+               "u:pw@[::1]:5433/pgdb", conninfo, sizeof(conninfo), err, sizeof(err)) == CORM_OK);
+    assert(strstr(conninfo, "host='::1'") != NULL && strstr(conninfo, "port=5433") != NULL);
+    assert(corm_pg_build_conninfo(
+               "127.0.0.1:0/pgdb", conninfo, sizeof(conninfo), err, sizeof(err)) != CORM_OK);
+    assert(corm_pg_build_conninfo(
+               "127.0.0.1:5432xyz/pgdb", conninfo, sizeof(conninfo), err, sizeof(err)) != CORM_OK);
+    assert(corm_pg_build_conninfo("[::1/pgdb", conninfo, sizeof(conninfo), err, sizeof(err)) !=
+           CORM_OK);
+
+    /* Redis bracketed IPv6 + strict port & db_index */
+    corm_redis_dsn_t rd = {0};
+    assert(corm_redis_parse_dsn("redis://[::1]:6380/2", &rd) == CORM_OK);
+    assert(strcmp(rd.host, "::1") == 0 && rd.port == 6380 && rd.db_index == 2);
+    assert(corm_redis_parse_dsn("redis://127.0.0.1:70000/0", &rd) != CORM_OK);
+    assert(corm_redis_parse_dsn("redis://127.0.0.1:6379abc/0", &rd) != CORM_OK);
+    assert(corm_redis_parse_dsn("redis://127.0.0.1:6379/2abc", &rd) != CORM_OK);
+    assert(corm_redis_parse_dsn("redis://127.0.0.1:6379/-1", &rd) != CORM_OK);
+
+    /* Mongo LIKE regex: 8 wildcards pass, 9 wildcards fail CORM_ERR_BOUNDS */
+    corm_strbuf_t re = CORM_STRBUF_INIT;
+    assert(corm_mongo_like_to_regex("a%b%c%d%e%f%g%h%i", &re) == CORM_OK);
+    corm_strbuf_free(&re);
+    re = (corm_strbuf_t)CORM_STRBUF_INIT;
+    assert(corm_mongo_like_to_regex("a%b%c%d%e%f%g%h%i%j", &re) == CORM_ERR_BOUNDS);
+    corm_strbuf_free(&re);
+
+    /* Mongo LIKE regex OOM propagates CORM_ERR_NOMEM cleanly */
+    corm_set_allocator(sec76_fail_malloc, sec76_fail_realloc, NULL, NULL);
+    re = (corm_strbuf_t)CORM_STRBUF_INIT;
+    assert(corm_mongo_like_to_regex("abc%", &re) == CORM_ERR_NOMEM);
+    corm_set_allocator(NULL, NULL, NULL, NULL);
+    corm_strbuf_free(&re);
+
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2571,6 +2646,7 @@ main(void)
     test_sec70_null_guards();
     test_sec74_tx_lifecycle_and_elapsed();
     test_sec75_core_edge_cases();
+    test_sec76_dsn_ipv6_port_and_mongo_regex();
 
     printf("All security tests passed!\n");
     return 0;

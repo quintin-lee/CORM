@@ -75,28 +75,20 @@ corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
     if (slash) {
         *slash = '\0';
         if (slash[1] != '\0') {
-            out->db_index = atoi(slash + 1);
-            if (out->db_index < 0) {
-                out->db_index = 0;
+            int db_idx = 0;
+            rc = corm_parse_nonneg_int_strict(slash + 1, strlen(slash + 1), 0, INT_MAX, &db_idx);
+            if (rc != CORM_OK) {
+                goto cleanup;
             }
+            out->db_index = db_idx;
         }
     }
 
     if (host_part[0]) {
-        char* pcolon = strrchr(host_part, ':');
-        if (pcolon) {
-            *pcolon = '\0';
-            int p = atoi(pcolon + 1);
-            if (p > 0 && p <= 65535) {
-                out->port = p;
-            }
-        }
-        if (host_part[0]) {
-            if (corm_copy_field(out->host, sizeof(out->host), host_part, strlen(host_part)) !=
-                CORM_OK) {
-                rc = CORM_ERR_BOUNDS;
-                goto cleanup;
-            }
+        rc = corm_split_host_port(
+            host_part, strlen(host_part), out->host, sizeof(out->host), &out->port);
+        if (rc != CORM_OK) {
+            goto cleanup;
         }
     }
 

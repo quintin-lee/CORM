@@ -127,7 +127,8 @@ corm_pg_build_conninfo(
         s = at + 1;
     }
 
-    char* slash = strchr(s, '/');
+    char*  slash = strchr(s, '/');
+    size_t host_part_len = slash ? (size_t)(slash - s) : strlen(s);
     if (slash) {
         if (corm_copy_field(dbname, sizeof(dbname), slash + 1, strlen(slash + 1)) != CORM_OK) {
             if (err_buf && err_buf_sz > 0) {
@@ -136,41 +137,17 @@ corm_pg_build_conninfo(
             rc = CORM_ERR_BOUNDS;
             goto cleanup;
         }
-        size_t hostlen = (size_t)(slash - s);
-        if (hostlen > 0) {
-            if (corm_copy_field(host, sizeof(host), s, hostlen) != CORM_OK) {
-                if (err_buf && err_buf_sz > 0) {
-                    snprintf(err_buf, err_buf_sz, "DSN host too long");
-                }
-                rc = CORM_ERR_BOUNDS;
-                goto cleanup;
+    }
+    if (host_part_len > 0) {
+        rc = corm_split_host_port(s, host_part_len, host, sizeof(host), &port);
+        if (rc != CORM_OK) {
+            if (err_buf && err_buf_sz > 0) {
+                snprintf(err_buf,
+                         err_buf_sz,
+                         rc == CORM_ERR_BOUNDS ? "DSN host/port out of bounds"
+                                               : "Malformed DSN host/port");
             }
-        }
-        char* hcolon = strchr(host, ':');
-        if (hcolon) {
-            *hcolon = '\0';
-            port = atoi(hcolon + 1);
-        }
-    } else {
-        char* hcolon = strchr(s, ':');
-        if (hcolon) {
-            size_t hostlen = (size_t)(hcolon - s);
-            if (corm_copy_field(host, sizeof(host), s, hostlen) != CORM_OK) {
-                if (err_buf && err_buf_sz > 0) {
-                    snprintf(err_buf, err_buf_sz, "DSN host too long");
-                }
-                rc = CORM_ERR_BOUNDS;
-                goto cleanup;
-            }
-            port = atoi(hcolon + 1);
-        } else {
-            if (corm_copy_field(host, sizeof(host), s, strlen(s)) != CORM_OK) {
-                if (err_buf && err_buf_sz > 0) {
-                    snprintf(err_buf, err_buf_sz, "DSN host too long");
-                }
-                rc = CORM_ERR_BOUNDS;
-                goto cleanup;
-            }
+            goto cleanup;
         }
     }
 
@@ -616,7 +593,13 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
 
     /* Column info */
     for (int i = 0; i < col_count; i++) {
-        res->column_names[i] = corm_strdup(PQfname(pgres, i));
+        const char* cname = PQfname(pgres, i);
+        res->column_names[i] = corm_strdup(cname ? cname : "");
+        if (!res->column_names[i]) {
+            PQclear(pgres);
+            corm_result_release(res);
+            return CORM_ERR_NOMEM;
+        }
         Oid pgtype = PQftype(pgres, i);
         switch (pgtype) {
         case 20:
@@ -673,23 +656,31 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
                 break;
             case CORM_JSON:
                 v->v.s = corm_strdup(PQgetvalue(pgres, r, i));
+                if (!v->v.s) {
+                    PQclear(pgres);
+                    corm_result_release(res);
+                    return CORM_ERR_NOMEM;
+                }
                 break;
             case CORM_BLOB: {
                 size_t         len = 0;
                 unsigned char* blob =
                     PQunescapeBytea((unsigned char*)PQgetvalue(pgres, r, i), &len);
                 if (!blob) {
-                    v->is_null = true;
-                    break;
+                    PQclear(pgres);
+                    corm_result_release(res);
+                    return CORM_ERR_NOMEM;
                 }
                 if (len > 0) {
                     v->v.blob.data = corm_malloc(len);
-                    if (v->v.blob.data) {
-                        memcpy(v->v.blob.data, blob, len);
-                        v->v.blob.len = len;
-                    } else {
-                        v->is_null = true;
+                    if (!v->v.blob.data) {
+                        PQfreemem(blob);
+                        PQclear(pgres);
+                        corm_result_release(res);
+                        return CORM_ERR_NOMEM;
                     }
+                    memcpy(v->v.blob.data, blob, len);
+                    v->v.blob.len = len;
                 } else {
                     v->v.blob.data = NULL;
                     v->v.blob.len = 0;
@@ -699,6 +690,11 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
             }
             default:
                 v->v.s = corm_strdup(PQgetvalue(pgres, r, i));
+                if (!v->v.s) {
+                    PQclear(pgres);
+                    corm_result_release(res);
+                    return CORM_ERR_NOMEM;
+                }
                 break;
             }
         }
@@ -922,8 +918,14 @@ pg_advisory_unlock(corm_t* db, int64_t lock_id)
     snprintf(buf, sizeof(buf), "SELECT pg_advisory_unlock(%" PRId64 ")", lock_id);
     corm_result_t* res = NULL;
     corm_err_t     err = pg_query(db, buf, NULL, 0, &res);
+    if (err != CORM_OK) {
+        corm_result_release(res);
+        return err;
+    }
+    bool ok = (res && res->row_count > 0 && res->column_count > 0 &&
+               !corm_result_is_null(res, 0, 0) && corm_result_bool(res, 0, 0));
     corm_result_release(res);
-    return err;
+    return ok ? CORM_OK : CORM_ERR_LOCK;
 }
 
 static corm_backend_t postgres_backend = {

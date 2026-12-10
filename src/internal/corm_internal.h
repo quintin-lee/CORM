@@ -13,11 +13,13 @@ void* corm_calloc(size_t num, size_t size);
 
 #include "hash.h"
 #include "stmt_cache.h"
+#include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static inline int64_t
@@ -40,6 +42,84 @@ corm_copy_field(char* dst, size_t dstsz, const char* src, size_t len)
     memcpy(dst, src, len);
     dst[len] = '\0';
     return CORM_OK;
+}
+
+static inline corm_err_t
+corm_parse_nonneg_int_strict(const char* s, size_t len, int min_val, int max_val, int* out_val)
+{
+    if (!s || len == 0 || !out_val || len > 10) {
+        return len == 0 ? CORM_ERR_TYPE : CORM_ERR_BOUNDS;
+    }
+    char buf[12];
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] < '0' || s[i] > '9') {
+            return CORM_ERR_TYPE;
+        }
+        buf[i] = s[i];
+    }
+    buf[len] = '\0';
+    errno = 0;
+    char* endp = NULL;
+    long  v = strtol(buf, &endp, 10);
+    if (errno != 0 || endp != buf + len) {
+        return CORM_ERR_BOUNDS;
+    }
+    if (v < (long)min_val || v > (long)max_val) {
+        return CORM_ERR_BOUNDS;
+    }
+    *out_val = (int)v;
+    return CORM_OK;
+}
+
+static inline corm_err_t
+corm_split_host_port(const char* hp, size_t len, char* host_out, size_t host_sz, int* port_out)
+{
+    if (!hp || !host_out || !port_out || host_sz == 0) {
+        return CORM_ERR_NULL;
+    }
+    if (len == 0) {
+        return CORM_OK;
+    }
+    if (hp[0] == '[') {
+        const char* close = (const char*)memchr(hp, ']', len);
+        if (!close || close == hp + 1) {
+            return CORM_ERR_TYPE;
+        }
+        size_t inner_len = (size_t)(close - (hp + 1));
+        size_t tail_off = (size_t)(close - hp) + 1;
+        if (tail_off < len) {
+            if (hp[tail_off] != ':') {
+                return CORM_ERR_TYPE;
+            }
+            corm_err_t perr = corm_parse_nonneg_int_strict(
+                hp + tail_off + 1, len - tail_off - 1, 1, 65535, port_out);
+            if (perr != CORM_OK) {
+                return perr;
+            }
+        }
+        return corm_copy_field(host_out, host_sz, hp + 1, inner_len);
+    }
+
+    const char* c1 = (const char*)memchr(hp, ':', len);
+    if (c1) {
+        /* Reject unbracketed IPv6 or extra colons */
+        const char* rest = c1 + 1;
+        size_t      rest_len = len - (size_t)(rest - hp);
+        if (memchr(rest, ':', rest_len) != NULL) {
+            return CORM_ERR_TYPE;
+        }
+        corm_err_t perr = corm_parse_nonneg_int_strict(rest, rest_len, 1, 65535, port_out);
+        if (perr != CORM_OK) {
+            return perr;
+        }
+        size_t hlen = (size_t)(c1 - hp);
+        if (hlen > 0) {
+            return corm_copy_field(host_out, host_sz, hp, hlen);
+        }
+        return CORM_OK;
+    }
+
+    return corm_copy_field(host_out, host_sz, hp, len);
 }
 
 typedef struct {

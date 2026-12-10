@@ -140,7 +140,8 @@ corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size
         query_str++;
     }
 
-    char* slash = strchr(p, '/');
+    char*  slash = strchr(p, '/');
+    size_t host_part_len = slash ? (size_t)(slash - p) : strlen(p);
     if (slash) {
         if (corm_copy_field(out->dbname, sizeof(out->dbname), slash + 1, strlen(slash + 1)) !=
             CORM_OK) {
@@ -150,41 +151,17 @@ corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size
             rc = CORM_ERR_BOUNDS;
             goto cleanup;
         }
-        size_t hostlen = (size_t)(slash - p);
-        if (hostlen > 0) {
-            if (corm_copy_field(out->host, sizeof(out->host), p, hostlen) != CORM_OK) {
-                if (err_buf && err_buf_sz > 0) {
-                    snprintf(err_buf, err_buf_sz, "DSN host too long");
-                }
-                rc = CORM_ERR_BOUNDS;
-                goto cleanup;
+    }
+    if (host_part_len > 0) {
+        rc = corm_split_host_port(p, host_part_len, out->host, sizeof(out->host), &out->port);
+        if (rc != CORM_OK) {
+            if (err_buf && err_buf_sz > 0) {
+                snprintf(err_buf,
+                         err_buf_sz,
+                         rc == CORM_ERR_BOUNDS ? "DSN host/port out of bounds"
+                                               : "Malformed DSN host/port");
             }
-        }
-        char* hcolon = strchr(out->host, ':');
-        if (hcolon) {
-            *hcolon = '\0';
-            out->port = atoi(hcolon + 1);
-        }
-    } else {
-        char* hcolon = strchr(p, ':');
-        if (hcolon) {
-            size_t hostlen = (size_t)(hcolon - p);
-            if (corm_copy_field(out->host, sizeof(out->host), p, hostlen) != CORM_OK) {
-                if (err_buf && err_buf_sz > 0) {
-                    snprintf(err_buf, err_buf_sz, "DSN host too long");
-                }
-                rc = CORM_ERR_BOUNDS;
-                goto cleanup;
-            }
-            out->port = atoi(hcolon + 1);
-        } else if (p[0]) {
-            if (corm_copy_field(out->host, sizeof(out->host), p, strlen(p)) != CORM_OK) {
-                if (err_buf && err_buf_sz > 0) {
-                    snprintf(err_buf, err_buf_sz, "DSN host too long");
-                }
-                rc = CORM_ERR_BOUNDS;
-                goto cleanup;
-            }
+            goto cleanup;
         }
     }
 
@@ -648,16 +625,26 @@ mysql_simple_query(MYSQL* handle, corm_result_t** out)
         return CORM_OK;
     }
 
-    int col_count = mysql_num_fields(mysql_res);
-    int row_count = (int)mysql_num_rows(mysql_res);
+    unsigned int raw_cols = mysql_num_fields(mysql_res);
+    MYSQL_FIELD* fields = mysql_fetch_fields(mysql_res);
+    if (raw_cols == 0 || raw_cols > (unsigned int)INT_MAX || !fields) {
+        mysql_free_result(mysql_res);
+        *out = NULL;
+        return raw_cols == 0 ? CORM_OK : CORM_ERR_BOUNDS;
+    }
+    my_ulonglong raw_rows = mysql_num_rows(mysql_res);
+    if (raw_rows > (my_ulonglong)INT_MAX) {
+        mysql_free_result(mysql_res);
+        return CORM_ERR_BOUNDS;
+    }
+    int col_count = (int)raw_cols;
+    int row_count = (int)raw_rows;
 
     corm_result_t* res = corm_result_new(col_count, row_count);
     if (!res) {
         mysql_free_result(mysql_res);
         return CORM_ERR_NOMEM;
     }
-
-    MYSQL_FIELD* fields = mysql_fetch_fields(mysql_res);
     for (int i = 0; i < col_count; i++) {
         res->column_names[i] = corm_strdup(fields[i].name);
         if (!res->column_names[i]) {
@@ -765,8 +752,14 @@ mysql_stmt_query(corm_t*         db,
         return CORM_OK;
     }
 
-    int          col_count = mysql_num_fields(meta);
+    unsigned int raw_cols = mysql_num_fields(meta);
     MYSQL_FIELD* fields = mysql_fetch_fields(meta);
+    if (raw_cols == 0 || raw_cols > (unsigned int)INT_MAX || !fields) {
+        corm_set_err_msg(db, "Invalid MySQL prepared statement metadata");
+        mysql_free_result(meta);
+        return CORM_ERR_BOUNDS;
+    }
+    int col_count = (int)raw_cols;
 
     /* Populate fields[i].max_length accurately so large TEXT/BLOB columns are not truncated. */
     bool update_max_len = true;
@@ -779,7 +772,14 @@ mysql_stmt_query(corm_t*         db,
         return CORM_ERR_BACKEND;
     }
 
-    int row_count = (int)mysql_stmt_num_rows(stmt);
+    my_ulonglong raw_rows = mysql_stmt_num_rows(stmt);
+    if (raw_rows > (my_ulonglong)INT_MAX) {
+        corm_set_err_msg(db, "MySQL result row count exceeds INT_MAX");
+        mysql_free_result(meta);
+        mysql_stmt_free_result(stmt);
+        return CORM_ERR_BOUNDS;
+    }
+    int row_count = (int)raw_rows;
 
     corm_result_t* res = corm_result_new(col_count, row_count);
     if (!res) {
