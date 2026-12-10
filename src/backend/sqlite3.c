@@ -1,3 +1,4 @@
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,46 +22,60 @@ sqlite_finalize_stmt(void* s)
     sqlite3_finalize((sqlite3_stmt*)s);
 }
 
-static void
+static corm_err_t
 sqlite_bind_params(sqlite3_stmt* stmt, corm_value_t* params, int param_count)
 {
     for (int i = 0; i < param_count; i++) {
         corm_value_t* val = &params[i];
         int           idx = i + 1;
+        int           rc = SQLITE_OK;
         if (val->is_null) {
-            sqlite3_bind_null(stmt, idx);
+            rc = sqlite3_bind_null(stmt, idx);
         } else {
             switch (val->type) {
             case CORM_INT:
             case CORM_INT64:
-                sqlite3_bind_int64(stmt, idx, val->v.i);
+                rc = sqlite3_bind_int64(stmt, idx, val->v.i);
                 break;
             case CORM_FLOAT:
             case CORM_DOUBLE:
-                sqlite3_bind_double(stmt, idx, val->v.f);
+                rc = sqlite3_bind_double(stmt, idx, val->v.f);
                 break;
             case CORM_STRING:
             case CORM_TEXT:
             case CORM_JSON:
             case CORM_JSONB:
-                sqlite3_bind_text(stmt, idx, val->v.s, -1, SQLITE_TRANSIENT);
+                if (!val->v.s) {
+                    rc = sqlite3_bind_null(stmt, idx);
+                } else {
+                    rc = sqlite3_bind_text(stmt, idx, val->v.s, -1, SQLITE_TRANSIENT);
+                }
                 break;
             case CORM_DATETIME: {
                 char iso_buf[32];
                 corm_datetime_to_iso(val->v.i, iso_buf, sizeof(iso_buf));
-                sqlite3_bind_text(stmt, idx, iso_buf, -1, SQLITE_TRANSIENT);
+                rc = sqlite3_bind_text(stmt, idx, iso_buf, -1, SQLITE_TRANSIENT);
                 break;
             }
             case CORM_BOOL:
-                sqlite3_bind_int(stmt, idx, val->v.b ? 1 : 0);
+                rc = sqlite3_bind_int(stmt, idx, val->v.b ? 1 : 0);
                 break;
             case CORM_BLOB:
-                sqlite3_bind_blob(
+                if (val->v.blob.len > (size_t)INT_MAX) {
+                    return CORM_ERR_BOUNDS;
+                }
+                rc = sqlite3_bind_blob(
                     stmt, idx, val->v.blob.data, (int)val->v.blob.len, SQLITE_TRANSIENT);
                 break;
+            default:
+                return CORM_ERR_TYPE;
             }
         }
+        if (rc != SQLITE_OK) {
+            return CORM_ERR_BACKEND;
+        }
     }
+    return CORM_OK;
 }
 
 static sqlite3_stmt*
@@ -160,7 +175,13 @@ sqlite_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
         return CORM_ERR_BACKEND;
     }
 
-    sqlite_bind_params(stmt, params, param_count);
+    corm_err_t berr = sqlite_bind_params(stmt, params, param_count);
+    if (berr != CORM_OK) {
+        corm_set_err_msg(
+            db, "%s", berr == CORM_ERR_BOUNDS ? "blob exceeds INT_MAX" : sqlite3_errmsg(handle));
+        sqlite_cleanup_stmt(db, sql);
+        return berr;
+    }
 
     rc = sqlite3_step(stmt);
 
@@ -209,7 +230,13 @@ sqlite_query(
         return CORM_ERR_BACKEND;
     }
 
-    sqlite_bind_params(stmt, params, param_count);
+    corm_err_t berr = sqlite_bind_params(stmt, params, param_count);
+    if (berr != CORM_OK) {
+        corm_set_err_msg(
+            db, "%s", berr == CORM_ERR_BOUNDS ? "blob exceeds INT_MAX" : sqlite3_errmsg(handle));
+        sqlite_cleanup_stmt(db, sql);
+        return berr;
+    }
 
     int col_count = sqlite3_column_count(stmt);
 

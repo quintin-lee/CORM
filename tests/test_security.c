@@ -1,6 +1,7 @@
 #include "../src/internal/corm_internal.h"
 #include "corm_pub.h"
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -688,6 +689,38 @@ test_sec24_expr_max_depth(void)
     printf("PASS\n");
 }
 
+static void
+test_sec27_sqlite_bind_checks(void)
+{
+    printf("  TEST: [SEC-27] SQLite bind error checking and BLOB size_t overflow ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE t27 (id INTEGER PRIMARY KEY, b BLOB)") == CORM_OK);
+
+    uint8_t      dummy = 0xAB;
+    corm_value_t oversized_blob = {
+        .type = CORM_BLOB, .v.blob = {&dummy, (size_t)INT_MAX + 1u}
+    };
+    assert(corm_exec_params(db, "INSERT INTO t27 (b) VALUES (?)", &oversized_blob, 1) ==
+           CORM_ERR_BOUNDS);
+
+    corm_result_t* res = NULL;
+    assert(corm_raw_params(db, "SELECT * FROM t27 WHERE id = ?", &oversized_blob, 1, &res) ==
+           CORM_ERR_BOUNDS);
+    assert(res == NULL);
+
+    /* Extra parameter triggers SQLITE_RANGE -> CORM_ERR_BACKEND instead of silent bind failure */
+    corm_value_t extra_params[2] = {
+        {.type = CORM_INT, .v.i = 1},
+        {.type = CORM_INT, .v.i = 2},
+    };
+    assert(corm_exec_params(db, "INSERT INTO t27 (id) VALUES (?)", extra_params, 2) ==
+           CORM_ERR_BACKEND);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -709,6 +742,7 @@ main(void)
     test_sec21_describe_allocator_consistency();
     test_sec22_dsn_at_password_and_scrub();
     test_sec24_expr_max_depth();
+    test_sec27_sqlite_bind_checks();
 
     printf("All security tests passed!\n");
     return 0;
