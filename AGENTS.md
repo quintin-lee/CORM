@@ -95,7 +95,17 @@ tools/corm-gen/     # 代码生成器 CLI
 docs/               # 架构、驱动指南、RFC
 ```
 
-## 9. 常用命令速查
+## 9. 结果集内存所有权
+
+`corm_result_t` 使用线程安全的引用计数管理内存：
+
+- `corm_result_new()` 返回引用计数为 1 的结果，调用者拥有此引用，必须调用 `corm_result_release()` 释放
+- `corm_result_retain()` 增加引用计数，用于多线程共享结果；每个 retain 必须配对一个 release
+- `corm_result_release()` 减少引用计数，归零时释放所有内存（行数据、列名、datetime 缓存、预加载结果）
+- 使用 `CORM_AUTO_RESULT` RAII 宏可自动调用 `corm_result_release()`，避免遗漏释放
+- 切勿在未配对 retain/release 的情况下跨线程共享结果指针
+
+## 10. 常用命令速查
 
 ```bash
 # 格式化检查

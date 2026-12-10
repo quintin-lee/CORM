@@ -32,11 +32,19 @@ struct corm_result {
 };
 typedef struct corm_result corm_result_t;
 
-/** Allocate a new result container (internal). Use backends to populate. */
+/** Allocate a new result container (internal). Use backends to populate.
+ *  The returned result has an initial reference count of 1. The caller owns
+ *  this reference and MUST call corm_result_release() exactly once when done.
+ *  If the result is shared across threads, call corm_result_retain() for each
+ *  additional owner; each retain must be matched by a corresponding release. */
 extern corm_result_t* corm_result_new(int column_count, int row_count);
-/** Increment reference count. */
+/** Increment reference count. Returns a new shared ownership reference that
+ *  MUST be matched by a corresponding corm_result_release() call. Safe to call
+ *  from multiple threads concurrently. */
 extern void corm_result_retain(corm_result_t* r);
-/** Decrement reference count and free when it reaches zero. */
+/** Decrement reference count and free when it reaches zero. Safe to call from
+ *  multiple threads concurrently. When refcount drops to 0, all owned memory
+ *  (row data, column names, datetime cache, preloaded results) is freed. */
 extern void corm_result_release(corm_result_t* r);
 /** Return number of rows in the result set. */
 extern int corm_result_row_count(corm_result_t* r);
