@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -116,13 +117,20 @@ generate_lock_token(char out[64])
 
 #define MEM_CACHE_BUCKETS 1024
 #define MEM_VER_BUCKETS 256
+#define MEM_LOCK_BUCKETS 256
+#define MEM_LOCK_MAX_ENTRIES 4096
 #define MEM_CACHE_MAX_ENTRIES 4096
 #define MEM_CACHE_MAX_BYTES (64ULL * 1024ULL * 1024ULL)
 
+typedef struct mem_kv_blob {
+    _Atomic int refs;
+    size_t      len;
+    uint8_t     data[];
+} mem_kv_blob_t;
+
 typedef struct mem_kv_entry {
     char*                key;
-    uint8_t*             data;
-    size_t               len;
+    mem_kv_blob_t*       blob;
     int64_t              expires_at_ms; /* 0 = no expiry */
     struct mem_kv_entry* hash_next;
     struct mem_kv_entry* lru_prev;
@@ -144,10 +152,45 @@ typedef struct {
     mem_kv_entry_t*   lru_tail;
     size_t            entry_count;
     size_t            total_bytes;
+    size_t            total_meta_bytes;
     size_t            max_entries;
     size_t            max_bytes;
-    mem_lock_entry_t* lock_head;
+    mem_lock_entry_t* lock_buckets[MEM_LOCK_BUCKETS];
+    size_t            lock_count;
+    size_t            lock_prune_cursor;
 } mem_cache_impl_t;
+
+static mem_kv_blob_t*
+mem_blob_alloc(const void* data, size_t len)
+{
+    if (len > SIZE_MAX - sizeof(mem_kv_blob_t) - 1) {
+        return NULL;
+    }
+    mem_kv_blob_t* b = (mem_kv_blob_t*)corm_malloc(sizeof(mem_kv_blob_t) + (len > 0 ? len : 1));
+    if (!b) {
+        return NULL;
+    }
+    atomic_init(&b->refs, 1);
+    b->len = len;
+    if (len > 0 && data) {
+        memcpy(b->data, data, len);
+    }
+    return b;
+}
+
+static void
+mem_blob_release(mem_kv_blob_t* b)
+{
+    if (b && atomic_fetch_sub_explicit(&b->refs, 1, memory_order_acq_rel) == 1) {
+        corm_free(b);
+    }
+}
+
+static inline size_t
+mem_kv_meta_size(const char* key)
+{
+    return strlen(key) + 1 + sizeof(mem_kv_entry_t);
+}
 
 static size_t
 mem_hash_key_raw(const char* key)
@@ -201,7 +244,7 @@ mem_del_ver(mem_cache_impl_t* mc, const char* key)
             mem_kv_entry_t* doomed = *pp;
             *pp = doomed->hash_next;
             corm_free(doomed->key);
-            corm_free(doomed->data);
+            mem_blob_release(doomed->blob);
             corm_free(doomed);
             return;
         }
@@ -253,25 +296,51 @@ mem_evict_entry(mem_cache_impl_t* mc, mem_kv_entry_t* e)
     }
     mem_lru_unlink(mc, e);
     mc->entry_count--;
-    mc->total_bytes -= e->len;
+    mc->total_bytes -= e->blob ? e->blob->len : 0;
+    mc->total_meta_bytes -= mem_kv_meta_size(e->key);
     corm_free(e->key);
-    corm_free(e->data);
+    mem_blob_release(e->blob);
     corm_free(e);
 }
 
-static void
-mem_prune_locks(mem_cache_impl_t* mc, int64_t now)
+static size_t
+mem_lock_bucket(const char* key)
 {
-    mem_lock_entry_t** lp = &mc->lock_head;
+    return mem_hash_key_raw(key) & (MEM_LOCK_BUCKETS - 1);
+}
+
+static void
+mem_prune_lock_bucket(mem_cache_impl_t* mc, size_t b, int64_t now)
+{
+    mem_lock_entry_t** lp = &mc->lock_buckets[b];
     while (*lp) {
         mem_lock_entry_t* l = *lp;
         if (l->expires_at_ms > 0 && now >= l->expires_at_ms) {
             *lp = l->next;
+            mc->lock_count--;
             corm_free(l->key);
             corm_free(l);
         } else {
             lp = &l->next;
         }
+    }
+}
+
+static void
+mem_prune_locks_all(mem_cache_impl_t* mc, int64_t now)
+{
+    for (size_t b = 0; b < MEM_LOCK_BUCKETS; b++) {
+        mem_prune_lock_bucket(mc, b, now);
+    }
+}
+
+static void
+mem_prune_locks(mem_cache_impl_t* mc, int64_t now)
+{
+    for (size_t i = 0; i < 16; i++) {
+        size_t b = mc->lock_prune_cursor;
+        mc->lock_prune_cursor = (b + 1) & (MEM_LOCK_BUCKETS - 1);
+        mem_prune_lock_bucket(mc, b, now);
     }
 }
 
@@ -315,49 +384,51 @@ mem_get(void* impl, const char* key, void** out_data, size_t* out_len)
 {
     mem_cache_impl_t* mc = (mem_cache_impl_t*)impl;
     int64_t           now = cache_now_ms();
+    mem_kv_blob_t*    blob = NULL;
+
     pthread_mutex_lock(&mc->mu);
     if (is_table_ver_key(key)) {
         mem_kv_entry_t* ve = mem_find_ver(mc, key);
-        if (!ve) {
+        if (!ve || !ve->blob) {
             pthread_mutex_unlock(&mc->mu);
             return CORM_ERR_NOTFOUND;
         }
-        void* copy = corm_malloc(ve->len > 0 ? ve->len : 1);
-        if (!copy) {
+        blob = ve->blob;
+        atomic_fetch_add_explicit(&blob->refs, 1, memory_order_relaxed);
+        pthread_mutex_unlock(&mc->mu);
+    } else {
+        mem_kv_entry_t* e = mem_find_kv(mc, key);
+        if (!e) {
             pthread_mutex_unlock(&mc->mu);
-            return CORM_ERR_NOMEM;
+            return CORM_ERR_NOTFOUND;
         }
-        if (ve->len > 0) {
-            memcpy(copy, ve->data, ve->len);
+        if (e->expires_at_ms > 0 && now >= e->expires_at_ms) {
+            mem_evict_entry(mc, e);
+            pthread_mutex_unlock(&mc->mu);
+            return CORM_ERR_NOTFOUND;
         }
-        *out_data = copy;
-        *out_len = ve->len;
+        mem_lru_unlink(mc, e);
+        mem_lru_push_head(mc, e);
+        blob = e->blob;
+        if (!blob) {
+            pthread_mutex_unlock(&mc->mu);
+            return CORM_ERR_NOTFOUND;
+        }
+        atomic_fetch_add_explicit(&blob->refs, 1, memory_order_relaxed);
         pthread_mutex_unlock(&mc->mu);
-        return CORM_OK;
     }
-    mem_kv_entry_t* e = mem_find_kv(mc, key);
-    if (!e) {
-        pthread_mutex_unlock(&mc->mu);
-        return CORM_ERR_NOTFOUND;
-    }
-    if (e->expires_at_ms > 0 && now >= e->expires_at_ms) {
-        mem_evict_entry(mc, e);
-        pthread_mutex_unlock(&mc->mu);
-        return CORM_ERR_NOTFOUND;
-    }
-    mem_lru_unlink(mc, e);
-    mem_lru_push_head(mc, e);
-    void* copy = corm_malloc(e->len > 0 ? e->len : 1);
+
+    void* copy = corm_malloc(blob->len > 0 ? blob->len : 1);
     if (!copy) {
-        pthread_mutex_unlock(&mc->mu);
+        mem_blob_release(blob);
         return CORM_ERR_NOMEM;
     }
-    if (e->len > 0) {
-        memcpy(copy, e->data, e->len);
+    if (blob->len > 0) {
+        memcpy(copy, blob->data, blob->len);
     }
     *out_data = copy;
-    *out_len = e->len;
-    pthread_mutex_unlock(&mc->mu);
+    *out_len = blob->len;
+    mem_blob_release(blob);
     return CORM_OK;
 }
 
@@ -365,28 +436,21 @@ static corm_err_t
 mem_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_ms)
 {
     mem_cache_impl_t* mc = (mem_cache_impl_t*)impl;
-    if (len > mc->max_bytes && !is_table_ver_key(key)) {
-        return CORM_ERR_BOUNDS;
-    }
-    uint8_t* buf = NULL;
-    if (len > 0) {
-        buf = (uint8_t*)corm_malloc(len);
-        if (!buf) {
-            return CORM_ERR_NOMEM;
-        }
-        memcpy(buf, data, len);
+    bool              is_ver = is_table_ver_key(key);
+    mem_kv_blob_t*    blob = mem_blob_alloc(data, len);
+    if (!blob) {
+        return CORM_ERR_NOMEM;
     }
 
     int64_t now = cache_now_ms();
     int64_t exp = cache_add_ttl_ms(now, ttl_ms);
 
     pthread_mutex_lock(&mc->mu);
-    if (is_table_ver_key(key)) {
+    if (is_ver) {
         mem_kv_entry_t* ve = mem_find_ver(mc, key);
         if (ve) {
-            corm_free(ve->data);
-            ve->data = buf;
-            ve->len = len;
+            mem_blob_release(ve->blob);
+            ve->blob = blob;
             ve->expires_at_ms = 0;
         } else {
             ve = (mem_kv_entry_t*)corm_calloc(1, sizeof(mem_kv_entry_t));
@@ -394,13 +458,12 @@ mem_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_m
             if (!ve || !kcopy) {
                 corm_free(ve);
                 corm_free(kcopy);
-                corm_free(buf);
                 pthread_mutex_unlock(&mc->mu);
+                mem_blob_release(blob);
                 return CORM_ERR_NOMEM;
             }
             ve->key = kcopy;
-            ve->data = buf;
-            ve->len = len;
+            ve->blob = blob;
             size_t idx = mem_hash_key_raw(key) & (MEM_VER_BUCKETS - 1);
             ve->hash_next = mc->ver_buckets[idx];
             mc->ver_buckets[idx] = ve;
@@ -408,13 +471,19 @@ mem_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_m
         pthread_mutex_unlock(&mc->mu);
         return CORM_OK;
     }
+
+    if (len > mc->max_bytes || mc->max_entries == 0) {
+        pthread_mutex_unlock(&mc->mu);
+        mem_blob_release(blob);
+        return CORM_ERR_BOUNDS;
+    }
+
     mem_prune_expired_kv_tail(mc, now);
     mem_kv_entry_t* e = mem_find_kv(mc, key);
     if (e) {
-        mc->total_bytes -= e->len;
-        corm_free(e->data);
-        e->data = buf;
-        e->len = len;
+        mc->total_bytes -= e->blob ? e->blob->len : 0;
+        mem_blob_release(e->blob);
+        e->blob = blob;
         e->expires_at_ms = exp;
         mc->total_bytes += len;
         mem_lru_unlink(mc, e);
@@ -433,13 +502,12 @@ mem_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_m
         if (!e || !kcopy) {
             corm_free(e);
             corm_free(kcopy);
-            corm_free(buf);
             pthread_mutex_unlock(&mc->mu);
+            mem_blob_release(blob);
             return CORM_ERR_NOMEM;
         }
         e->key = kcopy;
-        e->data = buf;
-        e->len = len;
+        e->blob = blob;
         e->expires_at_ms = exp;
         size_t idx = mem_hash_key(key);
         e->hash_next = mc->buckets[idx];
@@ -447,6 +515,7 @@ mem_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_m
         mem_lru_push_head(mc, e);
         mc->entry_count++;
         mc->total_bytes += len;
+        mc->total_meta_bytes += mem_kv_meta_size(kcopy);
     }
     pthread_mutex_unlock(&mc->mu);
     return CORM_OK;
@@ -480,10 +549,10 @@ mem_incr(void* impl, const char* key, int64_t* out_val)
     if (is_ver) {
         mem_kv_entry_t* ve = mem_find_ver(mc, key);
         int64_t         cur = 0;
-        if (ve && ve->data && ve->len > 0 && ve->len < 64) {
+        if (ve && ve->blob && ve->blob->len > 0 && ve->blob->len < 64) {
             char num_buf[64];
-            memcpy(num_buf, ve->data, ve->len);
-            num_buf[ve->len] = '\0';
+            memcpy(num_buf, ve->blob->data, ve->blob->len);
+            num_buf[ve->blob->len] = '\0';
             cur = strtoll(num_buf, NULL, 10);
         }
         if (cur == INT64_MAX) {
@@ -497,29 +566,26 @@ mem_incr(void* impl, const char* key, int64_t* out_val)
             pthread_mutex_unlock(&mc->mu);
             return CORM_ERR_BOUNDS;
         }
-        uint8_t* nbuf = (uint8_t*)corm_malloc((size_t)slen);
-        if (!nbuf) {
+        mem_kv_blob_t* nblob = mem_blob_alloc(next_str, (size_t)slen);
+        if (!nblob) {
             pthread_mutex_unlock(&mc->mu);
             return CORM_ERR_NOMEM;
         }
-        memcpy(nbuf, next_str, (size_t)slen);
         if (ve) {
-            corm_free(ve->data);
-            ve->data = nbuf;
-            ve->len = (size_t)slen;
+            mem_blob_release(ve->blob);
+            ve->blob = nblob;
         } else {
             ve = (mem_kv_entry_t*)corm_calloc(1, sizeof(mem_kv_entry_t));
             char* kcopy = corm_strdup(key);
             if (!ve || !kcopy) {
                 corm_free(ve);
                 corm_free(kcopy);
-                corm_free(nbuf);
+                mem_blob_release(nblob);
                 pthread_mutex_unlock(&mc->mu);
                 return CORM_ERR_NOMEM;
             }
             ve->key = kcopy;
-            ve->data = nbuf;
-            ve->len = (size_t)slen;
+            ve->blob = nblob;
             size_t idx = mem_hash_key_raw(key) & (MEM_VER_BUCKETS - 1);
             ve->hash_next = mc->ver_buckets[idx];
             mc->ver_buckets[idx] = ve;
@@ -537,10 +603,10 @@ mem_incr(void* impl, const char* key, int64_t* out_val)
         e = NULL;
     }
     int64_t cur = 0;
-    if (e && e->data && e->len > 0 && e->len < 64) {
+    if (e && e->blob && e->blob->len > 0 && e->blob->len < 64) {
         char num_buf[64];
-        memcpy(num_buf, e->data, e->len);
-        num_buf[e->len] = '\0';
+        memcpy(num_buf, e->blob->data, e->blob->len);
+        num_buf[e->blob->len] = '\0';
         cur = strtoll(num_buf, NULL, 10);
     }
     if (cur == INT64_MAX) {
@@ -550,22 +616,20 @@ mem_incr(void* impl, const char* key, int64_t* out_val)
     cur++;
     char next_str[32];
     int  slen = snprintf(next_str, sizeof(next_str), "%" PRId64, cur);
-    if (slen <= 0 || (size_t)slen > mc->max_bytes) {
+    if (slen <= 0 || (size_t)slen > mc->max_bytes || mc->max_entries == 0) {
         pthread_mutex_unlock(&mc->mu);
         return CORM_ERR_BOUNDS;
     }
-    uint8_t* nbuf = (uint8_t*)corm_malloc((size_t)slen);
-    if (!nbuf) {
+    mem_kv_blob_t* nblob = mem_blob_alloc(next_str, (size_t)slen);
+    if (!nblob) {
         pthread_mutex_unlock(&mc->mu);
         return CORM_ERR_NOMEM;
     }
-    memcpy(nbuf, next_str, (size_t)slen);
 
     if (e) {
-        mc->total_bytes -= e->len;
-        corm_free(e->data);
-        e->data = nbuf;
-        e->len = (size_t)slen;
+        mc->total_bytes -= e->blob ? e->blob->len : 0;
+        mem_blob_release(e->blob);
+        e->blob = nblob;
         e->expires_at_ms = 0;
         mc->total_bytes += (size_t)slen;
         mem_lru_unlink(mc, e);
@@ -584,13 +648,12 @@ mem_incr(void* impl, const char* key, int64_t* out_val)
         if (!e || !kcopy) {
             corm_free(e);
             corm_free(kcopy);
-            corm_free(nbuf);
+            mem_blob_release(nblob);
             pthread_mutex_unlock(&mc->mu);
             return CORM_ERR_NOMEM;
         }
         e->key = kcopy;
-        e->data = nbuf;
-        e->len = (size_t)slen;
+        e->blob = nblob;
         e->expires_at_ms = 0;
         size_t idx = mem_hash_key(key);
         e->hash_next = mc->buckets[idx];
@@ -598,6 +661,7 @@ mem_incr(void* impl, const char* key, int64_t* out_val)
         mem_lru_push_head(mc, e);
         mc->entry_count++;
         mc->total_bytes += (size_t)slen;
+        mc->total_meta_bytes += mem_kv_meta_size(kcopy);
     }
     if (out_val) {
         *out_val = cur;
@@ -611,12 +675,21 @@ mem_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
 {
     mem_cache_impl_t* mc = (mem_cache_impl_t*)impl;
     int64_t           now = cache_now_ms();
+    size_t            b = mem_lock_bucket(key);
     pthread_mutex_lock(&mc->mu);
+    mem_prune_lock_bucket(mc, b, now);
     mem_prune_expired(mc, now);
-    for (mem_lock_entry_t* l = mc->lock_head; l; l = l->next) {
+    for (mem_lock_entry_t* l = mc->lock_buckets[b]; l; l = l->next) {
         if (strcmp(l->key, key) == 0) {
             pthread_mutex_unlock(&mc->mu);
             return CORM_ERR_LOCK;
+        }
+    }
+    if (mc->lock_count >= MEM_LOCK_MAX_ENTRIES) {
+        mem_prune_locks_all(mc, now);
+        if (mc->lock_count >= MEM_LOCK_MAX_ENTRIES) {
+            pthread_mutex_unlock(&mc->mu);
+            return CORM_ERR_BOUNDS;
         }
     }
     mem_lock_entry_t* nl = (mem_lock_entry_t*)corm_calloc(1, sizeof(mem_lock_entry_t));
@@ -630,8 +703,9 @@ mem_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
     nl->key = kcopy;
     snprintf(nl->token, sizeof(nl->token), "%s", token);
     nl->expires_at_ms = cache_add_ttl_ms(now, ttl_ms);
-    nl->next = mc->lock_head;
-    mc->lock_head = nl;
+    nl->next = mc->lock_buckets[b];
+    mc->lock_buckets[b] = nl;
+    mc->lock_count++;
     pthread_mutex_unlock(&mc->mu);
     return CORM_OK;
 }
@@ -641,9 +715,10 @@ mem_lock_release(void* impl, const char* key, const char* token)
 {
     mem_cache_impl_t* mc = (mem_cache_impl_t*)impl;
     int64_t           now = cache_now_ms();
+    size_t            b = mem_lock_bucket(key);
     pthread_mutex_lock(&mc->mu);
-    mem_prune_expired(mc, now);
-    mem_lock_entry_t** pp = &mc->lock_head;
+    mem_prune_lock_bucket(mc, b, now);
+    mem_lock_entry_t** pp = &mc->lock_buckets[b];
     while (*pp) {
         mem_lock_entry_t* l = *pp;
         if (strcmp(l->key, key) == 0) {
@@ -652,6 +727,7 @@ mem_lock_release(void* impl, const char* key, const char* token)
                 return CORM_ERR_LOCK;
             }
             *pp = l->next;
+            mc->lock_count--;
             corm_free(l->key);
             corm_free(l);
             pthread_mutex_unlock(&mc->mu);
@@ -668,9 +744,10 @@ mem_lock_renew(void* impl, const char* key, const char* token, int64_t ttl_ms)
 {
     mem_cache_impl_t* mc = (mem_cache_impl_t*)impl;
     int64_t           now = cache_now_ms();
+    size_t            b = mem_lock_bucket(key);
     pthread_mutex_lock(&mc->mu);
-    mem_prune_expired(mc, now);
-    for (mem_lock_entry_t* l = mc->lock_head; l; l = l->next) {
+    mem_prune_lock_bucket(mc, b, now);
+    for (mem_lock_entry_t* l = mc->lock_buckets[b]; l; l = l->next) {
         if (strcmp(l->key, key) == 0) {
             if (!consttime_str_eq(l->token, token)) {
                 pthread_mutex_unlock(&mc->mu);
@@ -703,7 +780,7 @@ mem_close(void* impl)
     while (kv) {
         mem_kv_entry_t* next = kv->lru_next;
         corm_free(kv->key);
-        corm_free(kv->data);
+        mem_blob_release(kv->blob);
         corm_free(kv);
         kv = next;
     }
@@ -712,25 +789,29 @@ mem_close(void* impl)
         while (ve) {
             mem_kv_entry_t* next = ve->hash_next;
             corm_free(ve->key);
-            corm_free(ve->data);
+            mem_blob_release(ve->blob);
             corm_free(ve);
             ve = next;
         }
         mc->ver_buckets[b] = NULL;
     }
-    mem_lock_entry_t* lk = mc->lock_head;
-    while (lk) {
-        mem_lock_entry_t* next = lk->next;
-        corm_free(lk->key);
-        corm_free(lk);
-        lk = next;
+    for (size_t b = 0; b < MEM_LOCK_BUCKETS; b++) {
+        mem_lock_entry_t* lk = mc->lock_buckets[b];
+        while (lk) {
+            mem_lock_entry_t* next = lk->next;
+            corm_free(lk->key);
+            corm_free(lk);
+            lk = next;
+        }
+        mc->lock_buckets[b] = NULL;
     }
     memset(mc->buckets, 0, sizeof(mc->buckets));
     mc->lru_head = NULL;
     mc->lru_tail = NULL;
     mc->entry_count = 0;
     mc->total_bytes = 0;
-    mc->lock_head = NULL;
+    mc->total_meta_bytes = 0;
+    mc->lock_count = 0;
     pthread_mutex_unlock(&mc->mu);
     pthread_mutex_destroy(&mc->mu);
     corm_free(mc);
@@ -1157,6 +1238,19 @@ br_u64(byte_reader_t* br, uint64_t* out)
 static bool
 result_encode(const corm_result_t* res, uint8_t** out_buf, size_t* out_len)
 {
+    if (!res || !out_buf || !out_len || res->column_count < 0 || res->column_count > 4096 ||
+        res->row_count < 0 || res->row_count > 1000000) {
+        return false;
+    }
+    if (res->column_count == 0 && res->row_count > 0) {
+        return false;
+    }
+    if (res->column_count > 0 && (!res->column_names || !res->column_types)) {
+        return false;
+    }
+    if (res->row_count > 0 && !res->rows) {
+        return false;
+    }
     byte_writer_t bw = {0};
     if (!bw_bytes(&bw, "CRMC", 4) || !bw_u32(&bw, 1) || !bw_u32(&bw, (uint32_t)res->column_count) ||
         !bw_u32(&bw, (uint32_t)res->row_count)) {
@@ -1166,7 +1260,12 @@ result_encode(const corm_result_t* res, uint8_t** out_buf, size_t* out_len)
 
     for (int c = 0; c < res->column_count; c++) {
         const char* cname = res->column_names[c] ? res->column_names[c] : "";
-        uint32_t    clen = (uint32_t)strlen(cname);
+        size_t      clen_sz = strlen(cname);
+        if (clen_sz > UINT32_MAX) {
+            corm_free(bw.buf);
+            return false;
+        }
+        uint32_t clen = (uint32_t)clen_sz;
         if (!bw_u32(&bw, clen) || !bw_bytes(&bw, cname, clen) ||
             !bw_u32(&bw, (uint32_t)res->column_types[c])) {
             corm_free(bw.buf);
@@ -1175,6 +1274,10 @@ result_encode(const corm_result_t* res, uint8_t** out_buf, size_t* out_len)
     }
 
     for (int r = 0; r < res->row_count; r++) {
+        if (!res->rows[r]) {
+            corm_free(bw.buf);
+            return false;
+        }
         for (int c = 0; c < res->column_count; c++) {
             const corm_value_t* v = &res->rows[r][c];
             if (!bw_u8(&bw, v->is_null ? 1 : 0)) {
@@ -1214,6 +1317,10 @@ result_encode(const corm_result_t* res, uint8_t** out_buf, size_t* out_len)
                 }
                 break;
             case CORM_BLOB: {
+                if (v->v.blob.data && v->v.blob.len > UINT32_MAX) {
+                    corm_free(bw.buf);
+                    return false;
+                }
                 uint32_t blen = v->v.blob.data ? (uint32_t)v->v.blob.len : 0;
                 if (!bw_u32(&bw, blen) || !bw_bytes(&bw, v->v.blob.data, blen)) {
                     corm_free(bw.buf);
@@ -1223,7 +1330,12 @@ result_encode(const corm_result_t* res, uint8_t** out_buf, size_t* out_len)
             }
             default: {
                 const char* s = v->v.s ? v->v.s : "";
-                uint32_t    slen = (uint32_t)strlen(s);
+                size_t      slen_sz = strlen(s);
+                if (slen_sz > UINT32_MAX) {
+                    corm_free(bw.buf);
+                    return false;
+                }
+                uint32_t slen = (uint32_t)slen_sz;
                 if (!bw_u32(&bw, slen) || !bw_bytes(&bw, s, slen)) {
                     corm_free(bw.buf);
                     return false;

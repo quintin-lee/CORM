@@ -490,8 +490,6 @@ bool corm_redis_cb_allow(const corm_redis_cb_t* cb, int64_t now_ms);
 void corm_redis_cb_on_success(corm_redis_cb_t* cb);
 void corm_redis_cb_on_failure(corm_redis_cb_t* cb, int64_t now_ms);
 
-void corm_cache_memory_set_limits(corm_cache_t* cache, size_t max_entries, size_t max_bytes);
-
 corm_err_t corm_pg_build_conninfo(
     const char* dsn, char* conninfo, size_t conninfo_sz, char* err_buf, size_t err_buf_sz);
 

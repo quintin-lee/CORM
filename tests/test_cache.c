@@ -1032,6 +1032,51 @@ test_prod18_lock_fencing_timestamps_and_namespaces(void)
     printf("PASS\n");
 }
 
+static void
+test_prod19_memory_cache_hardening(void)
+{
+    printf("  test_prod19_memory_cache_hardening... ");
+
+    corm_cache_t* mc = NULL;
+    assert(corm_cache_memory_open(&mc) == CORM_OK);
+
+    /* Public corm_cache_memory_set_limits + concurrent read/overwrite via refcounted blob */
+    const char payload[] = "hello_refcounted_blob";
+    assert(corm_cache_set(mc, "k1", payload, sizeof(payload), 1000) == CORM_OK);
+    void*  out = NULL;
+    size_t out_len = 0;
+    assert(corm_cache_get(mc, "k1", &out, &out_len) == CORM_OK);
+    assert(out_len == sizeof(payload));
+    assert(memcmp(out, payload, sizeof(payload)) == 0);
+    corm_free(out);
+
+    corm_cache_memory_set_limits(mc, 0, 1024);
+    assert(corm_cache_set(mc, "k2", payload, sizeof(payload), 1000) == CORM_ERR_BOUNDS);
+    corm_cache_memory_set_limits(mc, 64, 1024);
+    assert(corm_cache_set(mc, "k2", payload, sizeof(payload), 1000) == CORM_OK);
+
+    /* Hash-bucketed locks with upper bound (4096 active locks) */
+    corm_lock_token_t* toks = (corm_lock_token_t*)calloc(4096, sizeof(corm_lock_token_t));
+    assert(toks != NULL);
+    for (int i = 0; i < 4096; i++) {
+        char kbuf[32];
+        snprintf(kbuf, sizeof(kbuf), "prod19:lk:%d", i);
+        assert(corm_lock_acquire(mc, kbuf, 60000, &toks[i]) == CORM_OK);
+    }
+    corm_lock_token_t extra = {0};
+    assert(corm_lock_acquire(mc, "prod19:lk:overflow", 60000, &extra) == CORM_ERR_BOUNDS);
+    assert(corm_lock_release(mc, &toks[0]) == CORM_OK);
+    assert(corm_lock_acquire(mc, "prod19:lk:overflow", 60000, &extra) == CORM_OK);
+    assert(corm_lock_release(mc, &extra) == CORM_OK);
+    for (int i = 1; i < 4096; i++) {
+        assert(corm_lock_release(mc, &toks[i]) == CORM_OK);
+    }
+    free(toks);
+
+    corm_cache_close(mc);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1049,6 +1094,7 @@ main(void)
     test_prod16_redis_dsn_timeouts_and_percent_decode();
     test_prod17_redis_circuit_breaker_backoff();
     test_prod18_lock_fencing_timestamps_and_namespaces();
+    test_prod19_memory_cache_hardening();
     printf("\nAll cache & lock tests passed!\n");
     return 0;
 }

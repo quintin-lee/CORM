@@ -74,6 +74,9 @@ typedef struct corm_cache {
 /** Create a thread-safe in-memory cache and lock provider (no external server). */
 extern corm_err_t corm_cache_memory_open(corm_cache_t** out);
 
+/** Adjust max entry count and max payload bytes of an in-memory cache (metadata tracked alongside). */
+extern void corm_cache_memory_set_limits(corm_cache_t* cache, size_t max_entries, size_t max_bytes);
+
 /** Connect to a Redis cache and distributed lock provider.
  *  Supported DSNs: "redis://[user:pass@]host[:port][/db]" or "host:port".
  *  Note: "rediss://" fails closed with CORM_ERR_UNSUPPORTED unless TLS is enabled.
