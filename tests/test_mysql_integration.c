@@ -240,6 +240,31 @@ test_mysql_simple_query(void)
     printf("MySQL large TEXT/BLOB prepared query passed\n");
     corm_result_release(lres);
 
+    /* Regression: executing the same cached prepared statement a second time
+     * reuses stmt->bind pointers and triggers mysql_stmt_fetch_column > 4096B. */
+    corm_result_t* lres2 = NULL;
+    err = corm_raw_params(db,
+                          "SELECT big_txt, big_bin FROM test_large WHERE id > ? "
+                          "ORDER BY id DESC LIMIT 1",
+                          &id_p,
+                          1,
+                          &lres2);
+    if (err != CORM_OK || !lres2 || lres2->row_count != 1) {
+        fprintf(stderr, "MySQL cached SELECT test_large failed: %s\n", corm_err_string(err));
+        corm_result_release(lres2);
+        corm_close(db);
+        return 0;
+    }
+    const char*   got_txt2 = corm_result_string(lres2, 0, 0);
+    corm_value_t* got_bin2 = corm_result_value(lres2, 0, 1);
+    if (!got_txt2 || strlen(got_txt2) != txt_sz || !got_bin2 || got_bin2->v.blob.len != bin_sz) {
+        fprintf(stderr, "MySQL cached large TEXT/BLOB verification mismatch\n");
+        corm_result_release(lres2);
+        corm_close(db);
+        return 0;
+    }
+    corm_result_release(lres2);
+
     /* SEC-34: mismatched prepared parameter counts must return CORM_ERR_BOUNDS */
     corm_value_t   one_p = {.type = CORM_INT, .is_null = false, .v.i = 1};
     corm_result_t* bad_res = NULL;
