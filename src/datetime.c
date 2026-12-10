@@ -71,14 +71,22 @@ corm_datetime_from_iso(const char* s, corm_err_t* err)
         p += 2;
         if (*p == ':') {
             p++;
-        }
-        if (!dt_parse_digits(p, 2, &tz_m)) {
-            if (err) {
-                *err = CORM_ERR_TYPE;
+            if (!dt_parse_digits(p, 2, &tz_m)) {
+                if (err) {
+                    *err = CORM_ERR_TYPE;
+                }
+                return 0;
             }
-            return 0;
+            p += 2;
+        } else if (*p >= '0' && *p <= '9') {
+            if (!dt_parse_digits(p, 2, &tz_m)) {
+                if (err) {
+                    *err = CORM_ERR_TYPE;
+                }
+                return 0;
+            }
+            p += 2;
         }
-        p += 2;
         if (tz_h < 0 || tz_h > 23 || tz_m < 0 || tz_m > 59) {
             if (err) {
                 *err = CORM_ERR_TYPE;

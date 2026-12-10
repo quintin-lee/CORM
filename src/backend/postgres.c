@@ -231,6 +231,34 @@ cleanup:
     return rc;
 }
 
+corm_field_type_t
+corm_pg_oid_to_corm_type(unsigned int pgtype)
+{
+    switch (pgtype) {
+    case 20:
+    case 21:
+    case 23:
+    case 26:   /* int8, int2, int4, oid */
+        return CORM_INT64;
+    case 700:
+    case 701:  /* float4, float8 */
+    case 1700: /* numeric / decimal (also returned by SUM(bigint), AVG(int/bigint)) */
+        return CORM_DOUBLE;
+    case 16:   /* bool */
+        return CORM_BOOL;
+    case 17:   /* bytea */
+        return CORM_BLOB;
+    case 1114: /* timestamp */
+    case 1184: /* timestamptz */
+        return CORM_DATETIME;
+    case 114:  /* json */
+    case 3802: /* jsonb */
+        return CORM_JSON;
+    default:
+        return CORM_TEXT;
+    }
+}
+
 #ifdef CORM_HAVE_POSTGRES
 
 typedef struct {
@@ -356,13 +384,21 @@ pg_close(corm_t* db)
 static corm_err_t
 pg_ping(corm_t* db)
 {
+    if (!db) {
+        return CORM_ERR_NULL;
+    }
     PGconn* handle = (PGconn*)db->conn;
-    if (!handle) {
+    if (!handle || PQstatus(handle) != CONNECTION_OK) {
         return CORM_ERR_BACKEND;
     }
-    if (PQstatus(handle) != CONNECTION_OK) {
+    PGresult* pr = PQexec(handle, "SELECT 1");
+    if (!pr || PQresultStatus(pr) != PGRES_TUPLES_OK) {
+        if (pr) {
+            PQclear(pr);
+        }
         return CORM_ERR_BACKEND;
     }
+    PQclear(pr);
     return CORM_OK;
 }
 
@@ -478,11 +514,17 @@ pg_bind_params(const corm_value_t* params, int count, pg_prepared_params_t* out)
                 out->values[i] = params[i].v.b ? "t" : "f";
                 out->lengths[i] = 1;
                 break;
-            case CORM_BLOB:
+            case CORM_BLOB: {
+                static const char empty_blob = 0;
                 out->formats[i] = 1; /* binary format */
-                out->values[i] = (const char*)params[i].v.blob.data;
+                out->values[i] =
+                    (params[i].v.blob.len > 0) ? (const char*)params[i].v.blob.data : &empty_blob;
                 out->lengths[i] = (int)params[i].v.blob.len;
                 break;
+            }
+            default:
+                pg_free_params(out);
+                return CORM_ERR_TYPE;
             }
         }
     }
@@ -600,36 +642,7 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
             corm_result_release(res);
             return CORM_ERR_NOMEM;
         }
-        Oid pgtype = PQftype(pgres, i);
-        switch (pgtype) {
-        case 20:
-        case 21:
-        case 23:
-        case 26: /* int8, int2, int4, oid */
-            res->column_types[i] = CORM_INT64;
-            break;
-        case 700:
-        case 701:  /* float4, float8 */
-            res->column_types[i] = CORM_DOUBLE;
-            break;
-        case 16:   /* bool */
-            res->column_types[i] = CORM_BOOL;
-            break;
-        case 17:   /* bytea */
-            res->column_types[i] = CORM_BLOB;
-            break;
-        case 1114: /* timestamp */
-        case 1184: /* timestamptz */
-            res->column_types[i] = CORM_DATETIME;
-            break;
-        case 114:  /* json */
-        case 3802: /* jsonb */
-            res->column_types[i] = CORM_JSON;
-            break;
-        default:
-            res->column_types[i] = CORM_TEXT;
-            break;
-        }
+        res->column_types[i] = corm_pg_oid_to_corm_type((unsigned int)PQftype(pgres, i));
     }
 
     /* Rows */
@@ -651,9 +664,16 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
             case CORM_BOOL:
                 v->v.b = (PQgetvalue(pgres, r, i)[0] == 't');
                 break;
-            case CORM_DATETIME:
-                v->v.i = corm_datetime_from_iso(PQgetvalue(pgres, r, i), NULL);
+            case CORM_DATETIME: {
+                corm_err_t derr = CORM_OK;
+                v->v.i = corm_datetime_from_iso(PQgetvalue(pgres, r, i), &derr);
+                if (derr != CORM_OK) {
+                    PQclear(pgres);
+                    corm_result_release(res);
+                    return derr;
+                }
                 break;
+            }
             case CORM_JSON:
                 v->v.s = corm_strdup(PQgetvalue(pgres, r, i));
                 if (!v->v.s) {

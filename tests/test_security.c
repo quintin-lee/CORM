@@ -2617,6 +2617,24 @@ test_prod06_mysql_wire_types(void)
     printf("PASS\n");
 }
 
+static void
+test_prod08_pg_oid_types(void)
+{
+    printf("  TEST: [PROD-08] PostgreSQL OID mapping includes NUMERIC(1700) & TIMESTAMPTZ ... ");
+    assert(corm_pg_oid_to_corm_type(20) == CORM_INT64);
+    assert(corm_pg_oid_to_corm_type(23) == CORM_INT64);
+    assert(corm_pg_oid_to_corm_type(701) == CORM_DOUBLE);
+    assert(corm_pg_oid_to_corm_type(1700) == CORM_DOUBLE);
+    assert(corm_pg_oid_to_corm_type(16) == CORM_BOOL);
+    assert(corm_pg_oid_to_corm_type(17) == CORM_BLOB);
+    assert(corm_pg_oid_to_corm_type(1114) == CORM_DATETIME);
+    assert(corm_pg_oid_to_corm_type(1184) == CORM_DATETIME);
+    assert(corm_pg_oid_to_corm_type(114) == CORM_JSON);
+    assert(corm_pg_oid_to_corm_type(3802) == CORM_JSON);
+    assert(corm_pg_oid_to_corm_type(25) == CORM_TEXT);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2673,6 +2691,7 @@ main(void)
     test_sec75_core_edge_cases();
     test_sec76_dsn_ipv6_port_and_mongo_regex();
     test_prod06_mysql_wire_types();
+    test_prod08_pg_oid_types();
 
     printf("All security tests passed!\n");
     return 0;

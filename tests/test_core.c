@@ -461,6 +461,29 @@ test_tx_commit_failure_recovery(void)
     PASS();
 }
 
+static void
+test_datetime_iso_offsets(void)
+{
+    TEST("corm_datetime_from_iso supports whole-hour, compact & colon TZ offsets");
+    corm_err_t err = CORM_ERR_GENERIC;
+    int64_t    base = corm_datetime_from_iso("2026-12-10 04:10:18Z", &err);
+    assert(err == CORM_OK && base > 0);
+
+    /* Whole-hour PostgreSQL TIMESTAMPTZ offsets (+00, -05, +08) */
+    assert(corm_datetime_from_iso("2026-12-10 04:10:18+00", &err) == base && err == CORM_OK);
+    assert(corm_datetime_from_iso("2026-12-10 04:10:18.123456+00", &err) == base && err == CORM_OK);
+    assert(corm_datetime_from_iso("2026-12-09 23:10:18-05", &err) == base && err == CORM_OK);
+    assert(corm_datetime_from_iso("2026-12-10 12:10:18+0800", &err) == base && err == CORM_OK);
+    assert(corm_datetime_from_iso("2026-12-10 12:10:18+08:00", &err) == base && err == CORM_OK);
+
+    /* Reject malformed offsets */
+    assert(corm_datetime_from_iso("2026-12-10 04:10:18+05:", &err) == 0 && err == CORM_ERR_TYPE);
+    assert(corm_datetime_from_iso("2026-12-10 04:10:18+053", &err) == 0 && err == CORM_ERR_TYPE);
+    assert(corm_datetime_from_iso("2026-12-10 04:10:18+05garbage", &err) == 0 &&
+           err == CORM_ERR_TYPE);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -482,6 +505,7 @@ main(void)
     test_tx_auto_raii();
     test_tx_null_safety();
     test_tx_commit_failure_recovery();
+    test_datetime_iso_offsets();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

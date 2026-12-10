@@ -377,6 +377,7 @@ corm_err_t        corm_mysql_escape_ident(const char* name, char* out, size_t ou
 corm_err_t        corm_mysql_check_param_count(unsigned long expected, int param_count);
 unsigned int      corm_mysql_timeout_sec(int timeout_ms);
 corm_field_type_t corm_mysql_wire_type_to_corm(int field_type, unsigned int charsetnr);
+corm_field_type_t corm_pg_oid_to_corm_type(unsigned int oid);
 bool              corm_datetime_to_parts(int64_t       ts,
                                          unsigned int* year,
                                          unsigned int* mon,

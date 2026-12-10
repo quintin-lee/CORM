@@ -91,17 +91,64 @@ test_pg_simple_query(void)
     }
 
     const char* name = corm_result_string(res, 0, 1);
-    int         ok = 0;
     if (id == corm_result_int(res, 0, 0) && name && strcmp(name, "integration_test") == 0) {
         printf("PG query verification passed: id=%lld, name='%s'\n", (long long)id, name);
-        ok = 1;
     } else {
         fprintf(stderr, "PG query verification mismatch\n");
+        corm_result_release(res);
+        corm_close(db);
+        return 0;
     }
 
     corm_result_release(res);
+
+    /* PROD-08: NUMERIC/SUM/AVG, TIMESTAMPTZ & non-NULL empty BYTEA round-trip */
+    if (corm_exec(db,
+                  "CREATE TABLE IF NOT EXISTS test_types_prod08("
+                  "id SERIAL PRIMARY KEY, amt NUMERIC(10,2), ts TIMESTAMPTZ, raw BYTEA)") !=
+        CORM_OK) {
+        fprintf(stderr, "PG CREATE test_types_prod08 failed\n");
+        corm_close(db);
+        return 0;
+    }
+    corm_value_t ins_p[3] = {
+        {.type = CORM_DOUBLE,   .is_null = false, .v.f = 42.5                       },
+        {.type = CORM_DATETIME, .is_null = false, .v.i = 1700000000LL               },
+        {.type = CORM_BLOB,     .is_null = false, .v.blob = {.data = NULL, .len = 0}},
+    };
+    if (corm_exec_params(
+            db, "INSERT INTO test_types_prod08(amt, ts, raw) VALUES ($1, $2, $3)", ins_p, 3) !=
+        CORM_OK) {
+        fprintf(stderr, "PG INSERT test_types_prod08 failed\n");
+        corm_close(db);
+        return 0;
+    }
+    corm_result_t* tres = NULL;
+    if (corm_raw(db,
+                 "SELECT amt, ts, raw, SUM(amt) OVER (), AVG(amt) OVER () "
+                 "FROM test_types_prod08 ORDER BY id DESC LIMIT 1",
+                 &tres) != CORM_OK ||
+        !tres || tres->row_count != 1) {
+        fprintf(stderr, "PG SELECT test_types_prod08 failed\n");
+        corm_result_release(tres);
+        corm_close(db);
+        return 0;
+    }
+    double  amt = corm_result_double(tres, 0, 0);
+    int64_t ts = corm_result_int(tres, 0, 1);
+    double  sum_amt = corm_result_double(tres, 0, 3);
+    double  avg_amt = corm_result_double(tres, 0, 4);
+    if (amt < 42.49 || amt > 42.51 || ts != 1700000000LL || corm_result_is_null(tres, 0, 2) ||
+        sum_amt < 42.49 || avg_amt < 42.49) {
+        fprintf(stderr, "PG NUMERIC/TIMESTAMPTZ/empty-BYTEA verification mismatch\n");
+        corm_result_release(tres);
+        corm_close(db);
+        return 0;
+    }
+    corm_result_release(tres);
+
     corm_close(db);
-    return ok;
+    return 1;
 }
 
 int
