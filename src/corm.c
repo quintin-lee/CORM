@@ -1534,8 +1534,8 @@ corm_err_string(corm_err_t err)
 /* Internal: builds the static corm_error_t result on first call per thread.
  * Reuses a thread-local buffer to avoid allocation. */
 static _Thread_local corm_error_t corm_error_storage;
-static _Thread_local char         corm_error_msg_tls[512];
-static _Thread_local char         corm_error_sql_tls[1024];
+static _Thread_local char*        corm_error_msg_tls = NULL;
+static _Thread_local char*        corm_error_sql_tls = NULL;
 
 const corm_error_t*
 corm_get_error(const corm_t* db)
@@ -1544,11 +1544,33 @@ corm_get_error(const corm_t* db)
         return NULL;
     }
 
+    /* Free previous TLS copies to avoid leaking across calls */
+    corm_free(corm_error_msg_tls);
+    corm_free(corm_error_sql_tls);
+    corm_error_msg_tls = NULL;
+    corm_error_sql_tls = NULL;
+
     corm_error_t* e = &corm_error_storage;
     pthread_mutex_lock((pthread_mutex_t*)&db->backend_lock);
     e->code = db->last_err;
-    e->message = db->err_msg ? db->err_msg : NULL;
-    e->sql = db->last_error_sql ? db->last_error_sql : NULL;
+    e->message = NULL;
+    e->sql = NULL;
+    if (db->err_msg) {
+        size_t len = strlen(db->err_msg) + 1;
+        corm_error_msg_tls = (char*)corm_malloc(len);
+        if (corm_error_msg_tls) {
+            memcpy(corm_error_msg_tls, db->err_msg, len);
+            e->message = corm_error_msg_tls;
+        }
+    }
+    if (db->last_error_sql) {
+        size_t len = strlen(db->last_error_sql) + 1;
+        corm_error_sql_tls = (char*)corm_malloc(len);
+        if (corm_error_sql_tls) {
+            memcpy(corm_error_sql_tls, db->last_error_sql, len);
+            e->sql = corm_error_sql_tls;
+        }
+    }
     e->backend = db->backend ? db->backend->name : NULL;
     e->os_errno = db->os_errno;
     pthread_mutex_unlock((pthread_mutex_t*)&db->backend_lock);
