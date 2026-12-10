@@ -637,13 +637,24 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
                 v->v.s = corm_strdup(PQgetvalue(pgres, r, i));
                 break;
             case CORM_BLOB: {
-                size_t         len;
+                size_t         len = 0;
                 unsigned char* blob =
                     PQunescapeBytea((unsigned char*)PQgetvalue(pgres, r, i), &len);
-                v->v.blob.data = corm_malloc(len);
-                if (v->v.blob.data) {
-                    memcpy(v->v.blob.data, blob, len);
-                    v->v.blob.len = len;
+                if (!blob) {
+                    v->is_null = true;
+                    break;
+                }
+                if (len > 0) {
+                    v->v.blob.data = corm_malloc(len);
+                    if (v->v.blob.data) {
+                        memcpy(v->v.blob.data, blob, len);
+                        v->v.blob.len = len;
+                    } else {
+                        v->is_null = true;
+                    }
+                } else {
+                    v->v.blob.data = NULL;
+                    v->v.blob.len = 0;
                 }
                 PQfreemem(blob);
                 break;
