@@ -1,6 +1,8 @@
 #include "corm/corm.h"
+#include "corm/cache.h"
 #include "corm/future.h"
 #include "corm/query.h"
+#include "../src/internal/corm_internal.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -243,6 +245,101 @@ test_async_null_safety(void)
     printf("  PASS\n");
 }
 
+static void
+test_async_sec23_hardening(void)
+{
+    printf("test_async_sec23_hardening\n");
+    corm_t* db = NULL;
+    setup_test_db(&db);
+
+    /* 1. Inflight async cap returns CORM_ERR_BUSY */
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    pthread_mutex_lock(&db->backend_lock);
+    db->async_inflight = 64;
+    pthread_mutex_unlock(&db->backend_lock);
+
+    corm_future_t* f = NULL;
+    assert(corm_query_async(q, &f) == CORM_ERR_BUSY);
+
+    pthread_mutex_lock(&db->backend_lock);
+    db->async_inflight = 0;
+    pthread_mutex_unlock(&db->backend_lock);
+    corm_query_free(q);
+
+    /* 2. NULL backend query/exec pointers fail closed with CORM_ERR_UNSUPPORTED */
+    corm_backend_t* orig_bt = db->backend;
+    corm_backend_t  null_ops = *orig_bt;
+    null_ops.query = NULL;
+    null_ops.exec = NULL;
+    null_ops.exec2 = NULL;
+    db->backend = &null_ops;
+
+    q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    assert(corm_query_async(q, &f) == CORM_OK);
+    corm_future_wait(f);
+    assert(corm_future_get_error(f) == CORM_ERR_UNSUPPORTED);
+    corm_future_free(f);
+    corm_query_free(q);
+
+    q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_UPDATE);
+    corm_query_set(q, "age", (corm_value_t){.type = CORM_INT, .v.i = 99});
+    corm_query_where(q, "name = ?");
+    corm_query_bind(q, (corm_value_t){.type = CORM_STRING, .v.s = "Alice"});
+    assert(corm_query_async(q, &f) == CORM_OK);
+    corm_future_wait(f);
+    assert(corm_future_get_error(f) == CORM_ERR_UNSUPPORTED);
+    corm_future_free(f);
+    corm_query_free(q);
+
+    db->backend = orig_bt;
+
+    /* 3. Async write invalidates cached SELECT queries for the table */
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+    corm_cache_config_t ccfg = CORM_CACHE_DEFAULT_CONFIG;
+    ccfg.key_prefix = "sec23";
+    assert(corm_attach_cache(db, cache, ccfg) == CORM_OK);
+
+    q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_query_where(q, "name = ?");
+    corm_query_bind(q, (corm_value_t){.type = CORM_STRING, .v.s = "Alice"});
+    corm_result_t* r1 = NULL;
+    assert(corm_find(q, &r1) == CORM_OK);
+    assert(r1->row_count == 1 && corm_result_int(r1, 0, 2) == 30);
+    corm_result_release(r1);
+    corm_query_free(q);
+
+    q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_UPDATE);
+    corm_query_set(q, "age", (corm_value_t){.type = CORM_INT, .v.i = 31});
+    corm_query_where(q, "name = ?");
+    corm_query_bind(q, (corm_value_t){.type = CORM_STRING, .v.s = "Alice"});
+    assert(corm_query_async(q, &f) == CORM_OK);
+    corm_future_wait(f);
+    assert(corm_future_get_error(f) == CORM_OK);
+    corm_future_free(f);
+    corm_query_free(q);
+
+    q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_query_where(q, "name = ?");
+    corm_query_bind(q, (corm_value_t){.type = CORM_STRING, .v.s = "Alice"});
+    corm_result_t* r2 = NULL;
+    assert(corm_find(q, &r2) == CORM_OK);
+    assert(r2->row_count == 1 && corm_result_int(r2, 0, 2) == 31);
+    corm_result_release(r2);
+    corm_query_free(q);
+
+    corm_detach_cache(db);
+    corm_cache_close(cache);
+    corm_close(db);
+    printf("  PASS\n");
+}
+
 int
 main(void)
 {
@@ -256,7 +353,8 @@ main(void)
     test_async_bound_params();
     test_async_expr_text_param();
     test_async_null_safety();
+    test_async_sec23_hardening();
 
-    printf("\n=== Results: 7 passed, 0 failed ===\n");
+    printf("\n=== Results: 8 passed, 0 failed ===\n");
     return 0;
 }

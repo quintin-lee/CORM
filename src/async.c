@@ -5,6 +5,8 @@
 #include <string.h>
 #include <stdlib.h>
 
+#define CORM_ASYNC_MAX_INFLIGHT 64
+
 /* ── strbuf clone ── */
 
 static void
@@ -141,11 +143,19 @@ corm_future_worker(void* arg)
 
     switch (q->op) {
     case CORM_OP_SELECT:
-        err = bt->query(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, &res);
+        if (!bt->query) {
+            err = CORM_ERR_UNSUPPORTED;
+        } else {
+            err = bt->query(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, &res);
+        }
         break;
     case CORM_OP_INSERT:
-        err = bt->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
-        affected = err == CORM_OK ? 1 : 0;
+        if (!bt->exec) {
+            err = CORM_ERR_UNSUPPORTED;
+        } else {
+            err = bt->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
+            affected = err == CORM_OK ? 1 : 0;
+        }
         break;
     case CORM_OP_UPDATE:
     case CORM_OP_DELETE: {
@@ -154,11 +164,13 @@ corm_future_worker(void* arg)
         if (bt->exec2 != NULL) {
             err = bt->exec2(
                 q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, NULL, &got_affected);
-        } else {
+        } else if (bt->exec != NULL) {
             err = bt->exec(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count);
-            if (err == CORM_OK && q->db) {
-                got_affected = q->db->backend->rows_affected(q->db);
+            if (err == CORM_OK && q->db && bt->rows_affected) {
+                got_affected = bt->rows_affected(q->db);
             }
+        } else {
+            err = CORM_ERR_UNSUPPORTED;
         }
         if (err == CORM_OK) {
             affected = (int64_t)got_affected;
@@ -168,6 +180,12 @@ corm_future_worker(void* arg)
     }
     }
     corm_strbuf_free(&sql);
+
+    if (err == CORM_OK &&
+        (q->op == CORM_OP_INSERT || q->op == CORM_OP_UPDATE || q->op == CORM_OP_DELETE) &&
+        q->model && q->model->table_name) {
+        corm_cache_on_table_write(q->db, q->model->table_name);
+    }
 
 done:
     if (q->db) {
@@ -201,11 +219,7 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
      * thread's tx. Callers get CORM_ERR_BUSY instead of silent mixing. */
     corm_t* db = query->db;
     pthread_mutex_lock(&db->backend_lock);
-    if (db->closing) {
-        pthread_mutex_unlock(&db->backend_lock);
-        return CORM_ERR_BUSY;
-    }
-    if (db->tx_depth > 0) {
+    if (db->closing || db->tx_depth > 0 || db->async_inflight >= CORM_ASYNC_MAX_INFLIGHT) {
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BUSY;
     }
