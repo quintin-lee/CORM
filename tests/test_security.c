@@ -759,6 +759,86 @@ test_sec28_nonfinite_float_rejection(void)
     printf("PASS\n");
 }
 
+static void
+test_sec29_placeholder_scanner(void)
+{
+    printf("  TEST: [SEC-29] placeholder scanner backslash escapes & SQL comments ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    static corm_field_t f29[] = {
+        {.name = "id",
+         .type = CORM_INT,
+         .offset = 0,
+         .size = sizeof(int),
+         .flags = CORM_FLAG_PRIMARY},
+        {.name = "name", .type = CORM_STRING, .offset = sizeof(int), .size = 32},
+    };
+    typedef struct {
+        int  id;
+        char name[32];
+    } rec29_t;
+    static corm_model_t m29 = {
+        .table_name = "t29", .struct_size = sizeof(rec29_t), .fields = f29, .field_count = 2};
+
+    /* 1. Line & block comments plus SQL '' quotes skip '?' safely on Postgres ($1/$2) */
+    corm_query_t* q = corm_query_new(db, &m29);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_query_where(
+        q, "-- ? ignored line comment\n/* ? ignored block ? */ name = 'it''s ?' AND id = ?");
+    corm_query_bind(q, (corm_value_t){.type = CORM_INT, .v.i = 7});
+
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_POSTGRES) == CORM_OK);
+    const char* s = corm_strbuf_cstr(&sql);
+    assert(strstr(s, "AND \"id\" = $1") != NULL || strstr(s, "AND id = $1") != NULL);
+    assert(strstr(s, "-- ? ignored line comment") != NULL);
+    assert(strstr(s, "/* ? ignored block ? */") != NULL);
+    assert(strstr(s, "'it''s ?'") != NULL);
+    corm_strbuf_free(&sql);
+    corm_query_free(q);
+
+    /* 2. Backslash inside single quotes: Postgres/SQLite closes on '\'', MySQL escapes '\'' */
+    q = corm_query_new(db, &m29);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_query_where(q, "name = 'a\\' AND id = ?");
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_POSTGRES) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "AND id = $1") != NULL);
+    corm_strbuf_free(&sql);
+    corm_query_free(q);
+
+    q = corm_query_new(db, &m29);
+    corm_query_op(q, CORM_OP_UPDATE);
+    corm_query_set_raw(q, "name = 'it\\'s ?' /* ? */");
+    corm_query_where(q, "id = ?");
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_MYSQL) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "'it\\'s ?'") != NULL);
+    corm_strbuf_free(&sql);
+    corm_query_free(q);
+
+    /* 3. Unterminated comments with trailing '?' must not trigger OOB read or match '?' */
+    q = corm_query_new(db, &m29);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_query_where(q, "id = 1 -- unterminated ?");
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_POSTGRES) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "$1") == NULL);
+    corm_strbuf_free(&sql);
+
+    corm_query_where(q, "id = 1 /* unterminated ?");
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_POSTGRES) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "$1") == NULL);
+    corm_strbuf_free(&sql);
+    corm_query_free(q);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -782,6 +862,7 @@ main(void)
     test_sec24_expr_max_depth();
     test_sec27_sqlite_bind_checks();
     test_sec28_nonfinite_float_rejection();
+    test_sec29_placeholder_scanner();
 
     printf("All security tests passed!\n");
     return 0;

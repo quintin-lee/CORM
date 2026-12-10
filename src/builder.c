@@ -11,25 +11,65 @@ qident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name)
     corm_append_quoted_ident(sql, bt, name);
 }
 
-/* Find the next unquoted '?' placeholder in `text`, skipping over SQL string
- * literals (single-quoted or double-quoted).  Returns a pointer to the '?'
- * or NULL if no unquoted placeholder remains. */
+/* Find the next unquoted, uncommented '?' placeholder in `text`, skipping over
+ * SQL string literals ('' and MySQL backslash escapes), double-quoted
+ * identifiers, and SQL line/block comments (-- ... and / * ... * /). */
 static const char*
-find_next_placeholder(const char* text)
+find_next_placeholder(const char* text, corm_backend_type_t bt)
 {
     bool in_single = false;
     bool in_double = false;
     for (const char* p = text; *p; p++) {
-        if (*p == '\'' && !in_double) {
-            in_single = !in_single;
-            /* Handle SQL escaped single quote '' */
-            if (in_single && *(p + 1) == '\'') {
+        if (in_single) {
+            if (bt == CORM_BACKEND_MYSQL && *p == '\\' && *(p + 1) != '\0') {
                 p++;
-                in_single = !in_single;
+                continue;
             }
-        } else if (*p == '"' && !in_single) {
-            in_double = !in_double;
-        } else if (*p == '?' && !in_single && !in_double) {
+            if (*p == '\'') {
+                if (*(p + 1) == '\'') {
+                    p++;
+                    continue;
+                }
+                in_single = false;
+            }
+            continue;
+        }
+        if (in_double) {
+            if (*p == '"') {
+                if (*(p + 1) == '"') {
+                    p++;
+                    continue;
+                }
+                in_double = false;
+            }
+            continue;
+        }
+        if (*p == '-' && *(p + 1) == '-') {
+            p += 2;
+            while (*p && *p != '\n') {
+                p++;
+            }
+            if (*p == '\0') {
+                return NULL;
+            }
+            continue;
+        }
+        if (*p == '/' && *(p + 1) == '*') {
+            p += 2;
+            while (*p && !(*p == '*' && *(p + 1) == '/')) {
+                p++;
+            }
+            if (*p == '\0') {
+                return NULL;
+            }
+            p++;
+            continue;
+        }
+        if (*p == '\'') {
+            in_single = true;
+        } else if (*p == '"') {
+            in_double = true;
+        } else if (*p == '?') {
             return p;
         }
     }
@@ -47,7 +87,7 @@ append_with_placeholders(corm_strbuf_t*      sql,
     int  pi = start_index;
     char ph_buf[16];
     while (*text) {
-        const char* qm = find_next_placeholder(text);
+        const char* qm = find_next_placeholder(text, bt);
         if (qm) {
             corm_strbuf_appendn(sql, text, (size_t)(qm - text));
             corm_dialect_placeholder_str(bt, pi++, ph_buf, sizeof(ph_buf));
@@ -324,7 +364,7 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                 const char* s = corm_strbuf_cstr(&q->set_clause);
                 int         n = 0;
                 const char* p = s;
-                while ((p = find_next_placeholder(p)) != NULL) {
+                while ((p = find_next_placeholder(p, bt)) != NULL) {
                     n++;
                     p++;
                 }
