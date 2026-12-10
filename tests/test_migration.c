@@ -381,13 +381,20 @@ test_datetime_type(void)
                      "INSERT INTO datetime_test (created_at) "
                      "VALUES ('2025-06-15T10:30:00Z')") == CORM_OK);
 
-    /* Read back as raw text */
+    /* Read back as CORM_DATETIME and into model struct */
     corm_result_t* res = NULL;
     err = corm_raw(db, "SELECT created_at FROM datetime_test WHERE id = 1", &res);
     assert(err == CORM_OK);
     assert(res != NULL && res->row_count == 1);
-    assert(strcmp(res->rows[0][0].v.s, "2025-06-15T10:30:00Z") == 0);
+    assert(res->rows[0][0].type == CORM_DATETIME);
+    assert(res->rows[0][0].v.i == corm_datetime_from_iso("2025-06-15T10:30:00Z", NULL));
     corm_result_release(res);
+
+    DatetimeModel loaded = {0};
+    corm_query_t* q = corm_query_new(db, &datetime_model);
+    assert(corm_first(q, &loaded) == CORM_OK);
+    assert(loaded.created_at == corm_datetime_from_iso("2025-06-15T10:30:00Z", NULL));
+    corm_query_free(q);
 
     corm_close(db);
     printf("test_datetime_type PASSED\n");

@@ -99,7 +99,7 @@ corm_dialect_type_name_str(
             strncpy(buf, "INTEGER", bufsz);
             break;
         case CORM_DATETIME:
-            strncpy(buf, "TEXT", bufsz);
+            strncpy(buf, "DATETIME", bufsz);
             break;
         case CORM_JSON:
             strncpy(buf, "TEXT", bufsz);

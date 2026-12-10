@@ -328,6 +328,83 @@ test_sqlite_types(void)
     corm_close(db);
 }
 
+typedef struct {
+    int64_t id;
+    int64_t ts;
+} sqlite_dt_rec_t;
+
+static corm_field_t sqlite_dt_fields[] = {
+    CORM_FIELD(sqlite_dt_rec_t, id, CORM_INT64, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+    CORM_FIELD(sqlite_dt_rec_t, ts, CORM_DATETIME, CORM_FLAG_NOT_NULL, NULL),
+};
+
+static corm_model_t sqlite_dt_model = {
+    .table_name = "dt_events",
+    .struct_size = sizeof(sqlite_dt_rec_t),
+    .fields = sqlite_dt_fields,
+    .field_count = 2,
+    .primary_key = &sqlite_dt_fields[0],
+};
+
+static void
+test_sqlite_row0_null_and_datetime_and_empty_blob(void)
+{
+    TEST("Row-0 NULL types, CORM_DATETIME round-trip, empty BLOB");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    /* Row 0 all NULLs, Row 1 non-NULL INTEGER/REAL/BLOB/TEXT */
+    assert(
+        corm_exec(db, "CREATE TABLE ntest (id INTEGER, iv INTEGER, rv REAL, bv BLOB, tv TEXT)") ==
+        CORM_OK);
+    assert(corm_exec(db, "INSERT INTO ntest VALUES (1, NULL, NULL, NULL, NULL)") == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO ntest VALUES (2, 123456, 7.5, x'010002', 'hi')") == CORM_OK);
+
+    corm_result_t* res = NULL;
+    assert(corm_raw(db, "SELECT id, iv, rv, bv, tv FROM ntest ORDER BY id", &res) == CORM_OK);
+    assert(res && res->row_count == 2);
+    assert(res->column_types[1] == CORM_INT64);
+    assert(res->column_types[2] == CORM_DOUBLE);
+    assert(res->column_types[3] == CORM_BLOB);
+    assert(res->column_types[4] == CORM_TEXT);
+    assert(corm_result_is_null(res, 0, 1) && res->rows[0][1].type == CORM_INT64);
+    assert(corm_result_int(res, 1, 1) == 123456);
+    assert(corm_result_double(res, 1, 2) > 7.49 && corm_result_double(res, 1, 2) < 7.51);
+    corm_value_t* bv = corm_result_value(res, 1, 3);
+    assert(bv && !bv->is_null && bv->v.blob.len == 3 &&
+           memcmp(bv->v.blob.data, "\x01\x00\x02", 3) == 0);
+    assert(strcmp(corm_result_string(res, 1, 4), "hi") == 0);
+    corm_result_release(res);
+
+    /* Auto-migrated CORM_DATETIME round-trip via model */
+    corm_model_t* models[] = {&sqlite_dt_model};
+    assert(corm_auto_migrate(db, models, 1) == CORM_OK);
+    sqlite_dt_rec_t rec = {.ts = 1733800000LL};
+    assert(corm_create_one(db, &sqlite_dt_model, &rec, NULL) == CORM_OK);
+    sqlite_dt_rec_t got = {0};
+    corm_query_t*   q = corm_query_new(db, &sqlite_dt_model);
+    assert(corm_first(q, &got) == CORM_OK);
+    assert(got.ts == 1733800000LL);
+    corm_query_free(q);
+
+    /* Non-NULL empty BLOB round-trip (must not convert to SQL NULL) */
+    assert(corm_exec(db, "CREATE TABLE eblob (b BLOB)") == CORM_OK);
+    corm_value_t eb = {
+        .type = CORM_BLOB, .is_null = false, .v.blob = {.data = NULL, .len = 0}
+    };
+    assert(corm_exec_params(db, "INSERT INTO eblob (b) VALUES (?)", &eb, 1) == CORM_OK);
+    corm_result_t* bres = NULL;
+    assert(corm_raw(db, "SELECT b FROM eblob", &bres) == CORM_OK);
+    assert(bres && bres->row_count == 1);
+    assert(!bres->rows[0][0].is_null);
+    assert(bres->rows[0][0].type == CORM_BLOB);
+    assert(bres->rows[0][0].v.blob.len == 0);
+    corm_result_release(bres);
+
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -339,6 +416,7 @@ main(void)
     test_sqlite_insert_select();
     test_sqlite_transaction();
     test_sqlite_types();
+    test_sqlite_row0_null_and_datetime_and_empty_blob();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

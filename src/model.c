@@ -367,6 +367,9 @@ corm_field_set_value(void* record, corm_field_t* field, corm_value_t* val)
             iv = val->v.b ? 1 : 0;
         } else if (val->type == CORM_FLOAT || val->type == CORM_DOUBLE) {
             iv = (int64_t)val->v.f;
+        } else if (field->type == CORM_DATETIME &&
+                   (val->type == CORM_TEXT || val->type == CORM_STRING) && val->v.s) {
+            iv = corm_datetime_from_iso(val->v.s, NULL);
         }
         *(int64_t*)ptr = iv;
         break;
