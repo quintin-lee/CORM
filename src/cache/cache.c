@@ -2085,6 +2085,12 @@ corm_cache_query_get(
             ver_snapshot[0] = '\0';
         }
         cache_release(c);
+        if (!fail_open) {
+            corm_set_error(db,
+                           err,
+                           "Cache query key build failed for table '%s'",
+                           q->model ? q->model->table_name : "unknown");
+        }
         return fail_open ? CORM_ERR_NOTFOUND : err;
     }
 
@@ -2096,6 +2102,12 @@ corm_cache_query_get(
         corm_free(raw);
         if (err == CORM_ERR_NOTFOUND) {
             return CORM_ERR_NOTFOUND;
+        }
+        if (!fail_open) {
+            corm_set_error(db,
+                           err,
+                           "Cache get failed for table '%s'",
+                           q->model ? q->model->table_name : "unknown");
         }
         return fail_open ? CORM_ERR_NOTFOUND : err;
     }
@@ -2182,6 +2194,9 @@ corm_cache_on_table_write(corm_t* db, const char* table_name)
         if (retained) {
             ierr = cache_invalidate_with_snapshot(c, prefix, fail_open, table_name);
             cache_release(c);
+        }
+        if (ierr != CORM_OK && !fail_open) {
+            corm_set_error(db, ierr, "Cache invalidation failed for table '%s'", table_name);
         }
         return fail_open ? CORM_OK : ierr;
     }
