@@ -59,9 +59,12 @@ pg_dollar_tag_len(const char* p)
 /* Find the next unquoted, uncommented '?' placeholder in `text`, skipping
  * dialect-specific string literals, quoted identifiers, dollar-quotes, and
  * line/block comments (including PostgreSQL nested comments and E'...'). */
-static const char*
-find_next_placeholder(const char* text, corm_backend_type_t bt)
+const char*
+corm_find_next_placeholder(const char* text, corm_backend_type_t bt)
 {
+    if (!text) {
+        return NULL;
+    }
     bool in_single = false;
     bool single_backslash = false;
     bool in_double = false;
@@ -208,7 +211,7 @@ append_with_placeholders(corm_strbuf_t*      sql,
     int  pi = pi_inout ? *pi_inout : 0;
     char ph_buf[16];
     while (*text) {
-        const char* qm = find_next_placeholder(text, bt);
+        const char* qm = corm_find_next_placeholder(text, bt);
         if (qm) {
             SQL_TRY(corm_strbuf_appendn(sql, text, (size_t)(qm - text)));
             corm_dialect_placeholder_str(bt, pi++, ph_buf, sizeof(ph_buf));
@@ -473,7 +476,7 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                 const char* s = corm_strbuf_cstr(&q->set_clause);
                 int         n = 0;
                 const char* p = s;
-                while ((p = find_next_placeholder(p, bt)) != NULL) {
+                while ((p = corm_find_next_placeholder(p, bt)) != NULL) {
                     n++;
                     p++;
                 }

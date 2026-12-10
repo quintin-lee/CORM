@@ -563,7 +563,7 @@ mysql_free_bind(MYSQL_BIND* bind, corm_value_t* params, int param_count)
 static corm_err_t
 mysql_bind_params(corm_value_t* params, int param_count, MYSQL_BIND** out_bind)
 {
-    if (param_count <= 0 || !out_bind) {
+    if (!params || param_count <= 0 || !out_bind) {
         return CORM_ERR_NULL;
     }
     *out_bind = NULL;
@@ -701,12 +701,15 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
     if (!db || !sql) {
         return CORM_ERR_NULL;
     }
+    if (param_count < 0) {
+        return CORM_ERR_BOUNDS;
+    }
     MYSQL* handle = (MYSQL*)db->conn;
     if (!handle) {
         return CORM_ERR_BACKEND;
     }
 
-    if (param_count == 0) {
+    if (param_count == 0 && !corm_find_next_placeholder(sql, CORM_BACKEND_MYSQL)) {
         if (mysql_query(handle, sql) != 0) {
             unsigned int myerr = mysql_errno(handle);
             db->os_errno = (int)myerr;
@@ -1266,12 +1269,15 @@ corm_mysql_query(
     if (!db || !sql || !out) {
         return CORM_ERR_NULL;
     }
+    if (param_count < 0) {
+        return CORM_ERR_BOUNDS;
+    }
     MYSQL* handle = (MYSQL*)db->conn;
     if (!handle) {
         return CORM_ERR_BACKEND;
     }
 
-    if (param_count == 0) {
+    if (param_count == 0 && !corm_find_next_placeholder(sql, CORM_BACKEND_MYSQL)) {
         if (mysql_query(handle, sql) != 0) {
             unsigned int myerr = mysql_errno(handle);
             db->os_errno = (int)myerr;

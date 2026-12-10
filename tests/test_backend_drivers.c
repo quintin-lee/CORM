@@ -154,6 +154,19 @@ test_dsn_percent_decoding(void)
            CORM_ERR_TYPE);
 }
 
+static void
+test_placeholder_detection(void)
+{
+    printf("  test_placeholder_detection...\n");
+    assert(corm_find_next_placeholder(NULL, CORM_BACKEND_MYSQL) == NULL);
+    assert(corm_find_next_placeholder("SELECT 'what?' FROM `t?` -- ?\n/* ? */",
+                                      CORM_BACKEND_MYSQL) == NULL);
+    assert(corm_find_next_placeholder("SELECT '\\'?' FROM t", CORM_BACKEND_MYSQL) == NULL);
+    const char* q =
+        corm_find_next_placeholder("INSERT INTO test_integ(name) VALUES (?)", CORM_BACKEND_MYSQL);
+    assert(q != NULL && *q == '?');
+}
+
 int
 main(void)
 {
@@ -161,6 +174,7 @@ main(void)
     test_builtin_and_validation();
     test_replace_and_capacity();
     test_dsn_percent_decoding();
+    test_placeholder_detection();
     printf("All backend driver tests PASSED\n");
     return 0;
 }
