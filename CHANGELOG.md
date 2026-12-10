@@ -4,11 +4,15 @@ All notable changes to CORM will be documented in this file.
 
 ## [0.2.1]
 
+### Changed
+- **Documentation**: Aligned README, ARCHITECTURE, BACKEND_DRIVER_GUIDE, CONTRIBUTING and public header comments with the implementation — removed non-existent public APIs (`corm_describe_indexes`, `corm_auto_migrate_indexes`), corrected the `corm_create_batch` signature and error-code table, refreshed the backend vtable and test inventory, and marked the arena allocators as experimental/test-only. Type mapping tables now cover all 11 `corm_field_type_t` values plus MongoDB BSON mappings and read-side type inference.
+
 ### Fixed
 - **Core, query, dialect, and migrations (`PROD-01`..`PROD-08`, `PROD-24`)**: Fail-closed `corm_query_t` build error propagation (`build_err`), NULL/bounds guards on `result`/`model`/`tx`/`expr`/`query_exec`, `CLOCK_MONOTONIC` pool waits and stale eviction (`PROD-20`), `corm_preload` type coercion/chunked `IN`/soft-delete filtering (`PROD-21`), PostgreSQL `BIGSERIAL`/composite PK DDL, MySQL index lookup for `corm_drop_index`, and `_corm_migrations.applied_at` `BIGINT` schema
 - **Backends (`PROD-09`..`PROD-13`, `PROD-22`..`PROD-23`, `PROD-29`)**: SQLite multi-statement/URI/constraint error mapping and `O_NOFOLLOW` symlink defense; MySQL/PostgreSQL DSN percent-decoding via shared `corm_uri_percent_decode`, bounded timeout propagation, deterministic `describe_indexes` ordering, and `escape_string` handle/overflow guards; MongoDB stack `bson_t` safety, `db_name` bounds, `maxTimeMS` wiring, batch `$inc` sequence allocation, and fail-closed validation on unsupported SQL features
 - **Cache, Redis, concurrency, schema, and async (`PROD-14`..`PROD-19`, `PROD-25`)**: Refcounted in-memory KV blobs copied outside locks (`PROD-19`), hash-bucketed lock table with `CORM_LOCK_MAX_ENTRIES` cap, deterministic `redis_cache` DSN/TLS/timeout/fail-open handling, unified `CORM_OK`/`CORM_ERR_*` returns in `arena`/`objpool`/`slab`, deep-copied query metadata in `corm_query_async`, C++ header guard fixes (`query.h`/`result.h`/`pool.h`), and dynamic JSON/finite-float validation in `model_schema.c`
 - **Code generator & CI (`PROD-26`..`PROD-30`)**: Quote-aware SQL comment stripping and table constraint lookahead in `corm-gen`, multi-TU `extern` fields + `extern "C"` header guards + composite PK metadata, unbounded dynamic SQL file reads up to 16 MiB, SQLite `--db` composite PK bitfield/readonly fixes, and CI `UBSAN_OPTIONS=halt_on_error=1` + C++ header checks
+- **CI / test build**: Added missing `<inttypes.h>` / `<assert.h>` includes to `test_mongodb_tls_txn.c` and `test_redis_fencing.c`, formatted the four files introduced by the soak/fencing/TLS test commit with clang-format 19, and included `internal/corm_internal.h` in `test_mongodb_integration.c` so `db->backend` is a complete type — restoring a fully green CI run.
 
 ## [0.2.0]
 
