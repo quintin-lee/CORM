@@ -393,6 +393,31 @@ corm_locked_advisory_unlock(corm_t* db, int64_t lock_id)
     return err;
 }
 
+static corm_err_t
+corm_locked_create_index(
+    corm_t* db, const char* table, const char* column, const char* name, unsigned int flags)
+{
+    if (!db || !db->backend_real || !db->backend_real->create_index) {
+        return CORM_ERR_NULL;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->create_index(db, table, column, name, flags);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
+static corm_err_t
+corm_locked_drop_index(corm_t* db, const char* table, const char* name)
+{
+    if (!db || !db->backend_real || !db->backend_real->drop_index) {
+        return CORM_ERR_NULL;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->drop_index(db, table, name);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
 corm_err_t
 corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
 {
@@ -507,6 +532,8 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
         db->backend_real->advisory_lock ? corm_locked_advisory_lock : NULL;
     db->backend_ops.advisory_unlock =
         db->backend_real->advisory_unlock ? corm_locked_advisory_unlock : NULL;
+    db->backend_ops.create_index = db->backend_real->create_index ? corm_locked_create_index : NULL;
+    db->backend_ops.drop_index = db->backend_real->drop_index ? corm_locked_drop_index : NULL;
     db->backend = &db->backend_ops;
 
     if (!db->backend->open) {

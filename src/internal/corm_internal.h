@@ -793,4 +793,6 @@ corm_ascii_strncasecmp(const char* a, const char* b, size_t n)
     return 0;
 }
 
+void corm_result_free_dt_cache(corm_result_t* r);
+
 #endif

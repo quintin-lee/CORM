@@ -1,4 +1,5 @@
 #include "corm/arena_result.h"
+#include "internal/corm_internal.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -95,6 +96,7 @@ corm_arena_result_free(corm_arena_result_t* ar)
     if (!ar) {
         return;
     }
+    corm_result_free_dt_cache(&ar->base);
     pthread_mutex_destroy(&ar->base.refcount_lock);
     corm_arena_destroy(ar->arena);
     free(ar);

@@ -8,6 +8,8 @@ extern "C" {
 #include "types.h"
 #include <pthread.h>
 
+struct corm_dt_str_node;
+
 /** Query result set. Use corm_result_release() when done. */
 struct corm_result {
     int                  column_count;  /**< Number of columns */
@@ -21,6 +23,7 @@ struct corm_result {
     struct corm_result** preloaded;     /**< Per-row preloaded relation results (NULL if unused) */
     corm_value_t*        _data_block;   /**< Single block allocation for all row data (internal) */
     bool                 is_arena_backed; /**< Owned by corm_arena_result_t; skip heap frees */
+    struct corm_dt_str_node* _dt_cache;   /**< Internal formatted CORM_DATETIME string cache */
 };
 typedef struct corm_result corm_result_t;
 
@@ -49,8 +52,14 @@ extern void corm_result_reset(corm_result_t* r);
 extern int64_t corm_result_int(corm_result_t* r, int row, int col);
 /** Convenience: return double value at (row, col). */
 extern double corm_result_double(corm_result_t* r, int row, int col);
-/** Convenience: return string value at (row, col), or NULL if NULL. */
+/** Convenience: return string value at (row, col), or NULL if NULL.
+ *  CORM_DATETIME cells are formatted as UTC ISO-8601 ("YYYY-MM-DDTHH:MM:SSZ")
+ *  and owned by the result set (freed by corm_result_release()). */
 extern const char* corm_result_string(corm_result_t* r, int row, int col);
+/** Format a CORM_DATETIME cell at (row, col) as UTC ISO-8601 ("YYYY-MM-DDTHH:MM:SSZ")
+ *  into caller-supplied buf (bufsz >= 24). Returns buf on success, NULL if NULL,
+ *  wrong type, out-of-range timestamp, or buffer too small. */
+extern char* corm_result_datetime_iso(corm_result_t* r, int row, int col, char* buf, size_t bufsz);
 /** Convenience: return boolean value at (row, col). */
 extern bool corm_result_bool(corm_result_t* r, int row, int col);
 /** Return true if the value at (row, col) is SQL NULL. */

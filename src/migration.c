@@ -161,6 +161,10 @@ drop_index_on_table(corm_t* db, const char* table, const char* name)
         return CORM_ERR_TYPE;
     }
 
+    if (db->backend->drop_index != NULL) {
+        return db->backend->drop_index(db, table, name);
+    }
+
     corm_backend_type_t bt = db->backend->type;
 
     corm_strbuf_t sql;
@@ -421,6 +425,14 @@ corm_create_index(
         name = name_buf;
     }
 
+    if (db->backend->create_index != NULL) {
+        corm_err_t err = db->backend->create_index(db, table, column, name, flags);
+        if (err == CORM_OK) {
+            (void)corm_cache_on_table_write(db, table);
+        }
+        return err;
+    }
+
     const char* unique_str = (flags & CORM_FLAG_UNIQUE) ? "UNIQUE " : "";
     const char* ifne_str = (bt == CORM_BACKEND_MYSQL) ? "" : "IF NOT EXISTS ";
 
@@ -455,6 +467,14 @@ corm_drop_index(corm_t* db, const char* name)
     }
     if (!corm_is_simple_identifier(name)) {
         return CORM_ERR_TYPE;
+    }
+
+    if (db->backend->drop_index != NULL) {
+        corm_err_t err = db->backend->drop_index(db, NULL, name);
+        if (err == CORM_OK) {
+            (void)corm_cache_invalidate_all_registered(db);
+        }
+        return err;
     }
 
     if (db->backend->type == CORM_BACKEND_MYSQL) {

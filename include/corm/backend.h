@@ -74,19 +74,23 @@ typedef struct corm_backend {
     corm_err_t (*begin)(struct corm* db);          /**< Begin transaction */
     corm_err_t (*commit)(struct corm* db);         /**< Commit transaction */
     corm_err_t (*rollback)(struct corm* db);       /**< Rollback transaction */
-    size_t (*escape_string)(struct corm* db,
-                            char*        dst,
-                            const char*  src,
-                            size_t       len);        /**< Escape string for SQL safety */
+    size_t (*escape_string)(
+        struct corm* db,
+        char*        dst,
+        const char*  src,
+        size_t
+            len); /**< Escape string for SQL safety (SQL backends; NULL on schemaless non-SQL backends) */
     int64_t (*last_insert_id)(struct corm* db); /**< Return last inserted row ID */
     int (*rows_affected)(struct corm* db);      /**< Return rows affected by last exec.
                                                  * Direct SPI users: hold db->backend_lock across
                                                  * the exec->getter pair or the value may belong
                                                  * to another thread's exec. */
-    corm_err_t (*describe_table)(struct corm*         db,
-                                 const char*          table_name,
-                                 corm_column_info_t** out,
-                                 int* count); /**< Introspect existing columns (allocates *out) */
+    corm_err_t (*describe_table)(
+        struct corm*         db,
+        const char*          table_name,
+        corm_column_info_t** out,
+        int*
+            count); /**< Introspect existing columns (SQL backends; NULL on schemaless non-SQL backends) */
     corm_err_t (*describe_indexes)(struct corm*        db,
                                    const char*         table_name,
                                    corm_index_info_t** out,
@@ -125,6 +129,12 @@ typedef struct corm_backend {
                                   const char*              field,
                                   corm_value_t*            out_val);
     corm_err_t (*ensure_model)(struct corm* db, const struct corm_model* model);
+    corm_err_t (*create_index)(struct corm* db,
+                               const char*  table,
+                               const char*  column,
+                               const char*  name,
+                               unsigned int flags);
+    corm_err_t (*drop_index)(struct corm* db, const char* table, const char* name);
 } corm_backend_t;
 
 #ifdef __cplusplus

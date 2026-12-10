@@ -484,6 +484,54 @@ test_datetime_iso_offsets(void)
     PASS();
 }
 
+static void
+test_result_datetime_string(void)
+{
+    TEST("corm_result_string & corm_result_datetime_iso handle CORM_DATETIME");
+    g_alloc_count = 0;
+    corm_set_allocator(my_malloc, my_realloc, my_free, my_strdup);
+
+    corm_result_t* r = corm_result_new(5, 1);
+    assert(r != NULL);
+    r->column_types[0] = CORM_DATETIME;
+    r->column_types[1] = CORM_DATETIME;
+    r->column_types[2] = CORM_DATETIME;
+    r->column_types[3] = CORM_DATETIME;
+    r->column_types[4] = CORM_INT64;
+
+    r->rows[0][0] = (corm_value_t){.type = CORM_DATETIME, .is_null = false, .v.i = 0};
+    r->rows[0][1] = (corm_value_t){.type = CORM_DATETIME, .is_null = false, .v.i = 1749990645LL};
+    r->rows[0][2] = (corm_value_t){.type = CORM_DATETIME, .is_null = true, .v.i = 0};
+    r->rows[0][3] = (corm_value_t){.type = CORM_DATETIME, .is_null = false, .v.i = INT64_MAX};
+    r->rows[0][4] = (corm_value_t){.type = CORM_INT64, .is_null = false, .v.i = 123456};
+
+    const char* s0 = corm_result_string(r, 0, 0);
+    const char* s1 = corm_result_string(r, 0, 1);
+    assert(s0 != NULL && strcmp(s0, "1970-01-01T00:00:00Z") == 0);
+    assert(s1 != NULL && strcmp(s1, "2025-06-15T12:30:45Z") == 0);
+    assert(corm_result_string(r, 0, 0) == s0); /* cache hit keeps same pointer */
+    assert(strcmp(s0, "1970-01-01T00:00:00Z") == 0);
+    assert(corm_result_string(r, 0, 2) == NULL);
+    assert(corm_result_string(r, 0, 3) == NULL);
+    assert(corm_result_string(r, 0, 4) == NULL); /* SEC-07 non-string/non-datetime stays NULL */
+
+    char iso_buf[32];
+    assert(corm_result_datetime_iso(r, 0, 1, iso_buf, sizeof(iso_buf)) == iso_buf);
+    assert(strcmp(iso_buf, "2025-06-15T12:30:45Z") == 0);
+
+    char small_buf[16];
+    assert(corm_result_datetime_iso(r, 0, 1, small_buf, sizeof(small_buf)) == NULL);
+    assert(small_buf[0] == '\0');
+    assert(corm_result_datetime_iso(r, 0, 2, iso_buf, sizeof(iso_buf)) == NULL);
+    assert(iso_buf[0] == '\0');
+    assert(corm_result_datetime_iso(r, 0, 4, iso_buf, sizeof(iso_buf)) == NULL);
+
+    corm_result_release(r);
+    assert(g_alloc_count == 0);
+    corm_set_allocator(NULL, NULL, NULL, NULL);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -506,6 +554,7 @@ main(void)
     test_tx_null_safety();
     test_tx_commit_failure_recovery();
     test_datetime_iso_offsets();
+    test_result_datetime_string();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

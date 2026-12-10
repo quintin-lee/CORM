@@ -4,6 +4,29 @@
 #include <stdlib.h>
 #include <string.h>
 
+struct corm_dt_str_node {
+    int                      row;
+    int                      col;
+    int64_t                  ts;
+    char                     str[32];
+    struct corm_dt_str_node* next;
+};
+
+void
+corm_result_free_dt_cache(corm_result_t* r)
+{
+    if (!r) {
+        return;
+    }
+    struct corm_dt_str_node* cur = r->_dt_cache;
+    while (cur) {
+        struct corm_dt_str_node* next = cur->next;
+        corm_free(cur);
+        cur = next;
+    }
+    r->_dt_cache = NULL;
+}
+
 /* ── Result set ── */
 
 corm_result_t*
@@ -148,6 +171,7 @@ corm_result_release(corm_result_t* r)
         corm_free(r->preloaded);
     }
     corm_free(r->column_types);
+    corm_result_free_dt_cache(r);
     pthread_mutex_destroy(&r->refcount_lock);
     corm_free(r);
 }
@@ -265,11 +289,53 @@ corm_result_string(corm_result_t* r, int row, int col)
     if (!v || v->is_null) {
         return NULL;
     }
+    if (v->type == CORM_DATETIME) {
+        char tmp[32];
+        if (!corm_datetime_to_iso(v->v.i, tmp, sizeof(tmp))) {
+            return NULL;
+        }
+        pthread_mutex_lock(&r->refcount_lock);
+        struct corm_dt_str_node* cur = r->_dt_cache;
+        while (cur) {
+            if (cur->row == row && cur->col == col && cur->ts == v->v.i) {
+                pthread_mutex_unlock(&r->refcount_lock);
+                return cur->str;
+            }
+            cur = cur->next;
+        }
+        struct corm_dt_str_node* node =
+            (struct corm_dt_str_node*)corm_malloc(sizeof(struct corm_dt_str_node));
+        if (!node) {
+            pthread_mutex_unlock(&r->refcount_lock);
+            return NULL;
+        }
+        node->row = row;
+        node->col = col;
+        node->ts = v->v.i;
+        memcpy(node->str, tmp, sizeof(node->str));
+        node->next = r->_dt_cache;
+        r->_dt_cache = node;
+        pthread_mutex_unlock(&r->refcount_lock);
+        return node->str;
+    }
     if (v->type != CORM_STRING && v->type != CORM_TEXT && v->type != CORM_JSON &&
         v->type != CORM_JSONB) {
         return NULL;
     }
     return v->v.s;
+}
+
+char*
+corm_result_datetime_iso(corm_result_t* r, int row, int col, char* buf, size_t bufsz)
+{
+    if (buf && bufsz > 0) {
+        buf[0] = '\0';
+    }
+    corm_value_t* v = corm_result_value(r, row, col);
+    if (!v || v->is_null || v->type != CORM_DATETIME) {
+        return NULL;
+    }
+    return corm_datetime_to_iso(v->v.i, buf, bufsz);
 }
 
 bool

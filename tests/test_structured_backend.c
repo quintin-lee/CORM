@@ -46,6 +46,11 @@ typedef struct {
     int  last_set_count;
     int  last_agg_op;
     char last_agg_field[32];
+    int  create_index_calls;
+    int  drop_index_calls;
+    int  lock_calls;
+    int  unlock_calls;
+    char last_index_name[64];
 } mock_state_t;
 
 static mock_state_t g_mock;
@@ -192,6 +197,64 @@ mock_aggregate_query(corm_t*                  db,
     return CORM_OK;
 }
 
+static corm_err_t
+mock_exec2(corm_t*       db,
+           const char*   sql,
+           corm_value_t* params,
+           int           param_count,
+           int64_t*      out_last_id,
+           int*          out_affected)
+{
+    (void)db;
+    (void)sql;
+    (void)params;
+    (void)param_count;
+    (void)out_last_id;
+    (void)out_affected;
+    return CORM_ERR_UNSUPPORTED;
+}
+
+static corm_err_t
+mock_advisory_lock(corm_t* db, int64_t lock_id)
+{
+    (void)db;
+    (void)lock_id;
+    g_mock.lock_calls++;
+    return CORM_OK;
+}
+
+static corm_err_t
+mock_advisory_unlock(corm_t* db, int64_t lock_id)
+{
+    (void)db;
+    (void)lock_id;
+    g_mock.unlock_calls++;
+    return CORM_OK;
+}
+
+static corm_err_t
+mock_create_index(
+    corm_t* db, const char* table, const char* column, const char* name, unsigned int flags)
+{
+    (void)db;
+    (void)table;
+    (void)column;
+    (void)flags;
+    g_mock.create_index_calls++;
+    snprintf(g_mock.last_index_name, sizeof(g_mock.last_index_name), "%s", name ? name : "");
+    return CORM_OK;
+}
+
+static corm_err_t
+mock_drop_index(corm_t* db, const char* table, const char* name)
+{
+    (void)db;
+    (void)table;
+    g_mock.drop_index_calls++;
+    snprintf(g_mock.last_index_name, sizeof(g_mock.last_index_name), "%s", name ? name : "");
+    return CORM_OK;
+}
+
 static corm_backend_t mock_structured_backend = {
     .name = "mock_doc",
     .type = CORM_BACKEND_MONGODB,
@@ -203,6 +266,9 @@ static corm_backend_t mock_structured_backend = {
     .begin = NULL,
     .commit = NULL,
     .rollback = NULL,
+    .advisory_lock = mock_advisory_lock,
+    .advisory_unlock = mock_advisory_unlock,
+    .exec2 = mock_exec2,
     .find_query = mock_find_query,
     .insert_record = mock_insert_record,
     .insert_batch = mock_insert_batch,
@@ -210,6 +276,8 @@ static corm_backend_t mock_structured_backend = {
     .delete_query = mock_delete_query,
     .aggregate_query = mock_aggregate_query,
     .ensure_model = mock_ensure_model,
+    .create_index = mock_create_index,
+    .drop_index = mock_drop_index,
 };
 
 static void
@@ -442,6 +510,16 @@ test_mock_structured_backend_dispatch(void)
         pthread_join(th[i], NULL);
     }
     assert(g_mock.race_detected == 0);
+
+    /* Structured index & advisory lock dispatch without SQL builder */
+    assert(db->backend->exec2 != NULL);
+    assert(corm_create_index(db, "items", "name", NULL, CORM_FLAG_UNIQUE) == CORM_OK);
+    assert(g_mock.create_index_calls == 1 &&
+           strcmp(g_mock.last_index_name, "uidx_items_name") == 0);
+    assert(corm_drop_index(db, "uidx_items_name") == CORM_OK);
+    assert(g_mock.drop_index_calls == 1 && strcmp(g_mock.last_index_name, "uidx_items_name") == 0);
+    assert(db->backend->advisory_lock(db, 123) == CORM_OK && g_mock.lock_calls == 1);
+    assert(db->backend->advisory_unlock(db, 123) == CORM_OK && g_mock.unlock_calls == 1);
 
     assert(corm_close(db) == CORM_OK);
     assert(g_mock.closed == 1);

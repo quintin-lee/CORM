@@ -427,7 +427,7 @@ test_arena_result_basic(void)
     PASS();
 
     TEST("arena result with data");
-    corm_arena_result_t* ar2 = corm_arena_result_new(2, 3, 4096);
+    corm_arena_result_t* ar2 = corm_arena_result_new(3, 3, 4096);
     assert(ar2 != NULL);
     assert(ar2->base.rows != NULL);
     assert(ar2->base._data_block != NULL);
@@ -441,6 +441,13 @@ test_arena_result_basic(void)
     v2->type = CORM_TEXT;
     v2->is_null = false;
     v2->v.s = "hello";
+
+    corm_value_t* v3 = corm_result_value(&ar2->base, 0, 2);
+    v3->type = CORM_DATETIME;
+    v3->is_null = false;
+    v3->v.i = 1749990645LL;
+    const char* dt_s = corm_result_string(&ar2->base, 0, 2);
+    assert(dt_s != NULL && strcmp(dt_s, "2025-06-15T12:30:45Z") == 0);
 
     corm_arena_result_free(ar2);
     PASS();
