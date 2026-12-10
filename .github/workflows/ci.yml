@@ -48,11 +48,20 @@ jobs:
           -DCORM_ENABLE_UBSAN=$([ '${{ matrix.config.sanitizer }}' = 'ubsan' ] && echo ON  || echo OFF)
           -DCORM_ENABLE_TSAN=$([ '${{ matrix.config.sanitizer }}' = 'tsan'  ] && echo ON  || echo OFF)
 
+      - name: C++ public header syntax check
+        if: matrix.config.name == 'gcc Release'
+        run: |
+          for h in include/corm/*.h; do
+            g++ -Iinclude -Wall -Wextra -fsyntax-only -xc++ "$h"
+          done
+
       - name: Build
         run: cmake --build build --parallel $(nproc)
 
       - name: Run tests
         working-directory: build
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ctest --output-on-failure --timeout 60
 
       - name: Sanitizer output

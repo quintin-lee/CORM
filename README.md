@@ -747,6 +747,8 @@ Sanitizer builds (each run in isolation):
 | `CORM_WITH_SQLITE3` | ON | Build SQLite3 backend |
 | `CORM_WITH_MYSQL` | ON | Build MySQL backend |
 | `CORM_WITH_POSTGRES` | ON | Build PostgreSQL backend |
+| `CORM_WITH_MONGODB` | OFF | Build MongoDB backend (`libmongoc-1.0` / `libbson-1.0`) |
+| `CORM_WITH_REDIS` | OFF | Build Redis cache & lock adapter (`hiredis`) |
 | `CORM_BUILD_TESTS` | ON | Build test suites |
 | `CORM_BUILD_EXAMPLES` | ON | Build example programs |
 | `CORM_ENABLE_BENCHMARKS` | OFF | Build benchmark suite (`benchmark/`) and LLVM fuzzer targets |
@@ -770,5 +772,12 @@ corm-gen --sql schema.sql --output models/ --prefix m_
 corm-gen --db mydb.sqlite --table users --output models/ -v
 ```
 
-Output: per-table `.h` + `.c` files with PascalCase struct typedef + `corm_model_t` declaration using `CORM_FIELD` / `CORM_FIELD2` macros.
+Output: per-table `.h` + `.c` files with PascalCase struct typedef, `extern corm_field_t <Model>_fields[];` declaration in `.h`, `corm_model_t` + composite PK definitions in `.c`, C++ `extern "C"` header guards, and C/C++ keyword member escaping.
+
+## Production Readiness & Known Caveats
+
+- **Verification matrix**: Core C11 codebase, SQLite3 backend, connection pool, query builder, AST expressions, migrator, in-memory cache, `model_schema`, `async`, and `corm-gen` are continuously validated under GCC Debug, Clang ASan, UBSan (`halt_on_error=1`), TSan, C++ header syntax checks (`g++ -fsyntax-only`), and `clang-format-19`.
+- **Redis distributed locks**: `corm_lock_acquire` / `corm_lock_release` / `corm_lock_renew` target single-instance Redis with random ownership tokens and `DEL`/`PEXPIRE` Lua guards (not multi-master Redlock).
+- **MongoDB & driver integration**: MongoDB/MySQL/PostgreSQL/Redis live driver code paths compile when their system libraries are installed and require live service containers (as in `.github/workflows/ci.yml`'s `integration-tests` job) for end-to-end execution.
+- **Query builder ownership**: Query errors fail closed via `build_err` rather than emitting partial SQL; `corm_query_async()` deep-copies the query expression tree, ordering, projections, and assignments so callers retain ownership.
 
