@@ -13,6 +13,36 @@
 
 /* ── SQLite backend ── */
 
+corm_err_t
+corm_map_sqlite_err(int extended_rc)
+{
+    if (extended_rc == 21 || extended_rc == 0) {
+        return CORM_ERR_BACKEND;
+    }
+    if (extended_rc == 7) { /* SQLITE_NOMEM */
+        return CORM_ERR_NOMEM;
+    }
+    int primary = extended_rc & 0xFF;
+    if (primary == 5 || primary == 6) { /* SQLITE_BUSY / SQLITE_LOCKED */
+        return CORM_ERR_BUSY;
+    }
+    if (primary == 9) {                 /* SQLITE_INTERRUPT */
+        return CORM_ERR_TIMEOUT;
+    }
+    if (extended_rc == (19 | (6 << 8)) || extended_rc == (19 | (8 << 8))) {
+        /* SQLITE_CONSTRAINT_PRIMARYKEY / SQLITE_CONSTRAINT_UNIQUE */
+        return CORM_ERR_DUP;
+    }
+    if (extended_rc == (19 | (5 << 8))) {
+        /* SQLITE_CONSTRAINT_NOTNULL */
+        return CORM_ERR_NOTNULL;
+    }
+    if (primary == 19) { /* SQLITE_CONSTRAINT */
+        return CORM_ERR_CONSTRAINT;
+    }
+    return CORM_ERR_BACKEND;
+}
+
 #ifdef CORM_HAVE_SQLITE3
 
 /* Statement cache helpers */
@@ -147,8 +177,10 @@ sqlite_get_stmt(corm_t*        db,
     const char*   tail = NULL;
     int           rc = sqlite3_prepare_v2(handle, sql, -1, &stmt, &tail);
     if (rc != SQLITE_OK) {
+        int xrc = sqlite3_extended_errcode(handle);
+        db->os_errno = xrc;
         corm_set_err_msg(db, "%s", sqlite3_errmsg(handle));
-        return CORM_ERR_BACKEND;
+        return corm_map_sqlite_err(xrc);
     }
     if (out_tail) {
         *out_tail = tail;
@@ -319,13 +351,15 @@ sqlite_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
         }
 
         if (rc != SQLITE_DONE) {
+            int xrc = sqlite3_extended_errcode(handle);
+            db->os_errno = xrc;
             corm_set_err_msg(db, "%s", sqlite3_errmsg(handle));
             if (cached) {
                 sqlite_cleanup_stmt(db, cur);
             } else {
                 sqlite3_finalize(stmt);
             }
-            return CORM_ERR_BACKEND;
+            return corm_map_sqlite_err(xrc);
         }
 
         if (cached) {
@@ -595,12 +629,14 @@ sqlite_query(
     }
 
     if (rc != SQLITE_DONE) {
+        int xrc = sqlite3_extended_errcode(handle);
+        db->os_errno = xrc;
         sqlite_free_rows(rows, row_count, col_count);
         free(col_types);
         free(col_resolved);
         sqlite_cleanup_stmt(db, sql);
         corm_set_err_msg(db, "%s", sqlite3_errmsg(handle));
-        return CORM_ERR_BACKEND;
+        return corm_map_sqlite_err(xrc);
     }
 
     /* Resolve any column whose rows were all NULL (or 0-row result) from declared

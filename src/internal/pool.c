@@ -531,6 +531,8 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
         db->err_sql[0] = '\0';
         db->last_error_sql = NULL;
         db->os_errno = 0;
+        db->has_pending_isolation = 0;
+        db->tx_poisoned = 0;
         db->logger = NULL;
         db->logger_user_data = NULL;
         corm_detach_cache(db);

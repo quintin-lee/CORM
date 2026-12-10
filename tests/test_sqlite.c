@@ -457,6 +457,37 @@ test_sqlite_multi_stmt_reset_uri_and_null_guards(void)
     PASS();
 }
 
+static void
+test_sqlite_constraint_error_mapping(void)
+{
+    TEST("SQLite constraint error code mapping (DUP/NOTNULL/CONSTRAINT) & os_errno");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE p11_parent(id INTEGER PRIMARY KEY)") == CORM_OK);
+    assert(corm_exec(db,
+                     "CREATE TABLE p11_child(id INTEGER PRIMARY KEY, "
+                     "email TEXT UNIQUE NOT NULL, "
+                     "pid INTEGER REFERENCES p11_parent(id))") == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO p11_parent(id) VALUES (1)") == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO p11_child(id, email, pid) VALUES (1, 'a@b.c', 1)") ==
+           CORM_OK);
+
+    /* Unique violation -> CORM_ERR_DUP */
+    assert(corm_exec(db, "INSERT INTO p11_child(id, email, pid) VALUES (2, 'a@b.c', 1)") ==
+           CORM_ERR_DUP);
+
+    /* NOT NULL violation -> CORM_ERR_NOTNULL */
+    assert(corm_exec(db, "INSERT INTO p11_child(id, email, pid) VALUES (3, NULL, 1)") ==
+           CORM_ERR_NOTNULL);
+
+    /* Foreign key violation -> CORM_ERR_CONSTRAINT */
+    assert(corm_exec(db, "INSERT INTO p11_child(id, email, pid) VALUES (4, 'x@y.z', 999)") ==
+           CORM_ERR_CONSTRAINT);
+
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -470,6 +501,7 @@ main(void)
     test_sqlite_types();
     test_sqlite_row0_null_and_datetime_and_empty_blob();
     test_sqlite_multi_stmt_reset_uri_and_null_guards();
+    test_sqlite_constraint_error_mapping();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

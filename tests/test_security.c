@@ -2694,6 +2694,115 @@ test_prod09_pg_conninfo_and_locale_floats(void)
     printf("PASS\n");
 }
 
+static char g_prod11_sql_log[4][128];
+static int  g_prod11_sql_count = 0;
+
+static corm_err_t
+prod11_mock_open(corm_t* db, const char* dsn)
+{
+    (void)dsn;
+    db->conn = &g_prod11_sql_count;
+    return CORM_OK;
+}
+
+static corm_err_t
+prod11_mock_close(corm_t* db)
+{
+    db->conn = NULL;
+    return CORM_OK;
+}
+
+static corm_err_t
+prod11_mock_begin(corm_t* db)
+{
+    (void)db;
+    if (g_prod11_sql_count < 4) {
+        snprintf(g_prod11_sql_log[g_prod11_sql_count++], 128, "BEGIN");
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+prod11_mock_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
+{
+    (void)db;
+    (void)params;
+    (void)param_count;
+    if (g_prod11_sql_count < 4) {
+        snprintf(g_prod11_sql_log[g_prod11_sql_count++], 128, "%s", sql ? sql : "");
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+prod11_mock_tx_end(corm_t* db)
+{
+    (void)db;
+    return CORM_OK;
+}
+
+static void
+test_prod11_err_mapping_and_isolation(void)
+{
+    printf("  TEST: [PROD-11] Driver error mapping & cross-DB corm_set_isolation ... ");
+    /* SQLite mappings */
+    assert(corm_map_sqlite_err(7) == CORM_ERR_NOMEM);
+    assert(corm_map_sqlite_err(5) == CORM_ERR_BUSY);
+    assert(corm_map_sqlite_err(6) == CORM_ERR_BUSY);
+    assert(corm_map_sqlite_err(9) == CORM_ERR_TIMEOUT);
+    assert(corm_map_sqlite_err(19 | (8 << 8)) == CORM_ERR_DUP);
+    assert(corm_map_sqlite_err(19 | (6 << 8)) == CORM_ERR_DUP);
+    assert(corm_map_sqlite_err(19 | (5 << 8)) == CORM_ERR_NOTNULL);
+    assert(corm_map_sqlite_err(19 | (3 << 8)) == CORM_ERR_CONSTRAINT);
+
+    /* MySQL mappings */
+    assert(corm_map_mysql_err(1062) == CORM_ERR_DUP);
+    assert(corm_map_mysql_err(1048) == CORM_ERR_NOTNULL);
+    assert(corm_map_mysql_err(1452) == CORM_ERR_CONSTRAINT);
+    assert(corm_map_mysql_err(1213) == CORM_ERR_BUSY);
+    assert(corm_map_mysql_err(2006) == CORM_ERR_RESET);
+    assert(corm_map_mysql_err(2013) == CORM_ERR_RESET);
+    assert(corm_map_mysql_err(1045) == CORM_ERR_AUTH);
+    assert(corm_map_mysql_err(3024) == CORM_ERR_TIMEOUT);
+
+    /* PostgreSQL SQLSTATE mappings */
+    assert(corm_map_pg_sqlstate("23505") == CORM_ERR_DUP);
+    assert(corm_map_pg_sqlstate("23502") == CORM_ERR_NOTNULL);
+    assert(corm_map_pg_sqlstate("23503") == CORM_ERR_CONSTRAINT);
+    assert(corm_map_pg_sqlstate("40P01") == CORM_ERR_BUSY);
+    assert(corm_map_pg_sqlstate("57014") == CORM_ERR_TIMEOUT);
+    assert(corm_map_pg_sqlstate("08006") == CORM_ERR_RESET);
+    assert(corm_map_pg_sqlstate("28P01") == CORM_ERR_AUTH);
+
+    /* Cross-DB isolation consistency: PG defers until right after BEGIN; MySQL rejects in-tx */
+    corm_backend_t* orig_pg = corm_get_backend(CORM_BACKEND_POSTGRES);
+    corm_backend_t  mock_pg = {
+         .name = "mock_pg",
+         .type = CORM_BACKEND_POSTGRES,
+         .open = prod11_mock_open,
+         .close = prod11_mock_close,
+         .begin = prod11_mock_begin,
+         .commit = prod11_mock_tx_end,
+         .rollback = prod11_mock_tx_end,
+         .exec = prod11_mock_exec,
+    };
+    assert(corm_register_backend(CORM_BACKEND_POSTGRES, &mock_pg) == CORM_OK);
+    g_prod11_sql_count = 0;
+    corm_t* pgdb = NULL;
+    assert(corm_open("postgres://u@127.0.0.1:5432/db", &pgdb) == CORM_OK);
+    assert(corm_set_isolation(pgdb, CORM_ISOLATION_SERIALIZABLE) == CORM_OK);
+    assert(g_prod11_sql_count == 0); /* Deferred until BEGIN so PG does not emit WARNING */
+    assert(corm_begin(pgdb) == CORM_OK);
+    assert(g_prod11_sql_count == 2);
+    assert(strcmp(g_prod11_sql_log[0], "BEGIN") == 0);
+    assert(strcmp(g_prod11_sql_log[1], "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE") == 0);
+    assert(corm_commit(pgdb) == CORM_OK);
+    corm_close(pgdb);
+    assert(corm_register_backend(CORM_BACKEND_POSTGRES, orig_pg) == CORM_OK);
+
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2752,6 +2861,7 @@ main(void)
     test_prod06_mysql_wire_types();
     test_prod08_pg_oid_types();
     test_prod09_pg_conninfo_and_locale_floats();
+    test_prod11_err_mapping_and_isolation();
 
     printf("All security tests passed!\n");
     return 0;

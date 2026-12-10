@@ -284,6 +284,46 @@ cleanup:
     return rc;
 }
 
+corm_err_t
+corm_map_mysql_err(unsigned int myerr)
+{
+    switch (myerr) {
+    case 1062: /* ER_DUP_ENTRY */
+    case 1022: /* ER_DUP_KEY */
+    case 1586: /* ER_DUP_ENTRY_WITH_KEY_NAME */
+        return CORM_ERR_DUP;
+    case 1048: /* ER_BAD_NULL_ERROR */
+    case 1364: /* ER_NO_DEFAULT_FOR_FIELD */
+        return CORM_ERR_NOTNULL;
+    case 1451: /* ER_ROW_IS_REFERENCED_2 */
+    case 1452: /* ER_NO_REFERENCED_ROW_2 */
+    case 1216: /* ER_NO_REFERENCED_ROW */
+    case 1217: /* ER_ROW_IS_REFERENCED */
+    case 3819: /* ER_CHECK_CONSTRAINT_VIOLATED */
+        return CORM_ERR_CONSTRAINT;
+    case 1205: /* ER_LOCK_WAIT_TIMEOUT */
+    case 1213: /* ER_LOCK_DEADLOCK */
+        return CORM_ERR_BUSY;
+    case 2006: /* CR_SERVER_GONE_ERROR */
+    case 2013: /* CR_SERVER_LOST */
+    case 2055: /* CR_SERVER_LOST_EXTENDED */
+        return CORM_ERR_RESET;
+    case 2002: /* CR_CONNECTION_ERROR */
+    case 2003: /* CR_CONN_HOST_ERROR */
+    case 2005: /* CR_UNKNOWN_HOST */
+        return CORM_ERR_CONN;
+    case 1044: /* ER_DBACCESS_DENIED_ERROR */
+    case 1045: /* ER_ACCESS_DENIED_ERROR */
+        return CORM_ERR_AUTH;
+    case 1317: /* ER_QUERY_INTERRUPTED */
+    case 3024: /* ER_QUERY_TIMEOUT */
+    case 2062: /* CR_NET_READ_INTERRUPTED */
+        return CORM_ERR_TIMEOUT;
+    default:
+        return CORM_ERR_BACKEND;
+    }
+}
+
 #ifdef CORM_HAVE_MYSQL
 
 #if defined(MARIADB_BASE_VERSION)
@@ -405,9 +445,11 @@ mysql_open(corm_t* db, const char* dsn)
                             (unsigned int)parsed.port,
                             NULL,
                             0)) {
+        unsigned int myerr = mysql_errno(handle);
+        db->os_errno = (int)myerr;
         corm_set_err_msg(db, "%s", mysql_error(handle));
         mysql_close(handle);
-        rc = CORM_ERR_BACKEND;
+        rc = corm_map_mysql_err(myerr);
         goto cleanup;
     }
 
@@ -566,9 +608,11 @@ mysql_get_or_prepare_stmt(corm_t* db, MYSQL* handle, const char* sql, MYSQL_STMT
         }
 
         if (mysql_stmt_prepare(stmt, sql, (unsigned long)strlen(sql)) != 0) {
+            unsigned int myerr = mysql_stmt_errno(stmt);
+            db->os_errno = (int)myerr;
             corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
             mysql_stmt_close(stmt);
-            return CORM_ERR_BACKEND;
+            return corm_map_mysql_err(myerr);
         }
 
         corm_err_t cerr = corm_stmt_cache_put(db->stmt_cache, sql, stmt);
@@ -612,8 +656,10 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 
     if (param_count == 0) {
         if (mysql_query(handle, sql) != 0) {
+            unsigned int myerr = mysql_errno(handle);
+            db->os_errno = (int)myerr;
             corm_set_err_msg(db, "%s", mysql_error(handle));
-            return CORM_ERR_BACKEND;
+            return corm_map_mysql_err(myerr);
         }
         db->last_insert_id_val = (int64_t)mysql_insert_id(handle);
         db->rows_affected_val = (int)mysql_affected_rows(handle);
@@ -626,14 +672,18 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
             if (extra) {
                 mysql_free_result(extra);
             } else if (mysql_field_count(handle) != 0 || mysql_errno(handle) != 0) {
+                unsigned int myerr = mysql_errno(handle);
+                db->os_errno = (int)myerr;
                 corm_set_err_msg(db, "%s", mysql_error(handle));
-                return CORM_ERR_BACKEND;
+                return corm_map_mysql_err(myerr);
             }
             nrc = mysql_next_result(handle);
         } while (nrc == 0);
         if (nrc > 0) {
+            unsigned int myerr = mysql_errno(handle);
+            db->os_errno = (int)myerr;
             corm_set_err_msg(db, "%s", mysql_error(handle));
-            return CORM_ERR_BACKEND;
+            return corm_map_mysql_err(myerr);
         }
         return CORM_OK;
     }
@@ -658,17 +708,21 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
     }
 
     if (mysql_stmt_bind_param(stmt, bind) != 0) {
+        unsigned int myerr = mysql_stmt_errno(stmt);
+        db->os_errno = (int)myerr;
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
         mysql_free_bind(bind, params, param_count);
         mysql_evict_or_clear_stmt(db, stmt, sql);
-        return CORM_ERR_BACKEND;
+        return corm_map_mysql_err(myerr);
     }
 
     if (mysql_stmt_execute(stmt) != 0) {
+        unsigned int myerr = mysql_stmt_errno(stmt);
+        db->os_errno = (int)myerr;
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
         mysql_free_bind(bind, params, param_count);
         mysql_evict_or_clear_stmt(db, stmt, sql);
-        return CORM_ERR_BACKEND;
+        return corm_map_mysql_err(myerr);
     }
 
     db->last_insert_id_val = (int64_t)mysql_stmt_insert_id(stmt);
@@ -834,10 +888,12 @@ mysql_stmt_query(corm_t*         db,
             return berr;
         }
         if (mysql_stmt_bind_param(stmt, bind) != 0) {
+            unsigned int myerr = mysql_stmt_errno(stmt);
+            db->os_errno = (int)myerr;
             corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
             mysql_free_bind(bind, params, param_count);
             mysql_evict_or_clear_stmt(db, stmt, sql);
-            return CORM_ERR_BACKEND;
+            return corm_map_mysql_err(myerr);
         }
     }
 
@@ -846,9 +902,11 @@ mysql_stmt_query(corm_t*         db,
         mysql_free_bind(bind, params, param_count);
     }
     if (exec_rc != 0) {
+        unsigned int myerr = mysql_stmt_errno(stmt);
+        db->os_errno = (int)myerr;
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
         mysql_evict_or_clear_stmt(db, stmt, sql);
-        return CORM_ERR_BACKEND;
+        return corm_map_mysql_err(myerr);
     }
 
     if (mysql_stmt_field_count(stmt) == 0) {
@@ -863,9 +921,11 @@ mysql_stmt_query(corm_t*         db,
     mysql_stmt_attr_set(stmt, STMT_ATTR_UPDATE_MAX_LENGTH, &update_max_len);
 
     if (mysql_stmt_store_result(stmt) != 0) {
+        unsigned int myerr = mysql_stmt_errno(stmt);
+        db->os_errno = (int)myerr;
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
         mysql_evict_or_clear_stmt(db, stmt, sql);
-        return CORM_ERR_BACKEND;
+        return corm_map_mysql_err(myerr);
     }
 
     MYSQL_RES* meta = mysql_stmt_result_metadata(stmt);
@@ -1161,8 +1221,10 @@ corm_mysql_query(
 
     if (param_count == 0) {
         if (mysql_query(handle, sql) != 0) {
+            unsigned int myerr = mysql_errno(handle);
+            db->os_errno = (int)myerr;
             corm_set_err_msg(db, "%s", mysql_error(handle));
-            return CORM_ERR_BACKEND;
+            return corm_map_mysql_err(myerr);
         }
         return mysql_simple_query(db, handle, out);
     }

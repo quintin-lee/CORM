@@ -477,6 +477,22 @@ corm_ping(corm_t* db)
 
 /* ── Transaction API ── */
 
+static const char*
+isolation_level_sql(corm_isolation_level_t level)
+{
+    switch (level) {
+    case CORM_ISOLATION_READ_UNCOMMITTED:
+        return "READ UNCOMMITTED";
+    case CORM_ISOLATION_READ_COMMITTED:
+        return "READ COMMITTED";
+    case CORM_ISOLATION_REPEATABLE_READ:
+        return "REPEATABLE READ";
+    case CORM_ISOLATION_SERIALIZABLE:
+        return "SERIALIZABLE";
+    }
+    return NULL;
+}
+
 corm_err_t
 corm_begin(corm_t* db)
 {
@@ -503,6 +519,21 @@ corm_begin(corm_t* db)
     corm_err_t err = db->backend->begin(db);
     if (err == CORM_OK) {
         db->tx_depth = 1;
+        if (db->has_pending_isolation) {
+            const char* iso_sql = isolation_level_sql(db->pending_isolation);
+            db->has_pending_isolation = 0;
+            if (iso_sql && db->backend->type == CORM_BACKEND_POSTGRES && db->backend->exec) {
+                char buf[256];
+                snprintf(buf, sizeof(buf), "SET TRANSACTION ISOLATION LEVEL %s", iso_sql);
+                err = db->backend->exec(db, buf, NULL, 0);
+                if (err != CORM_OK) {
+                    if (db->backend->rollback) {
+                        (void)db->backend->rollback(db);
+                    }
+                    db->tx_depth = 0;
+                }
+            }
+        }
     }
     pthread_mutex_unlock(&db->backend_lock);
     return err;
@@ -601,22 +632,6 @@ corm_transaction(corm_t* db, corm_tx_fn fn, void* arg)
     }
 }
 
-static const char*
-isolation_level_sql(corm_isolation_level_t level)
-{
-    switch (level) {
-    case CORM_ISOLATION_READ_UNCOMMITTED:
-        return "READ UNCOMMITTED";
-    case CORM_ISOLATION_READ_COMMITTED:
-        return "READ COMMITTED";
-    case CORM_ISOLATION_REPEATABLE_READ:
-        return "REPEATABLE READ";
-    case CORM_ISOLATION_SERIALIZABLE:
-        return "SERIALIZABLE";
-    }
-    return NULL;
-}
-
 corm_err_t
 corm_set_isolation(corm_t* db, corm_isolation_level_t level)
 {
@@ -624,23 +639,44 @@ corm_set_isolation(corm_t* db, corm_isolation_level_t level)
         return CORM_ERR_NULL;
     }
 
-    /* SQLite does not support SET TRANSACTION ISOLATION LEVEL syntax;
-   * its isolation model is based on transaction type
-   * (DEFERRED/IMMEDIATE/EXCLUSIVE). Return an error for SQLite to avoid
-   * misleading usage. */
-    if (db->backend->type == CORM_BACKEND_SQLITE) {
-        corm_set_err_msg(db, "SQLite does not support explicit isolation level setting");
-        return CORM_ERR_BACKEND;
-    }
-
+    pthread_mutex_lock(&db->backend_lock);
     const char* sql = isolation_level_sql(level);
     if (!sql) {
-        corm_set_err_msg(db, "Invalid isolation level: %d", level);
-        return CORM_ERR_NULL;
+        corm_set_err_msg(db, "Invalid isolation level: %d", (int)level);
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_TYPE;
     }
+
+    if (db->backend->type == CORM_BACKEND_SQLITE) {
+        corm_set_err_msg(db, "SQLite does not support explicit isolation level setting");
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_BACKEND;
+    }
+    if (db->backend->type == CORM_BACKEND_MONGODB) {
+        corm_set_err_msg(db, "MongoDB does not support SQL isolation level setting");
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_UNSUPPORTED;
+    }
+
+    if (db->backend->type == CORM_BACKEND_POSTGRES && db->tx_depth == 0) {
+        /* PostgreSQL ignores SET TRANSACTION outside a transaction block; apply it
+         * right after BEGIN in corm_begin() / corm_tx_begin() for cross-DB parity. */
+        db->has_pending_isolation = 1;
+        db->pending_isolation = level;
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_OK;
+    }
+    if (db->backend->type == CORM_BACKEND_MYSQL && db->tx_depth > 0) {
+        corm_set_err_msg(db, "MySQL cannot change isolation level inside an active transaction");
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_TX;
+    }
+
     char buf[256];
     snprintf(buf, sizeof(buf), "SET TRANSACTION ISOLATION LEVEL %s", sql);
-    return corm_exec(db, buf);
+    corm_err_t err = db->backend->exec ? db->backend->exec(db, buf, NULL, 0) : CORM_ERR_UNSUPPORTED;
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
 }
 
 static int
@@ -729,6 +765,18 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
             return CORM_ERR_UNSUPPORTED;
         }
         corm_err_t err = db->backend->begin(db);
+        if (err == CORM_OK && db->has_pending_isolation) {
+            const char* iso_sql = isolation_level_sql(db->pending_isolation);
+            db->has_pending_isolation = 0;
+            if (iso_sql && db->backend->type == CORM_BACKEND_POSTGRES && db->backend->exec) {
+                char buf[256];
+                snprintf(buf, sizeof(buf), "SET TRANSACTION ISOLATION LEVEL %s", iso_sql);
+                err = db->backend->exec(db, buf, NULL, 0);
+                if (err != CORM_OK && db->backend->rollback) {
+                    (void)db->backend->rollback(db);
+                }
+            }
+        }
         if (err != CORM_OK) {
             pthread_mutex_unlock(&db->backend_lock);
             corm_free(tx);

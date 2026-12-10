@@ -334,6 +334,42 @@ corm_pg_oid_to_corm_type(unsigned int pgtype)
     }
 }
 
+corm_err_t
+corm_map_pg_sqlstate(const char* sqlstate)
+{
+    if (!sqlstate || !sqlstate[0]) {
+        return CORM_ERR_BACKEND;
+    }
+    if (strcmp(sqlstate, "23505") == 0) {
+        return CORM_ERR_DUP;
+    }
+    if (strcmp(sqlstate, "23502") == 0) {
+        return CORM_ERR_NOTNULL;
+    }
+    if (strcmp(sqlstate, "23503") == 0 || strcmp(sqlstate, "23514") == 0 ||
+        strcmp(sqlstate, "23P01") == 0 || strcmp(sqlstate, "23000") == 0 ||
+        strcmp(sqlstate, "23001") == 0) {
+        return CORM_ERR_CONSTRAINT;
+    }
+    if (strcmp(sqlstate, "40P01") == 0 || strcmp(sqlstate, "40001") == 0 ||
+        strcmp(sqlstate, "55P03") == 0) {
+        return CORM_ERR_BUSY;
+    }
+    if (strcmp(sqlstate, "57014") == 0) {
+        return CORM_ERR_TIMEOUT;
+    }
+    if (strcmp(sqlstate, "28000") == 0 || strcmp(sqlstate, "28P01") == 0) {
+        return CORM_ERR_AUTH;
+    }
+    if (strcmp(sqlstate, "53200") == 0) {
+        return CORM_ERR_NOMEM;
+    }
+    if (strncmp(sqlstate, "08", 2) == 0) {
+        return CORM_ERR_RESET;
+    }
+    return CORM_ERR_BACKEND;
+}
+
 #ifdef CORM_HAVE_POSTGRES
 
 typedef struct {
@@ -480,11 +516,14 @@ pg_get_or_prepare_stmt(
 
     PGresult* pp = PQprepare(handle, stmt_name, sql, param_count, NULL);
     if (!pp || PQresultStatus(pp) != PGRES_COMMAND_OK) {
+        const char* sqlstate = pp ? PQresultErrorField(pp, PG_DIAG_SQLSTATE) : NULL;
+        corm_err_t  mapped =
+            (PQstatus(handle) != CONNECTION_OK) ? CORM_ERR_RESET : corm_map_pg_sqlstate(sqlstate);
         corm_set_err_msg(db, "%s", PQerrorMessage(handle));
         if (pp) {
             PQclear(pp);
         }
-        return CORM_ERR_BACKEND;
+        return mapped;
     }
     PQclear(pp);
 
@@ -782,10 +821,14 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 
         ExecStatusType status = PQresultStatus(pgres);
         if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) {
+            const char* sqlstate = pgres ? PQresultErrorField(pgres, PG_DIAG_SQLSTATE) : NULL;
+            corm_err_t  mapped = (PQstatus(handle) != CONNECTION_OK)
+                                     ? CORM_ERR_RESET
+                                     : corm_map_pg_sqlstate(sqlstate);
             corm_set_err_msg(db, "%s", PQerrorMessage(handle));
             pg_handle_exec_failure(db, pconn, pgres, sql);
             PQclear(pgres);
-            return CORM_ERR_BACKEND;
+            return mapped;
         }
         db->rows_affected_val = PQcmdTuples(pgres) ? atoi(PQcmdTuples(pgres)) : 0;
         if (PQntuples(pgres) == 1 && PQnfields(pgres) >= 1 && !PQgetisnull(pgres, 0, 0)) {
@@ -803,9 +846,13 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
         PGresult*      pgres = PQexec(handle, sql);
         ExecStatusType status = PQresultStatus(pgres);
         if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) {
+            const char* sqlstate = pgres ? PQresultErrorField(pgres, PG_DIAG_SQLSTATE) : NULL;
+            corm_err_t  mapped = (PQstatus(handle) != CONNECTION_OK)
+                                     ? CORM_ERR_RESET
+                                     : corm_map_pg_sqlstate(sqlstate);
             corm_set_err_msg(db, "%s", PQerrorMessage(handle));
             PQclear(pgres);
-            return CORM_ERR_BACKEND;
+            return mapped;
         }
         db->rows_affected_val = PQcmdTuples(pgres) ? atoi(PQcmdTuples(pgres)) : 0;
         if (PQntuples(pgres) == 1 && PQnfields(pgres) >= 1 && !PQgetisnull(pgres, 0, 0)) {
@@ -867,12 +914,15 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
 
     if (!pgres ||
         (PQresultStatus(pgres) != PGRES_TUPLES_OK && PQresultStatus(pgres) != PGRES_COMMAND_OK)) {
+        const char* sqlstate = pgres ? PQresultErrorField(pgres, PG_DIAG_SQLSTATE) : NULL;
+        corm_err_t  mapped =
+            (PQstatus(handle) != CONNECTION_OK) ? CORM_ERR_RESET : corm_map_pg_sqlstate(sqlstate);
         corm_set_err_msg(db, "%s", PQerrorMessage(handle));
         if (param_count > 0) {
             pg_handle_exec_failure(db, pconn, pgres, sql);
         }
         PQclear(pgres);
-        return CORM_ERR_BACKEND;
+        return mapped;
     }
 
     int col_count = PQnfields(pgres);
