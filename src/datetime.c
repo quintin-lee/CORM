@@ -1,4 +1,5 @@
 #include "corm_pub.h"
+#include "internal/corm_internal.h"
 #include <string.h>
 #include <time.h>
 
@@ -167,4 +168,43 @@ corm_datetime_to_iso(int64_t ts, char* buf, size_t bufsz)
         return NULL;
     }
     return buf;
+}
+
+bool
+corm_datetime_to_parts(int64_t       ts,
+                       unsigned int* year,
+                       unsigned int* mon,
+                       unsigned int* day,
+                       unsigned int* hour,
+                       unsigned int* min,
+                       unsigned int* sec)
+{
+    struct tm tm;
+    time_t    t = (time_t)ts;
+    if ((int64_t)t != ts || !gmtime_r(&t, &tm)) {
+        return false;
+    }
+    int y = tm.tm_year + 1900;
+    if (y < 0 || y > 9999) {
+        return false;
+    }
+    if (year) {
+        *year = (unsigned int)y;
+    }
+    if (mon) {
+        *mon = (unsigned int)(tm.tm_mon + 1);
+    }
+    if (day) {
+        *day = (unsigned int)tm.tm_mday;
+    }
+    if (hour) {
+        *hour = (unsigned int)tm.tm_hour;
+    }
+    if (min) {
+        *min = (unsigned int)tm.tm_min;
+    }
+    if (sec) {
+        *sec = (unsigned int)tm.tm_sec;
+    }
+    return true;
 }

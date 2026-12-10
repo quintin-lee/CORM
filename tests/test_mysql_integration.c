@@ -96,11 +96,12 @@ test_mysql_simple_query(void)
     printf("MySQL query verification passed: id=%lld, name='%s'\n", (long long)id, name);
     corm_result_release(res);
 
-    /* SEC-01: parameterized SELECT with CORM_DATETIME must not UAF bind buffer */
+    /* SEC-01 / PROD-06: parameterized SELECT with CORM_DATETIME must preserve value */
     corm_value_t   dt_param = {.type = CORM_DATETIME, .is_null = false, .v.i = 1700000000LL};
     corm_result_t* dt_res = NULL;
     err = corm_raw_params(db, "SELECT ? AS ts_col", &dt_param, 1, &dt_res);
-    if (err != CORM_OK || !dt_res || dt_res->row_count != 1) {
+    if (err != CORM_OK || !dt_res || dt_res->row_count != 1 ||
+        corm_result_int(dt_res, 0, 0) != 1700000000LL) {
         fprintf(stderr, "MySQL DATETIME parameterized query failed: %s\n", corm_err_string(err));
         corm_result_release(dt_res);
         corm_close(db);
@@ -108,6 +109,66 @@ test_mysql_simple_query(void)
     }
     printf("MySQL DATETIME parameterized query passed\n");
     corm_result_release(dt_res);
+
+    /* PROD-06: TEXT, DECIMAL/SUM/AVG, DATETIME column & 4-byte UTF-8 */
+    if (corm_exec(db,
+                  "CREATE TABLE IF NOT EXISTS test_types_prod06("
+                  "id INT AUTO_INCREMENT PRIMARY KEY, "
+                  "t TEXT, amt DECIMAL(10,2), ts DATETIME, emoji VARCHAR(64)) "
+                  "CHARACTER SET utf8mb4") != CORM_OK) {
+        fprintf(stderr, "MySQL CREATE test_types_prod06 failed\n");
+        corm_close(db);
+        return 0;
+    }
+    corm_value_t tp[4] = {
+        {.type = CORM_TEXT,     .is_null = false, .v.s = "hello_text"      },
+        {.type = CORM_DOUBLE,   .is_null = false, .v.f = 123.45            },
+        {.type = CORM_DATETIME, .is_null = false, .v.i = 1700000000LL      },
+        {.type = CORM_STRING,   .is_null = false, .v.s = "\xf0\x9f\x9a\x80"},
+    };
+    if (corm_exec_params(
+            db, "INSERT INTO test_types_prod06(t, amt, ts, emoji) VALUES (?, ?, ?, ?)", tp, 4) !=
+        CORM_OK) {
+        fprintf(stderr, "MySQL INSERT test_types_prod06 failed\n");
+        corm_close(db);
+        return 0;
+    }
+    corm_result_t* tres = NULL;
+    if (corm_raw_params(db,
+                        "SELECT t, amt, ts, emoji FROM test_types_prod06 WHERE id > ? "
+                        "ORDER BY id DESC LIMIT 1",
+                        &(corm_value_t){.type = CORM_INT, .v.i = 0},
+                        1,
+                        &tres) != CORM_OK ||
+        !tres || tres->row_count != 1) {
+        fprintf(stderr, "MySQL SELECT test_types_prod06 failed\n");
+        corm_result_release(tres);
+        corm_close(db);
+        return 0;
+    }
+    const char* got_t = corm_result_string(tres, 0, 0);
+    double      got_amt = corm_result_double(tres, 0, 1);
+    int64_t     got_ts = corm_result_int(tres, 0, 2);
+    const char* got_em = corm_result_string(tres, 0, 3);
+    if (!got_t || strcmp(got_t, "hello_text") != 0 || got_amt < 123.44 || got_amt > 123.46 ||
+        got_ts != 1700000000LL || !got_em || strcmp(got_em, "\xf0\x9f\x9a\x80") != 0) {
+        fprintf(stderr, "MySQL TEXT/DECIMAL/DATETIME/utf8mb4 mismatch\n");
+        corm_result_release(tres);
+        corm_close(db);
+        return 0;
+    }
+    corm_result_release(tres);
+
+    corm_result_t* agg_res = NULL;
+    if (corm_raw(db, "SELECT SUM(amt), AVG(amt) FROM test_types_prod06", &agg_res) != CORM_OK ||
+        !agg_res || agg_res->row_count != 1 || corm_result_double(agg_res, 0, 0) < 100.0 ||
+        corm_result_double(agg_res, 0, 1) < 100.0) {
+        fprintf(stderr, "MySQL DECIMAL SUM/AVG failed\n");
+        corm_result_release(agg_res);
+        corm_close(db);
+        return 0;
+    }
+    corm_result_release(agg_res);
 
     /* SEC-02: large (>4KB) TEXT and (>64KB) BLOB via prepared statement */
     if (corm_exec(db,

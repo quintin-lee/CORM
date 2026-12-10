@@ -57,6 +57,41 @@ corm_mysql_timeout_sec(int timeout_ms)
     return secs > UINT_MAX ? UINT_MAX : (unsigned int)secs;
 }
 
+corm_field_type_t
+corm_mysql_wire_type_to_corm(int field_type, unsigned int charsetnr)
+{
+    /* Wire protocol type IDs matching MySQL enum_field_types (usable even
+     * when libmysqlclient headers are absent in stub builds). */
+    switch (field_type) {
+    case 1:   /* MYSQL_TYPE_TINY */
+    case 2:   /* MYSQL_TYPE_SHORT */
+    case 3:   /* MYSQL_TYPE_LONG */
+    case 8:   /* MYSQL_TYPE_LONGLONG */
+    case 9:   /* MYSQL_TYPE_INT24 */
+        return CORM_INT64;
+    case 0:   /* MYSQL_TYPE_DECIMAL */
+    case 4:   /* MYSQL_TYPE_FLOAT */
+    case 5:   /* MYSQL_TYPE_DOUBLE */
+    case 246: /* MYSQL_TYPE_NEWDECIMAL */
+        return CORM_DOUBLE;
+    case 249: /* MYSQL_TYPE_TINY_BLOB */
+    case 250: /* MYSQL_TYPE_MEDIUM_BLOB */
+    case 251: /* MYSQL_TYPE_LONG_BLOB */
+    case 252: /* MYSQL_TYPE_BLOB */
+        /* MySQL/MariaDB send TEXT/TINYTEXT/MEDIUMTEXT/LONGTEXT as *BLOB wire
+         * types with non-binary charsetnr; binary charsetnr is always 63. */
+        return charsetnr == 63 ? CORM_BLOB : CORM_TEXT;
+    case 7:   /* MYSQL_TYPE_TIMESTAMP */
+    case 12:  /* MYSQL_TYPE_DATETIME */
+    case 17:  /* MYSQL_TYPE_TIMESTAMP2 */
+        return CORM_DATETIME;
+    case 245: /* MYSQL_TYPE_JSON */
+        return CORM_JSON;
+    default:
+        return CORM_TEXT;
+    }
+}
+
 static bool
 mysql_ci_eq(const char* a, const char* b)
 {
@@ -280,6 +315,7 @@ mysql_open(corm_t* db, const char* dsn)
 
     unsigned int conn_timeout = corm_mysql_timeout_sec(db->config.timeout_ms);
     mysql_options(handle, MYSQL_OPT_CONNECT_TIMEOUT, &conn_timeout);
+    mysql_options(handle, MYSQL_SET_CHARSET_NAME, "utf8mb4");
 
     if (parsed.ssl_mode != CORM_MYSQL_SSL_UNSET) {
 #if !defined(MARIADB_BASE_VERSION)
@@ -411,7 +447,7 @@ mysql_free_bind(MYSQL_BIND* bind, corm_value_t* params, int param_count)
     }
     for (int i = 0; i < param_count; i++) {
         if (!params[i].is_null && params[i].type == CORM_DATETIME) {
-            corm_free(bind[i].buffer);
+            free(bind[i].buffer);
         }
     }
     free(bind);
@@ -464,30 +500,39 @@ mysql_bind_params(corm_value_t* params, int param_count, MYSQL_BIND** out_bind)
                 }
                 break;
             case CORM_DATETIME: {
-                char iso_buf[32];
-                if (!corm_datetime_to_iso(params[i].v.i, iso_buf, sizeof(iso_buf))) {
-                    mysql_free_bind(bind, params, i);
-                    return CORM_ERR_BOUNDS;
-                }
-                char* iso_copy = corm_strdup(iso_buf);
-                if (!iso_copy) {
+                MYSQL_TIME* mt = (MYSQL_TIME*)calloc(1, sizeof(MYSQL_TIME));
+                if (!mt) {
                     mysql_free_bind(bind, params, i);
                     return CORM_ERR_NOMEM;
                 }
-                bind[i].buffer_type = MYSQL_TYPE_STRING;
-                bind[i].buffer = iso_copy;
-                bind[i].buffer_length = (unsigned long)strlen(iso_copy);
+                if (!corm_datetime_to_parts(params[i].v.i,
+                                            &mt->year,
+                                            &mt->month,
+                                            &mt->day,
+                                            &mt->hour,
+                                            &mt->minute,
+                                            &mt->second)) {
+                    free(mt);
+                    mysql_free_bind(bind, params, i);
+                    return CORM_ERR_BOUNDS;
+                }
+                mt->time_type = MYSQL_TIMESTAMP_DATETIME;
+                bind[i].buffer_type = MYSQL_TYPE_DATETIME;
+                bind[i].buffer = mt;
+                bind[i].buffer_length = sizeof(*mt);
                 break;
             }
             case CORM_BOOL:
                 bind[i].buffer_type = MYSQL_TYPE_TINY;
                 bind[i].buffer = (char*)&params[i].v.b;
                 break;
-            case CORM_BLOB:
+            case CORM_BLOB: {
+                static unsigned char empty_blob = 0;
                 bind[i].buffer_type = MYSQL_TYPE_BLOB;
-                bind[i].buffer = params[i].v.blob.data;
+                bind[i].buffer = (params[i].v.blob.len > 0) ? params[i].v.blob.data : &empty_blob;
                 bind[i].buffer_length = (unsigned long)params[i].v.blob.len;
                 break;
+            }
             default:
                 mysql_free_bind(bind, params, i);
                 return CORM_ERR_TYPE;
@@ -586,33 +631,14 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
     return CORM_OK;
 }
 
-/* Map a MYSQL_FIELD type to corm_field_type_t */
+/* Map a MYSQL_FIELD metadata descriptor to corm_field_type_t */
 static corm_field_type_t
-mysql_field_to_corm_type(enum enum_field_types mysql_type)
+mysql_field_to_corm_type(const MYSQL_FIELD* field)
 {
-    switch (mysql_type) {
-    case MYSQL_TYPE_TINY:
-    case MYSQL_TYPE_SHORT:
-    case MYSQL_TYPE_LONG:
-    case MYSQL_TYPE_INT24:
-    case MYSQL_TYPE_LONGLONG:
-        return CORM_INT64;
-    case MYSQL_TYPE_FLOAT:
-    case MYSQL_TYPE_DOUBLE:
-    case MYSQL_TYPE_DECIMAL:
-        return CORM_DOUBLE;
-    case MYSQL_TYPE_BLOB:
-        return CORM_BLOB;
-    case MYSQL_TYPE_DATETIME:
-    case MYSQL_TYPE_TIMESTAMP:
-        return CORM_DATETIME;
-#ifdef MYSQL_TYPE_JSON
-    case MYSQL_TYPE_JSON:
-        return CORM_JSON;
-#endif
-    default:
+    if (!field) {
         return CORM_TEXT;
     }
+    return corm_mysql_wire_type_to_corm((int)field->type, field->charsetnr);
 }
 
 /* Query using MySQL's simple (non-param) API */
@@ -652,7 +678,7 @@ mysql_simple_query(MYSQL* handle, corm_result_t** out)
             corm_result_release(res);
             return CORM_ERR_NOMEM;
         }
-        res->column_types[i] = mysql_field_to_corm_type(fields[i].type);
+        res->column_types[i] = mysql_field_to_corm_type(&fields[i]);
     }
 
     MYSQL_ROW row;
@@ -796,7 +822,7 @@ mysql_stmt_query(corm_t*         db,
             corm_result_release(res);
             return CORM_ERR_NOMEM;
         }
-        res->column_types[i] = mysql_field_to_corm_type(fields[i].type);
+        res->column_types[i] = mysql_field_to_corm_type(&fields[i]);
     }
 
     if (row_count > 0) {

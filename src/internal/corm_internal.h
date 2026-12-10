@@ -373,9 +373,17 @@ corm_err_t corm_update_internal(corm_query_t* q, int* affected, void* record);
 corm_err_t corm_delete_internal(corm_query_t* q, int* affected, void* record);
 void       corm_query_free_structured_fields(corm_query_t* q);
 
-corm_err_t   corm_mysql_escape_ident(const char* name, char* out, size_t out_sz);
-corm_err_t   corm_mysql_check_param_count(unsigned long expected, int param_count);
-unsigned int corm_mysql_timeout_sec(int timeout_ms);
+corm_err_t        corm_mysql_escape_ident(const char* name, char* out, size_t out_sz);
+corm_err_t        corm_mysql_check_param_count(unsigned long expected, int param_count);
+unsigned int      corm_mysql_timeout_sec(int timeout_ms);
+corm_field_type_t corm_mysql_wire_type_to_corm(int field_type, unsigned int charsetnr);
+bool              corm_datetime_to_parts(int64_t       ts,
+                                         unsigned int* year,
+                                         unsigned int* mon,
+                                         unsigned int* day,
+                                         unsigned int* hour,
+                                         unsigned int* min,
+                                         unsigned int* sec);
 
 typedef enum corm_mysql_ssl_mode {
     CORM_MYSQL_SSL_UNSET = 0,

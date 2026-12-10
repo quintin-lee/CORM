@@ -2592,6 +2592,31 @@ test_sec76_dsn_ipv6_port_and_mongo_regex(void)
     printf("PASS\n");
 }
 
+static void
+test_prod06_mysql_wire_types(void)
+{
+    printf("  TEST: [PROD-06] MySQL TEXT/BLOB charset distinction & NEWDECIMAL ... ");
+    /* UTF-8 charsetnr (e.g. 45 = utf8mb4, 33 = utf8mb3) -> CORM_TEXT */
+    assert(corm_mysql_wire_type_to_corm(249, 45) == CORM_TEXT);
+    assert(corm_mysql_wire_type_to_corm(250, 45) == CORM_TEXT);
+    assert(corm_mysql_wire_type_to_corm(251, 45) == CORM_TEXT);
+    assert(corm_mysql_wire_type_to_corm(252, 45) == CORM_TEXT);
+    /* Binary charsetnr (63) -> CORM_BLOB */
+    assert(corm_mysql_wire_type_to_corm(249, 63) == CORM_BLOB);
+    assert(corm_mysql_wire_type_to_corm(250, 63) == CORM_BLOB);
+    assert(corm_mysql_wire_type_to_corm(251, 63) == CORM_BLOB);
+    assert(corm_mysql_wire_type_to_corm(252, 63) == CORM_BLOB);
+    /* DECIMAL (0) & NEWDECIMAL (246) -> CORM_DOUBLE */
+    assert(corm_mysql_wire_type_to_corm(0, 63) == CORM_DOUBLE);
+    assert(corm_mysql_wire_type_to_corm(246, 63) == CORM_DOUBLE);
+    /* DATETIME parts decomposition */
+    unsigned int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+    assert(corm_datetime_to_parts(1700000000LL, &y, &mo, &d, &h, &mi, &s));
+    assert(y == 2023 && mo == 11 && d == 14 && h == 22 && mi == 13 && s == 20);
+    assert(!corm_datetime_to_parts(INT64_MAX, &y, &mo, &d, &h, &mi, &s));
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2647,6 +2672,7 @@ main(void)
     test_sec74_tx_lifecycle_and_elapsed();
     test_sec75_core_edge_cases();
     test_sec76_dsn_ipv6_port_and_mongo_regex();
+    test_prod06_mysql_wire_types();
 
     printf("All security tests passed!\n");
     return 0;
