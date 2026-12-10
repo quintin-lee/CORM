@@ -456,6 +456,51 @@ test_raii_cleanup(void)
     PASS();
 }
 
+static void
+test_expr_ownership_and_column_copy(void)
+{
+    TEST("corm_query_where_expr owns expr and corm_expr_column deep-copies");
+
+    /* NULL q must free passed expr (ASan LeakSanitizer verifies zero leaks) */
+    corm_expr_t* orphan = corm_expr_eq(corm_expr_column("age"), corm_expr_int(18));
+    assert(corm_query_where_expr(NULL, orphan) == NULL);
+    corm_expr_t* orphan2 = corm_expr_eq(corm_expr_column("age"), corm_expr_int(20));
+    assert(corm_query_or_where_expr(NULL, orphan2) == NULL);
+
+    /* Stack-allocated column buffer overwritten immediately after constructor */
+    char col_buf[32];
+    snprintf(col_buf, sizeof(col_buf), "age");
+    corm_expr_t* e = corm_expr_gt(corm_expr_column(col_buf), corm_expr_double(3.141592653589793));
+    assert(e != NULL);
+    memset(col_buf, 'X', sizeof(col_buf) - 1);
+
+    corm_expr_t* cloned = corm_expr_clone(e);
+    assert(cloned != NULL);
+
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    int pidx = 0;
+    assert(corm_expr_render(cloned, &sql, CORM_BACKEND_SQLITE, &pidx) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "\"age\"") != NULL);
+    assert(strstr(corm_strbuf_cstr(&sql), "3.141592653589793") != NULL);
+    corm_strbuf_free(&sql);
+    corm_expr_free(cloned);
+
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_model_t* models[] = {&test_user_model};
+    assert(corm_auto_migrate(db, models, 1) == CORM_OK);
+
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    assert(corm_query_where_expr(q, e) == q);
+    corm_result_t* res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    corm_result_release(res);
+    corm_query_free(q);
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -476,6 +521,7 @@ main(void)
     test_build_distinct();
     test_query_count();
     test_raii_cleanup();
+    test_expr_ownership_and_column_copy();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

@@ -98,9 +98,12 @@ extern corm_query_t* corm_query_where(corm_query_t* q, const char* condition);
 /** Add an OR WHERE condition. */
 extern corm_query_t* corm_query_or_where(corm_query_t* q, const char* condition);
 /** Add a WHERE condition built from an expression tree (auto-binds params).
- *  Clears any raw where string. Free expr after this call. */
+ *  Clears any raw where string and takes ownership of expr (do NOT call
+ *  corm_expr_free(expr) after this call; also freed if q is NULL). */
 extern corm_query_t* corm_query_where_expr(corm_query_t* q, corm_expr_t* expr);
-/** Add an OR WHERE condition built from an expression tree. */
+/** Add an OR WHERE condition built from an expression tree.
+ *  Clears any raw where string and takes ownership of expr (do NOT call
+ *  corm_expr_free(expr) after this call; also freed if q is NULL). */
 extern corm_query_t* corm_query_or_where_expr(corm_query_t* q, corm_expr_t* expr);
 /** Add a WHERE field IS NULL clause. */
 extern corm_query_t* corm_query_where_null(corm_query_t* q, const char* field);

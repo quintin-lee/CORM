@@ -101,7 +101,7 @@ struct corm_expr {
 
 /* ── Constructors — literals ── */
 
-/** Column reference. The name is identifier-quoted by the SQL builder. */
+/** Column reference. Deep-copies name; identifier-quoted by the SQL builder. */
 corm_expr_t* corm_expr_column(const char* name);
 
 /** Integer literal. */

@@ -804,6 +804,7 @@ corm_query_t*
 corm_query_where_expr(corm_query_t* q, corm_expr_t* expr)
 {
     if (!q) {
+        corm_expr_free(expr);
         return NULL;
     }
     if (!expr) {
@@ -822,6 +823,7 @@ corm_query_or_where_expr(corm_query_t* q, corm_expr_t* expr)
 {
     /* For OR with expressions, we combine with existing expr or start fresh */
     if (!q) {
+        corm_expr_free(expr);
         return NULL;
     }
     if (!expr) {

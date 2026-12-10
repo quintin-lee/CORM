@@ -78,7 +78,10 @@ expr_free_node(corm_expr_t* root)
             if (!e) {
                 continue;
             }
-            if (e->type == CORM_EXPR_LITERAL) {
+            if (e->type == CORM_EXPR_COLUMN) {
+                corm_free((void*)e->data.col.name);
+                e->data.col.name = NULL;
+            } else if (e->type == CORM_EXPR_LITERAL) {
                 expr_value_free(&e->data.lit.value);
             } else if (e->type == CORM_EXPR_BINOP || e->type == CORM_EXPR_UNOP ||
                        e->type == CORM_EXPR_NOT) {
@@ -118,7 +121,9 @@ expr_free_node(corm_expr_t* root)
         }
         switch (e->type) {
         case CORM_EXPR_COLUMN:
-            break; /* name is a static string literal passed by caller */
+            corm_free((void*)e->data.col.name);
+            e->data.col.name = NULL;
+            break;
         case CORM_EXPR_LITERAL:
             expr_value_free(&e->data.lit.value);
             break;
@@ -177,7 +182,11 @@ corm_expr_column(const char* name)
     }
     e->type = CORM_EXPR_COLUMN;
     e->data.col.type = CORM_EXPR_COLUMN;
-    e->data.col.name = name;
+    e->data.col.name = corm_strdup(name);
+    if (!e->data.col.name) {
+        corm_free(e);
+        return NULL;
+    }
     return e;
 }
 
@@ -446,50 +455,44 @@ expr_render_value(const corm_value_t* v, corm_strbuf_t* sql, corm_backend_type_t
 {
     char ph_buf[16];
     if (v->is_null) {
-        corm_strbuf_append(sql, "NULL");
-        return CORM_OK;
+        return corm_strbuf_append(sql, "NULL");
     }
     switch (v->type) {
     case CORM_INT64:
     case CORM_INT:
-        corm_strbuf_appendf(sql, "%" PRId64, v->v.i);
-        break;
+        return corm_strbuf_appendf(sql, "%" PRId64, v->v.i);
     case CORM_FLOAT:
-        if (!isfinite(v->v.f)) {
-            return CORM_ERR_TYPE;
-        }
-        corm_strbuf_appendf(sql, "%g", (double)v->v.f);
-        break;
     case CORM_DOUBLE:
         if (!isfinite(v->v.f)) {
             return CORM_ERR_TYPE;
         }
-        corm_strbuf_appendf(sql, "%g", v->v.f);
-        break;
+        return corm_strbuf_appendf(sql, "%.17g", v->v.f);
     case CORM_BOOL:
         if (bt == CORM_BACKEND_POSTGRES) {
-            corm_strbuf_append(sql, v->v.b ? "TRUE" : "FALSE");
-        } else {
-            corm_strbuf_append(sql, v->v.b ? "1" : "0");
+            return corm_strbuf_append(sql, v->v.b ? "TRUE" : "FALSE");
         }
-        break;
+        return corm_strbuf_append(sql, v->v.b ? "1" : "0");
     case CORM_TEXT:
     case CORM_STRING:
     case CORM_JSON:
     case CORM_JSONB:
-    case CORM_BLOB:
+    case CORM_BLOB: {
+        if (*param_idx < 0 || *param_idx >= INT_MAX) {
+            return CORM_ERR_BOUNDS;
+        }
         corm_dialect_placeholder_str(bt, *param_idx, ph_buf, sizeof(ph_buf));
-        corm_strbuf_append(sql, ph_buf);
+        corm_err_t err = corm_strbuf_append(sql, ph_buf);
+        if (err != CORM_OK) {
+            return err;
+        }
         (*param_idx)++;
-        break;
-    case CORM_DATETIME:
-        corm_strbuf_appendf(sql, "%" PRId64, v->v.i);
-        break;
-    default:
-        corm_strbuf_append(sql, "NULL");
-        break;
+        return CORM_OK;
     }
-    return CORM_OK;
+    case CORM_DATETIME:
+        return corm_strbuf_appendf(sql, "%" PRId64, v->v.i);
+    default:
+        return corm_strbuf_append(sql, "NULL");
+    }
 }
 
 /* Recursive visitor: render expr → sql strbuf with ?/$N placeholders */
@@ -504,128 +507,115 @@ expr_render(
         return CORM_ERR_BOUNDS;
     }
 
+    corm_err_t err = CORM_OK;
     switch (e->type) {
-    case CORM_EXPR_COLUMN: {
-        corm_append_quoted_ident(sql, bt, e->data.col.name);
-        break;
-    }
-    case CORM_EXPR_LITERAL: {
-        corm_err_t err = expr_render_value(&e->data.lit.value, sql, bt, param_idx);
-        if (err) {
+    case CORM_EXPR_COLUMN:
+        return corm_append_quoted_ident(sql, bt, e->data.col.name);
+    case CORM_EXPR_LITERAL:
+        return expr_render_value(&e->data.lit.value, sql, bt, param_idx);
+    case CORM_EXPR_LIST:
+        err = corm_strbuf_append(sql, "(");
+        if (err != CORM_OK) {
             return err;
         }
-        break;
-    }
-    case CORM_EXPR_LIST:
-        corm_strbuf_append(sql, "(");
         for (int i = 0; i < e->data.list.count; i++) {
             if (i > 0) {
-                corm_strbuf_append(sql, ", ");
+                err = corm_strbuf_append(sql, ", ");
+                if (err != CORM_OK) {
+                    return err;
+                }
             }
-            corm_err_t err = expr_render_value(&e->data.list.items[i], sql, bt, param_idx);
-            if (err) {
+            err = expr_render_value(&e->data.list.items[i], sql, bt, param_idx);
+            if (err != CORM_OK) {
                 return err;
             }
         }
-        corm_strbuf_append(sql, ")");
-        break;
+        return corm_strbuf_append(sql, ")");
     case CORM_EXPR_BINOP: {
         if (e->data.bin.op == CORM_EXPR_OP_IN && e->data.bin.right &&
             e->data.bin.right->type == CORM_EXPR_LIST && e->data.bin.right->data.list.count == 0) {
-            corm_strbuf_append(sql, "(1 = 0)");
-            break;
+            return corm_strbuf_append(sql, "(1 = 0)");
         }
-        corm_strbuf_append(sql, "(");
-        corm_err_t err = expr_render(e->data.bin.left, sql, bt, param_idx, depth + 1);
-        if (err) {
+        err = corm_strbuf_append(sql, "(");
+        if (err != CORM_OK) {
             return err;
         }
+        err = expr_render(e->data.bin.left, sql, bt, param_idx, depth + 1);
+        if (err != CORM_OK) {
+            return err;
+        }
+        const char* op_str = NULL;
         switch (e->data.bin.op) {
         case CORM_EXPR_OP_EQ:
-            corm_strbuf_append(sql, " = ");
+            op_str = " = ";
             break;
         case CORM_EXPR_OP_NEQ:
-            corm_strbuf_append(sql, " <> ");
+            op_str = " <> ";
             break;
         case CORM_EXPR_OP_GT:
-            corm_strbuf_append(sql, " > ");
+            op_str = " > ";
             break;
         case CORM_EXPR_OP_GE:
-            corm_strbuf_append(sql, " >= ");
+            op_str = " >= ";
             break;
         case CORM_EXPR_OP_LT:
-            corm_strbuf_append(sql, " < ");
+            op_str = " < ";
             break;
         case CORM_EXPR_OP_LE:
-            corm_strbuf_append(sql, " <= ");
+            op_str = " <= ";
             break;
         case CORM_EXPR_OP_AND:
-            corm_strbuf_append(sql, " AND ");
+            op_str = " AND ";
             break;
         case CORM_EXPR_OP_OR:
-            corm_strbuf_append(sql, " OR ");
+            op_str = " OR ";
             break;
         case CORM_EXPR_OP_LIKE:
-            corm_strbuf_append(sql, " LIKE ");
+            op_str = " LIKE ";
             break;
         case CORM_EXPR_OP_IN:
-            corm_strbuf_append(sql, " IN ");
+            op_str = " IN ";
             break;
+        }
+        if (!op_str) {
+            return CORM_ERR_TYPE;
+        }
+        err = corm_strbuf_append(sql, op_str);
+        if (err != CORM_OK) {
+            return err;
         }
         err = expr_render(e->data.bin.right, sql, bt, param_idx, depth + 1);
-        if (err) {
+        if (err != CORM_OK) {
             return err;
         }
-        corm_strbuf_append(sql, ")");
-        break;
+        return corm_strbuf_append(sql, ")");
     }
-    case CORM_EXPR_NOT: {
-        corm_strbuf_append(sql, "NOT (");
-        corm_err_t err = expr_render(e->data.unop.operand, sql, bt, param_idx, depth + 1);
-        if (err) {
+    case CORM_EXPR_NOT:
+        err = corm_strbuf_append(sql, "NOT (");
+        if (err != CORM_OK) {
             return err;
         }
-        corm_strbuf_append(sql, ")");
-        break;
-    }
+        err = expr_render(e->data.unop.operand, sql, bt, param_idx, depth + 1);
+        if (err != CORM_OK) {
+            return err;
+        }
+        return corm_strbuf_append(sql, ")");
     case CORM_EXPR_UNOP: {
-        corm_err_t err;
-        switch (e->data.unop.op) {
-        case CORM_EXPR_UNOP_IS_NULL:
-            corm_strbuf_append(sql, "(");
-            err = expr_render(e->data.unop.operand, sql, bt, param_idx, depth + 1);
-            if (err) {
-                return err;
-            }
-            corm_strbuf_append(sql, ") IS NULL");
-            break;
-        case CORM_EXPR_UNOP_IS_NOT_NULL:
-            corm_strbuf_append(sql, "(");
-            err = expr_render(e->data.unop.operand, sql, bt, param_idx, depth + 1);
-            if (err) {
-                return err;
-            }
-            corm_strbuf_append(sql, ") IS NOT NULL");
-            break;
+        err = corm_strbuf_append(sql, "(");
+        if (err != CORM_OK) {
+            return err;
         }
-        break;
+        err = expr_render(e->data.unop.operand, sql, bt, param_idx, depth + 1);
+        if (err != CORM_OK) {
+            return err;
+        }
+        if (e->data.unop.op == CORM_EXPR_UNOP_IS_NULL) {
+            return corm_strbuf_append(sql, ") IS NULL");
+        }
+        return corm_strbuf_append(sql, ") IS NOT NULL");
     }
     }
     return CORM_OK;
-}
-
-corm_err_t
-corm_expr_to_sql(const corm_expr_t* expr, corm_strbuf_t* sql)
-{
-    if (!expr || !sql) {
-        return CORM_ERR_NULL;
-    }
-    /* We need the backend type — it comes from the query at call time, not here.
-   * Callers must use corm_expr_render_to_query() instead, which passes bt.
-   * For direct sql output without a query, use a default (SQLite-style). */
-    (void)expr;
-    (void)sql;
-    return CORM_ERR_NULL;
 }
 
 /* ── Public renderer: uses query's backend for dialect ── */
@@ -749,8 +739,12 @@ expr_clone_depth(const corm_expr_t* src, int depth)
     dst->type = src->type;
     switch (src->type) {
     case CORM_EXPR_COLUMN:
-        /* name is a caller-owned static literal, shared like free_node shares it */
-        dst->data.col = src->data.col;
+        dst->data.col.type = CORM_EXPR_COLUMN;
+        dst->data.col.name = src->data.col.name ? corm_strdup(src->data.col.name) : NULL;
+        if (src->data.col.name && !dst->data.col.name) {
+            corm_free(dst);
+            return NULL;
+        }
         break;
     case CORM_EXPR_LITERAL:
         dst->data.lit.type = src->data.lit.type;
