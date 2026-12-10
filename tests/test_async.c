@@ -340,6 +340,40 @@ test_async_sec23_hardening(void)
     printf("  PASS\n");
 }
 
+static void
+test_async_sec38_build_fail_params_sync(void)
+{
+    printf("test_async_sec38_build_fail_params_sync\n");
+    corm_t* db = NULL;
+    setup_test_db(&db);
+
+    /* Build an expression with >8 string bindings (forcing q->params realloc
+     * in corm_build_sql -> corm_expr_bind_params) followed by a NAN double
+     * (forcing corm_expr_render to fail after q->params has been reallocated). */
+    corm_expr_t* expr = corm_expr_eq(corm_expr_column("name"), corm_expr_text("v0"));
+    for (int i = 1; i < 12; i++) {
+        expr = corm_expr_or(expr, corm_expr_eq(corm_expr_column("name"), corm_expr_text("v_item")));
+    }
+    expr = corm_expr_and(expr, corm_expr_gt(corm_expr_column("age"), corm_expr_double(0.0 / 0.0)));
+
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    /* Pre-bind a string so q->params != NULL with small cap before async clone */
+    corm_query_bind(q, (corm_value_t){.type = CORM_STRING, .v.s = "seed"});
+    corm_query_where_expr(q, expr);
+
+    corm_future_t* f = NULL;
+    assert(corm_query_async(q, &f) == CORM_OK);
+    corm_query_free(q);
+
+    corm_future_wait(f);
+    assert(corm_future_get_error(f) == CORM_ERR_TYPE);
+    corm_future_free(f);
+
+    corm_close(db);
+    printf("  PASS\n");
+}
+
 int
 main(void)
 {
@@ -354,7 +388,8 @@ main(void)
     test_async_expr_text_param();
     test_async_null_safety();
     test_async_sec23_hardening();
+    test_async_sec38_build_fail_params_sync();
 
-    printf("\n=== Results: 8 passed, 0 failed ===\n");
+    printf("\n=== Results: 9 passed, 0 failed ===\n");
     return 0;
 }

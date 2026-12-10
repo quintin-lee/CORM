@@ -109,15 +109,17 @@ corm_future_worker(void* arg)
     corm_strbuf_init(&sql);
     corm_backend_type_t bt_type = q->db ? q->db->backend->type : CORM_BACKEND_SQLITE;
     err = corm_build_sql(q, &sql, bt_type);
+
+    /* Sync params back to f unconditionally: corm_build_sql may have dropped or
+     * reallocated q->params via drop_tail_params / corm_expr_bind_params before
+     * failing later in rendering. */
+    f->params_copy = q->params;
+    f->param_count = q->param_count;
+
     if (err != CORM_OK) {
         corm_strbuf_free(&sql);
         goto done;
     }
-
-    /* Sync params back to f in case corm_build_sql -> corm_expr_bind_params
-     * reallocated q->params or appended expression literal bindings. */
-    f->params_copy = q->params;
-    f->param_count = q->param_count;
 
     switch (q->op) {
     case CORM_OP_SELECT:
