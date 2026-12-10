@@ -1085,6 +1085,19 @@ test_sec33_find_all_bounds(void)
     printf("PASS\n");
 }
 
+static void
+test_sec34_mysql_param_count_mismatch(void)
+{
+    printf("  TEST: [SEC-34] MySQL prepared stmt param count mismatch check ... ");
+    assert(corm_mysql_check_param_count(2, 2) == CORM_OK);
+    assert(corm_mysql_check_param_count(0, 0) == CORM_OK);
+    assert(corm_mysql_check_param_count(2, 1) == CORM_ERR_BOUNDS);
+    assert(corm_mysql_check_param_count(2, 3) == CORM_ERR_BOUNDS);
+    assert(corm_mysql_check_param_count(1, 0) == CORM_ERR_BOUNDS);
+    assert(corm_mysql_check_param_count(1, -1) == CORM_ERR_BOUNDS);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1112,6 +1125,7 @@ main(void)
     test_sec30_result_decode_zero_cols();
     test_sec31_preload_union_type_confusion();
     test_sec33_find_all_bounds();
+    test_sec34_mysql_param_count_mismatch();
 
     printf("All security tests passed!\n");
     return 0;

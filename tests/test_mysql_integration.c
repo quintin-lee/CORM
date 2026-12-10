@@ -131,6 +131,22 @@ test_mysql_simple_query(void)
         free(big_bin);
     }
 
+    /* SEC-34: mismatched prepared parameter counts must return CORM_ERR_BOUNDS */
+    corm_value_t   one_p = {.type = CORM_INT, .is_null = false, .v.i = 1};
+    corm_result_t* bad_res = NULL;
+    if (corm_raw_params(db, "SELECT ? + ? AS s", &one_p, 1, &bad_res) != CORM_ERR_BOUNDS) {
+        fprintf(stderr, "Expected CORM_ERR_BOUNDS on param count mismatch\n");
+        corm_result_release(bad_res);
+        corm_close(db);
+        return;
+    }
+    if (corm_exec_params(db, "INSERT INTO test_integ(name) VALUES (?)", NULL, 0) !=
+        CORM_ERR_BOUNDS) {
+        fprintf(stderr, "Expected CORM_ERR_BOUNDS on missing exec param\n");
+        corm_close(db);
+        return;
+    }
+
     corm_close(db);
 }
 

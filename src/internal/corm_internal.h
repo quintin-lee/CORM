@@ -258,6 +258,7 @@ corm_err_t corm_delete_internal(corm_query_t* q, int* affected, void* record);
 void       corm_query_free_structured_fields(corm_query_t* q);
 
 corm_err_t corm_mysql_escape_ident(const char* name, char* out, size_t out_sz);
+corm_err_t corm_mysql_check_param_count(unsigned long expected, int param_count);
 
 typedef struct corm_redis_dsn {
     char host[256];

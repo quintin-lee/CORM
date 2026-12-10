@@ -38,6 +38,15 @@ corm_mysql_escape_ident(const char* name, char* out, size_t out_sz)
     return CORM_OK;
 }
 
+corm_err_t
+corm_mysql_check_param_count(unsigned long expected, int param_count)
+{
+    if (param_count < 0 || expected != (unsigned long)param_count) {
+        return CORM_ERR_BOUNDS;
+    }
+    return CORM_OK;
+}
+
 #ifdef CORM_HAVE_MYSQL
 
 /* Adapter matching corm_stmt_cache destroy_fn signature; all call sites
@@ -310,6 +319,13 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
         corm_stmt_cache_put(db->stmt_cache, sql, stmt);
     }
 
+    unsigned long expected = mysql_stmt_param_count(stmt);
+    if (corm_mysql_check_param_count(expected, param_count) != CORM_OK) {
+        corm_set_err_msg(
+            db, "Parameter count mismatch: expected %lu, got %d", expected, param_count);
+        return CORM_ERR_BOUNDS;
+    }
+
     MYSQL_BIND* bind = mysql_bind_params(params, param_count);
     if (!bind) {
         return CORM_ERR_NOMEM;
@@ -464,6 +480,13 @@ mysql_stmt_query(corm_t*         db,
         }
 
         corm_stmt_cache_put(db->stmt_cache, sql, stmt);
+    }
+
+    unsigned long expected = mysql_stmt_param_count(stmt);
+    if (corm_mysql_check_param_count(expected, param_count) != CORM_OK) {
+        corm_set_err_msg(
+            db, "Parameter count mismatch: expected %lu, got %d", expected, param_count);
+        return CORM_ERR_BOUNDS;
     }
 
     MYSQL_BIND* bind = NULL;
