@@ -841,8 +841,8 @@ corm_query_where_expr(corm_query_t* q, corm_expr_t* expr)
         query_set_err(q, CORM_ERR_NULL);
         return q;
     }
-    int max_depth = q->db->config.max_query_complexity > 0 ?
-                    q->db->config.max_query_complexity : 64;
+    int max_depth =
+        q->db->config.max_query_complexity > 0 ? q->db->config.max_query_complexity : 64;
     if (expr_depth(expr) > max_depth) {
         corm_expr_free(expr);
         query_set_err(q, CORM_ERR_BOUNDS);
@@ -868,13 +868,13 @@ corm_query_or_where_expr(corm_query_t* q, corm_expr_t* expr)
         query_set_err(q, CORM_ERR_NULL);
         return q;
     }
-    int max_depth = q->db->config.max_query_complexity > 0 ?
-                    q->db->config.max_query_complexity : 64;
-    int new_depth = q->expr_where
-                        ? (1 + (expr_depth(q->expr_where) > expr_depth(expr)
-                                   ? expr_depth(q->expr_where)
-                                   : expr_depth(expr)))
-                        : expr_depth(expr);
+    int max_depth =
+        q->db->config.max_query_complexity > 0 ? q->db->config.max_query_complexity : 64;
+    int new_depth =
+        q->expr_where
+            ? (1 + (expr_depth(q->expr_where) > expr_depth(expr) ? expr_depth(q->expr_where)
+                                                                 : expr_depth(expr)))
+            : expr_depth(expr);
     if (new_depth > max_depth) {
         corm_expr_free(expr);
         query_set_err(q, CORM_ERR_BOUNDS);
@@ -1172,8 +1172,7 @@ corm_query_join(corm_query_t* q, const char* join_clause)
         query_set_err(q, CORM_ERR_TYPE);
         return q;
     }
-    int max_join = q->db->config.max_query_complexity > 0 ?
-                   q->db->config.max_query_complexity : 64;
+    int max_join = q->db->config.max_query_complexity > 0 ? q->db->config.max_query_complexity : 64;
     if (q->join_count >= max_join) {
         query_set_err(q, CORM_ERR_BOUNDS);
         return q;
@@ -1441,18 +1440,16 @@ corm_query_returning(corm_query_t* q, const char* columns)
 static bool
 kw_at_boundary(const char* s, const char* kw)
 {
-    size_t kwlen = strlen(kw);
+    size_t      kwlen = strlen(kw);
     const char* p = s;
     while ((p = strstr(p, kw)) != NULL) {
-        bool left_ok = (p == s || !((p[-1] >= 'a' && p[-1] <= 'z') ||
-                                    (p[-1] >= 'A' && p[-1] <= 'Z') ||
-                                    (p[-1] >= '0' && p[-1] <= '9') ||
-                                    p[-1] == '_'));
+        bool left_ok =
+            (p == s || !((p[-1] >= 'a' && p[-1] <= 'z') || (p[-1] >= 'A' && p[-1] <= 'Z') ||
+                         (p[-1] >= '0' && p[-1] <= '9') || p[-1] == '_'));
         const char* right = p + kwlen;
-        bool right_ok = (*right == '\0' || !((*right >= 'a' && *right <= 'z') ||
-                                             (*right >= 'A' && *right <= 'Z') ||
-                                             (*right >= '0' && *right <= '9') ||
-                                             *right == '_'));
+        bool        right_ok = (*right == '\0' ||
+                         !((*right >= 'a' && *right <= 'z') || (*right >= 'A' && *right <= 'Z') ||
+                           (*right >= '0' && *right <= '9') || *right == '_'));
         if (left_ok && right_ok) {
             return true;
         }
@@ -1465,11 +1462,19 @@ kw_at_boundary(const char* s, const char* kw)
 static bool
 has_dangerous_keyword(const char* s)
 {
-    const char* dangerous[] = {
-        "SELECT", "INSERT", "UPDATE", "DELETE", "DROP", "ALTER",
-        "CREATE", "EXEC", "EXECUTE", "UNION", "INTO", "FROM",
-        NULL
-    };
+    const char* dangerous[] = {"SELECT",
+                               "INSERT",
+                               "UPDATE",
+                               "DELETE",
+                               "DROP",
+                               "ALTER",
+                               "CREATE",
+                               "EXEC",
+                               "EXECUTE",
+                               "UNION",
+                               "INTO",
+                               "FROM",
+                               NULL};
     for (int i = 0; dangerous[i] != NULL; i++) {
         if (kw_at_boundary(s, dangerous[i])) {
             return true;
@@ -1503,26 +1508,39 @@ corm_is_valid_join_clause(const char* s)
         }
         /* Comments: dash-dash, slash-star, hash (MySQL) */
         if (p[0] == '-' && p[1] == '-') {
-            while (*p && *p != '\n') p++;
+            while (*p && *p != '\n') {
+                p++;
+            }
             continue;
         }
         if (p[0] == '/' && p[1] == '*') {
             p += 2;
-            while (*p && !(p[0] == '*' && p[1] == '/')) p++;
-            if (*p) p += 2;
+            while (*p && !(p[0] == '*' && p[1] == '/')) {
+                p++;
+            }
+            if (*p) {
+                p += 2;
+            }
             continue;
         }
         if (*p == '#') {
-            while (*p && *p != '\n') p++;
+            while (*p && *p != '\n') {
+                p++;
+            }
             continue;
         }
         if (*p == '\'' || *p == '"' || *p == '`') {
             char quote = *p++;
             while (*p && *p != quote) {
-                if (*p == '\\' && p[1]) p += 2;
-                else p++;
+                if (*p == '\\' && p[1]) {
+                    p += 2;
+                } else {
+                    p++;
+                }
             }
-            if (*p != quote) return false;
+            if (*p != quote) {
+                return false;
+            }
             p++;
             continue;
         }
@@ -1530,22 +1548,27 @@ corm_is_valid_join_clause(const char* s)
             p++;
             continue;
         }
-        if (*p == '(' || *p == ')' || *p == ',' || *p == '.' ||
-            *p == '=' || *p == '<' || *p == '>' || *p == '!' ||
-            *p == '+' || *p == '-' || *p == '*' || *p == '/') {
+        if (*p == '(' || *p == ')' || *p == ',' || *p == '.' || *p == '=' || *p == '<' ||
+            *p == '>' || *p == '!' || *p == '+' || *p == '-' || *p == '*' || *p == '/') {
             p++;
             continue;
         }
         if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_') {
             const char* start = p;
             while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-                   (*p >= '0' && *p <= '9') || *p == '_') p++;
+                   (*p >= '0' && *p <= '9') || *p == '_') {
+                p++;
+            }
             size_t len = (size_t)(p - start);
-            if (len >= 128) return false;
+            if (len >= 128) {
+                return false;
+            }
             char buf[128];
             memcpy(buf, start, len);
             buf[len] = '\0';
-            if (!corm_is_simple_identifier(buf)) return false;
+            if (!corm_is_simple_identifier(buf)) {
+                return false;
+            }
             continue;
         }
         return false;
@@ -1568,29 +1591,46 @@ corm_is_valid_group_clause(const char* s)
 
     const char* p = s;
     while (*p) {
-        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-        if (!*p) break;
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
         if (p[0] == '-' && p[1] == '-') {
-            while (*p && *p != '\n') p++;
+            while (*p && *p != '\n') {
+                p++;
+            }
             continue;
         }
         if (p[0] == '/' && p[1] == '*') {
             p += 2;
-            while (*p && !(p[0] == '*' && p[1] == '/')) p++;
-            if (*p) p += 2;
+            while (*p && !(p[0] == '*' && p[1] == '/')) {
+                p++;
+            }
+            if (*p) {
+                p += 2;
+            }
             continue;
         }
         if (*p == '#') {
-            while (*p && *p != '\n') p++;
+            while (*p && *p != '\n') {
+                p++;
+            }
             continue;
         }
         if (*p == '\'' || *p == '"' || *p == '`') {
             char quote = *p++;
             while (*p && *p != quote) {
-                if (*p == '\\' && p[1]) p += 2;
-                else p++;
+                if (*p == '\\' && p[1]) {
+                    p += 2;
+                } else {
+                    p++;
+                }
             }
-            if (*p != quote) return false;
+            if (*p != quote) {
+                return false;
+            }
             p++;
             continue;
         }
@@ -1601,13 +1641,19 @@ corm_is_valid_group_clause(const char* s)
         if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_') {
             const char* start = p;
             while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-                   (*p >= '0' && *p <= '9') || *p == '_') p++;
+                   (*p >= '0' && *p <= '9') || *p == '_') {
+                p++;
+            }
             size_t len = (size_t)(p - start);
-            if (len == 0 || len >= 128) return false;
+            if (len == 0 || len >= 128) {
+                return false;
+            }
             char buf[128];
             memcpy(buf, start, len);
             buf[len] = '\0';
-            if (!corm_is_simple_identifier(buf)) return false;
+            if (!corm_is_simple_identifier(buf)) {
+                return false;
+            }
             continue;
         }
         return false;
@@ -1630,48 +1676,71 @@ corm_is_valid_having_clause(const char* s)
 
     const char* p = s;
     while (*p) {
-        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-        if (!*p) break;
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
         if (p[0] == '-' && p[1] == '-') {
-            while (*p && *p != '\n') p++;
+            while (*p && *p != '\n') {
+                p++;
+            }
             continue;
         }
         if (p[0] == '/' && p[1] == '*') {
             p += 2;
-            while (*p && !(p[0] == '*' && p[1] == '/')) p++;
-            if (*p) p += 2;
+            while (*p && !(p[0] == '*' && p[1] == '/')) {
+                p++;
+            }
+            if (*p) {
+                p += 2;
+            }
             continue;
         }
         if (*p == '#') {
-            while (*p && *p != '\n') p++;
+            while (*p && *p != '\n') {
+                p++;
+            }
             continue;
         }
         if (*p == '\'' || *p == '"' || *p == '`') {
             char quote = *p++;
             while (*p && *p != quote) {
-                if (*p == '\\' && p[1]) p += 2;
-                else p++;
+                if (*p == '\\' && p[1]) {
+                    p += 2;
+                } else {
+                    p++;
+                }
             }
-            if (*p != quote) return false;
+            if (*p != quote) {
+                return false;
+            }
             p++;
             continue;
         }
-        if (*p == '?' || *p == '(' || *p == ')' || *p == ',' || *p == '.' ||
-            *p == '=' || *p == '<' || *p == '>' || *p == '!' ||
-            *p == '+' || *p == '-' || *p == '*' || *p == '/') {
+        if (*p == '?' || *p == '(' || *p == ')' || *p == ',' || *p == '.' || *p == '=' ||
+            *p == '<' || *p == '>' || *p == '!' || *p == '+' || *p == '-' || *p == '*' ||
+            *p == '/') {
             p++;
             continue;
         }
         if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_') {
             const char* start = p;
             while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-                   (*p >= '0' && *p <= '9') || *p == '_') p++;
+                   (*p >= '0' && *p <= '9') || *p == '_') {
+                p++;
+            }
             size_t len = (size_t)(p - start);
-            if (len == 0 || len >= 128) return false;
+            if (len == 0 || len >= 128) {
+                return false;
+            }
             char buf[128];
             memcpy(buf, start, len);
             buf[len] = '\0';
-            if (!corm_is_simple_identifier(buf)) return false;
+            if (!corm_is_simple_identifier(buf)) {
+                return false;
+            }
             continue;
         }
         return false;
@@ -1694,48 +1763,71 @@ corm_is_valid_set_expr(const char* s)
 
     const char* p = s;
     while (*p) {
-        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-        if (!*p) break;
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
         if (p[0] == '-' && p[1] == '-') {
-            while (*p && *p != '\n') p++;
+            while (*p && *p != '\n') {
+                p++;
+            }
             continue;
         }
         if (p[0] == '/' && p[1] == '*') {
             p += 2;
-            while (*p && !(p[0] == '*' && p[1] == '/')) p++;
-            if (*p) p += 2;
+            while (*p && !(p[0] == '*' && p[1] == '/')) {
+                p++;
+            }
+            if (*p) {
+                p += 2;
+            }
             continue;
         }
         if (*p == '#') {
-            while (*p && *p != '\n') p++;
+            while (*p && *p != '\n') {
+                p++;
+            }
             continue;
         }
         if (*p == '\'' || *p == '"' || *p == '`') {
             char quote = *p++;
             while (*p && *p != quote) {
-                if (*p == '\\' && p[1]) p += 2;
-                else p++;
+                if (*p == '\\' && p[1]) {
+                    p += 2;
+                } else {
+                    p++;
+                }
             }
-            if (*p != quote) return false;
+            if (*p != quote) {
+                return false;
+            }
             p++;
             continue;
         }
-        if (*p == '?' || *p == '(' || *p == ')' || *p == ',' || *p == '.' ||
-            *p == '=' || *p == '<' || *p == '>' || *p == '!' ||
-            *p == '+' || *p == '-' || *p == '*' || *p == '/') {
+        if (*p == '?' || *p == '(' || *p == ')' || *p == ',' || *p == '.' || *p == '=' ||
+            *p == '<' || *p == '>' || *p == '!' || *p == '+' || *p == '-' || *p == '*' ||
+            *p == '/') {
             p++;
             continue;
         }
         if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_') {
             const char* start = p;
             while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-                   (*p >= '0' && *p <= '9') || *p == '_') p++;
+                   (*p >= '0' && *p <= '9') || *p == '_') {
+                p++;
+            }
             size_t len = (size_t)(p - start);
-            if (len == 0 || len >= 128) return false;
+            if (len == 0 || len >= 128) {
+                return false;
+            }
             char buf[128];
             memcpy(buf, start, len);
             buf[len] = '\0';
-            if (!corm_is_simple_identifier(buf)) return false;
+            if (!corm_is_simple_identifier(buf)) {
+                return false;
+            }
             continue;
         }
         return false;
