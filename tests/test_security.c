@@ -1,4 +1,5 @@
 #include "../src/internal/corm_internal.h"
+#include "corm/future.h"
 #include "corm_pub.h"
 #include <assert.h>
 #include <limits.h>
@@ -1131,6 +1132,83 @@ test_sec35_datetime_to_iso_bounds(void)
     printf("PASS\n");
 }
 
+static void
+test_sec36_is_null_param_safety(void)
+{
+    printf("  TEST: [SEC-36] is_null=true params/results never free unowned pointers ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE sec36_tbl (id INTEGER PRIMARY KEY, name TEXT)") == CORM_OK);
+
+    static char    lit_str[] = "non_heap_literal";
+    static uint8_t lit_blob[4] = {0xDE, 0xAD, 0xBE, 0xEF};
+
+    /* 1. corm_query_bind + corm_query_free + corm_query_async */
+    static corm_field_t f36[] = {
+        {.name = "id",
+         .type = CORM_INT,
+         .offset = 0,
+         .size = sizeof(int),
+         .flags = CORM_FLAG_PRIMARY},
+        {.name = "name", .type = CORM_TEXT, .offset = sizeof(int), .size = sizeof(char*)},
+    };
+    typedef struct {
+        int   id;
+        char* name;
+    } rec36_t;
+    static corm_model_t m36 = {
+        .table_name = "sec36_tbl", .struct_size = sizeof(rec36_t), .fields = f36, .field_count = 2};
+
+    corm_query_t* q = corm_query_new(db, &m36);
+    corm_query_where(q, "name IS ? AND name IS ?");
+    corm_query_bind(q, (corm_value_t){.type = CORM_TEXT, .is_null = true, .v.s = lit_str});
+    corm_query_bind(
+        q,
+        (corm_value_t){
+            .type = CORM_BLOB, .is_null = true, .v.blob = {lit_blob, sizeof(lit_blob)}
+    });
+
+    corm_future_t* fut = NULL;
+    assert(corm_query_async(q, &fut) == CORM_OK);
+    assert(fut != NULL);
+    corm_future_wait(fut);
+    assert(corm_future_get_error(fut) == CORM_OK);
+    corm_future_free(fut);
+    corm_query_free(q);
+
+    /* 2. clone_params via corm_query_async with uncopied is_null=true literal pointers */
+    q = corm_query_new(db, &m36);
+    corm_query_where(q, "name IS ? AND name IS ?");
+    corm_query_bind(q, (corm_value_t){.type = CORM_INT, .is_null = true});
+    corm_query_bind(q, (corm_value_t){.type = CORM_INT, .is_null = true});
+    q->params[0] = (corm_value_t){.type = CORM_TEXT, .is_null = true, .v.s = lit_str};
+    q->params[1] = (corm_value_t){
+        .type = CORM_BLOB, .is_null = true, .v.blob = {lit_blob, sizeof(lit_blob)}
+    };
+    fut = NULL;
+    assert(corm_query_async(q, &fut) == CORM_OK);
+    corm_future_wait(fut);
+    assert(corm_future_get_error(fut) == CORM_OK);
+    corm_future_free(fut);
+    corm_query_free(q);
+
+    /* 3. corm_result_release with is_null=true and non-NULL unowned pointers */
+    corm_result_t* res = corm_result_new(2, 1);
+    assert(res != NULL);
+    res->rows[0][0] = (corm_value_t){.type = CORM_TEXT, .is_null = true, .v.s = lit_str};
+    res->rows[0][1] = (corm_value_t){
+        .type = CORM_BLOB, .is_null = true, .v.blob = {lit_blob, sizeof(lit_blob)}
+    };
+    corm_result_release(res);
+
+    /* 4. Direct corm_param_free with is_null=true */
+    corm_value_t direct = {.type = CORM_TEXT, .is_null = true, .v.s = lit_str};
+    corm_param_free(&direct);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1160,6 +1238,7 @@ main(void)
     test_sec33_find_all_bounds();
     test_sec34_mysql_param_count_mismatch();
     test_sec35_datetime_to_iso_bounds();
+    test_sec36_is_null_param_safety();
 
     printf("All security tests passed!\n");
     return 0;

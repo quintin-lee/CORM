@@ -6,16 +6,7 @@
 static void
 arena_query_free_param(corm_value_t* val)
 {
-    if ((val->type == CORM_TEXT || val->type == CORM_STRING || val->type == CORM_JSON ||
-         val->type == CORM_JSONB) &&
-        val->v.s) {
-        corm_free(val->v.s);
-        val->v.s = NULL;
-    }
-    if (val->type == CORM_BLOB && val->v.blob.data) {
-        corm_free(val->v.blob.data);
-        val->v.blob.data = NULL;
-    }
+    corm_param_free(val);
 }
 
 corm_arena_query_t*

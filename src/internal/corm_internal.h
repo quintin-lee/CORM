@@ -281,7 +281,11 @@ corm_err_t corm_mongo_like_to_regex(const char* pattern, corm_strbuf_t* out);
 static inline bool
 corm_param_deep_copy(corm_value_t* val)
 {
-    if (!val || val->is_null) {
+    if (!val) {
+        return true;
+    }
+    if (val->is_null) {
+        memset(&val->v, 0, sizeof(val->v));
         return true;
     }
     if (val->type == CORM_TEXT || val->type == CORM_STRING || val->type == CORM_JSON ||
@@ -317,7 +321,7 @@ corm_param_deep_copy(corm_value_t* val)
 static inline void
 corm_param_free(corm_value_t* val)
 {
-    if (!val) {
+    if (!val || val->is_null) {
         return;
     }
     if ((val->type == CORM_TEXT || val->type == CORM_STRING || val->type == CORM_JSON ||

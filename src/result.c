@@ -95,6 +95,9 @@ corm_result_release(corm_result_t* r)
         if (r->rows && r->rows[i]) {
             for (int j = 0; j < r->column_count; j++) {
                 corm_value_t* v = &r->rows[i][j];
+                if (v->is_null) {
+                    continue;
+                }
                 if ((v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
                      v->type == CORM_JSONB) &&
                     v->v.s) {

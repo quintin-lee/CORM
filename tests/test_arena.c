@@ -312,9 +312,16 @@ test_arena_query_basic(void)
     corm_arena_query_t* aq3 = corm_arena_query_new(db, &test_user_model, 4096);
     corm_query_where(&aq3->base, "name = ?");
     corm_query_bind(&aq3->base, (corm_value_t){.type = CORM_TEXT, .v.s = "Alice"});
+    static uint8_t sblob[4] = {1, 2, 3, 4};
+    corm_query_bind(&aq3->base,
+                    (corm_value_t){.type = CORM_TEXT, .is_null = true, .v.s = "stack_lit"});
+    corm_query_bind(&aq3->base,
+                    (corm_value_t){
+                        .type = CORM_BLOB, .is_null = true, .v.blob = {sblob, sizeof(sblob)}
+    });
     corm_query_limit(&aq3->base, 5);
 
-    assert(aq3->base.param_count == 1);
+    assert(aq3->base.param_count == 3);
 
     corm_arena_query_free(aq3);
     corm_close(db);

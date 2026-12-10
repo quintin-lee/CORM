@@ -157,12 +157,7 @@ drop_tail_params(corm_query_t* q, int n)
 {
     while (n > 0 && q->param_count > 0) {
         corm_value_t* v = &q->params[--q->param_count];
-        if (v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
-            v->type == CORM_JSONB) {
-            corm_free(v->v.s);
-        } else if (v->type == CORM_BLOB) {
-            corm_free(v->v.blob.data);
-        }
+        corm_param_free(v);
         n--;
     }
 }
