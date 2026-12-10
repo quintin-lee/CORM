@@ -1,4 +1,5 @@
 #include "corm_pub.h"
+#include "internal/corm_internal.h"
 #include <assert.h>
 #include <math.h>
 #include <pthread.h>
