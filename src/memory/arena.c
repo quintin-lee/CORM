@@ -1,4 +1,5 @@
 #include "corm/arena.h"
+#include <stdalign.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -17,19 +18,19 @@ typedef struct corm_arena_chunk {
 struct corm_arena {
     corm_arena_chunk_t* head;    /* First chunk (retained across resets) */
     corm_arena_chunk_t* current; /* Active chunk for allocations */
-    size_t              align;   /* Alignment (always >= 8) */
+    size_t              align;   /* Alignment (alignof(max_align_t)) */
     size_t              total_used;
     size_t              total_capacity;
 };
 
-#define CORM_ARENA_ALIGN 8
+#define CORM_ARENA_ALIGN (alignof(max_align_t))
 #define CORM_ARENA_MIN_CAP (4 * 1024) /* 4 KiB minimum */
 #define CORM_ARENA_GROW_FACTOR 2
 
 static inline bool
 corm_align_up_checked(size_t n, size_t align, size_t* out)
 {
-    if (align == 0 || n > SIZE_MAX - (align - 1)) {
+    if (align == 0 || (align & (align - 1)) != 0 || n > SIZE_MAX - (align - 1)) {
         return false;
     }
     *out = (n + align - 1) & ~(align - 1);

@@ -3,6 +3,7 @@
 
 #include <stdarg.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,9 @@ typedef struct {
 static inline corm_err_t
 corm_strbuf_init(corm_strbuf_t* sb)
 {
+    if (!sb) {
+        return CORM_ERR_NULL;
+    }
     sb->buf = NULL;
     sb->len = 0;
     sb->cap = 0;
@@ -89,19 +93,41 @@ corm_strbuf_append(corm_strbuf_t* sb, const char* s)
 static inline corm_err_t
 corm_strbuf_appendn(corm_strbuf_t* sb, const char* s, size_t n)
 {
+    if (!sb) {
+        return CORM_ERR_NULL;
+    }
+    if (!s) {
+        if (n > 0) {
+            return CORM_ERR_NULL;
+        }
+        corm_err_t err = corm_strbuf_grow(sb, 0);
+        if (err) {
+            return err;
+        }
+        sb->buf[sb->len] = '\0';
+        return CORM_OK;
+    }
     corm_err_t err = corm_strbuf_grow(sb, n);
     if (err) {
         return err;
     }
-    memcpy(sb->buf + sb->len, s, n);
-    sb->len += n;
+    if (n > 0) {
+        memcpy(sb->buf + sb->len, s, n);
+        sb->len += n;
+    }
     sb->buf[sb->len] = '\0';
     return CORM_OK;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 2, 3)))
+#endif
 static inline corm_err_t
 corm_strbuf_appendf(corm_strbuf_t* sb, const char* fmt, ...)
 {
+    if (!sb || !fmt) {
+        return CORM_ERR_NULL;
+    }
     va_list ap;
     va_start(ap, fmt);
     int needed = vsnprintf(NULL, 0, fmt, ap);
@@ -116,8 +142,12 @@ corm_strbuf_appendf(corm_strbuf_t* sb, const char* fmt, ...)
     }
 
     va_start(ap, fmt);
-    vsnprintf(sb->buf + sb->len, (size_t)(needed + 1), fmt, ap);
+    int written = vsnprintf(sb->buf + sb->len, (size_t)needed + 1, fmt, ap);
     va_end(ap);
+    if (written < 0) {
+        sb->buf[sb->len] = '\0';
+        return CORM_ERR_GENERIC;
+    }
     sb->len += (size_t)needed;
     return CORM_OK;
 }
@@ -125,6 +155,9 @@ corm_strbuf_appendf(corm_strbuf_t* sb, const char* fmt, ...)
 static inline void
 corm_strbuf_clear(corm_strbuf_t* sb)
 {
+    if (!sb) {
+        return;
+    }
     sb->len = 0;
     if (sb->buf) {
         sb->buf[0] = '\0';
@@ -134,6 +167,9 @@ corm_strbuf_clear(corm_strbuf_t* sb)
 static inline void
 corm_strbuf_free(corm_strbuf_t* sb)
 {
+    if (!sb) {
+        return;
+    }
     corm_free(sb->buf);
     sb->buf = NULL;
     sb->len = 0;
@@ -143,6 +179,9 @@ corm_strbuf_free(corm_strbuf_t* sb)
 static inline const char*
 corm_strbuf_cstr(corm_strbuf_t* sb)
 {
+    if (!sb) {
+        return "";
+    }
     return sb->buf ? sb->buf : "";
 }
 

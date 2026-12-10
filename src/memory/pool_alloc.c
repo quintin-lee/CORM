@@ -1,4 +1,6 @@
 #include "corm/pool_alloc.h"
+#include <stdalign.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,7 +17,7 @@ struct corm_objpool {
     uint8_t* alloc_bitmap; /* Per-slot allocation bitmask (prevents double-free) */
 };
 
-#define CORM_POOL_ALIGN 8
+#define CORM_POOL_ALIGN (alignof(max_align_t))
 
 static inline size_t
 pool_align(size_t n)

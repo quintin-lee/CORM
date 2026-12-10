@@ -815,6 +815,54 @@ test_sec67_arena_result_and_slab_large(void)
     PASS();
 }
 
+static void
+test_sec73_strbuf_and_alignment(void)
+{
+    TEST("[SEC-73] strbuf NULL/overflow guards & max_align_t arena/objpool alignment");
+
+    /* strbuf NULL & zero-len append guards */
+    assert(corm_strbuf_init(NULL) == CORM_ERR_NULL);
+    assert(corm_strbuf_appendn(NULL, "x", 1) == CORM_ERR_NULL);
+    assert(corm_strbuf_appendf(NULL, "%d", 1) == CORM_ERR_NULL);
+    corm_strbuf_clear(NULL);
+    corm_strbuf_free(NULL);
+    assert(strcmp(corm_strbuf_cstr(NULL), "") == 0);
+
+    corm_strbuf_t sb;
+    assert(corm_strbuf_init(&sb) == CORM_OK);
+    assert(corm_strbuf_appendn(&sb, NULL, 1) == CORM_ERR_NULL);
+    assert(corm_strbuf_appendn(&sb, NULL, 0) == CORM_OK);
+    assert(corm_strbuf_appendf(&sb, "%s-%d", "sec73", 1) == CORM_OK);
+    assert(strcmp(corm_strbuf_cstr(&sb), "sec73-1") == 0);
+    assert(corm_strbuf_grow(&sb, SIZE_MAX) == CORM_ERR_NOMEM);
+    corm_strbuf_free(&sb);
+
+    /* Arena allocations must satisfy _Alignof(max_align_t) and reject overflow sizes */
+    size_t        req_align = _Alignof(max_align_t);
+    corm_arena_t* a = NULL;
+    assert(corm_arena_create(64, &a) == 0);
+    void* p1 = corm_arena_alloc(a, 1);
+    void* p2 = corm_arena_alloc(a, 3);
+    assert(p1 && p2);
+    assert(((uintptr_t)p1 % req_align) == 0);
+    assert(((uintptr_t)p2 % req_align) == 0);
+    assert(corm_arena_alloc(a, SIZE_MAX) == NULL);
+    corm_arena_destroy(a);
+
+    /* Object pool slots must satisfy _Alignof(max_align_t) and reject alignment overflow */
+    corm_objpool_t* op = NULL;
+    assert(corm_objpool_create(SIZE_MAX, 1, &op) == -1);
+    assert(corm_objpool_create(1, 4, &op) == 0);
+    void* o1 = corm_objpool_alloc(op);
+    void* o2 = corm_objpool_alloc(op);
+    assert(o1 && o2);
+    assert(((uintptr_t)o1 % req_align) == 0);
+    assert(((uintptr_t)o2 % req_align) == 0);
+    corm_objpool_destroy(op);
+
+    PASS();
+}
+
 /* ── Main ── */
 
 int
@@ -836,6 +884,7 @@ main(void)
     test_expr_pg_placeholders();
     test_expr_not_and_update_delete();
     test_sec67_arena_result_and_slab_large();
+    test_sec73_strbuf_and_alignment();
 
     printf("\n=== Results: %d passed, %d failed ===\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
