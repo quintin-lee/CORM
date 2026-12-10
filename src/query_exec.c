@@ -197,11 +197,13 @@ corm_find(corm_query_t* q, corm_result_t** out)
     }
     q->op = CORM_OP_SELECT;
     pthread_mutex_lock(&q->db->backend_lock);
-    bool use_cache = (q->db->cache != NULL && q->model != NULL && !q->no_cache &&
+    bool     use_cache = (q->db->cache != NULL && q->model != NULL && !q->no_cache &&
                       q->db->tx_depth == 0 && q->preload_rel[0] == '\0');
+    uint64_t start_tx_seq = q->db->tx_seq;
     pthread_mutex_unlock(&q->db->backend_lock);
+    char ver_snapshot[32] = "";
     if (use_cache) {
-        corm_err_t cerr = corm_cache_query_get(q->db, q, out);
+        corm_err_t cerr = corm_cache_query_get(q->db, q, out, ver_snapshot, sizeof(ver_snapshot));
         if (cerr == CORM_OK) {
             corm_record_op_begin(q->db);
             return CORM_OK;
@@ -234,8 +236,13 @@ corm_find(corm_query_t* q, corm_result_t** out)
         return err;
     }
 
-    if (use_cache && *out) {
-        corm_cache_query_put(q->db, q, *out);
+    if (use_cache && *out && ver_snapshot[0]) {
+        pthread_mutex_lock(&q->db->backend_lock);
+        bool safe_to_cache = (q->db->tx_depth == 0 && q->db->tx_seq == start_tx_seq);
+        pthread_mutex_unlock(&q->db->backend_lock);
+        if (safe_to_cache) {
+            corm_cache_query_put(q->db, q, *out, ver_snapshot);
+        }
     }
 
     /* ── Preload relations (batch IN-clause — avoids N+1) ── */

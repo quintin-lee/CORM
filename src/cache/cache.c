@@ -1473,15 +1473,14 @@ format_ver_key_prefix(const char* prefix, const char* table_name, char* buf, siz
 }
 
 static corm_err_t
-build_query_cache_key_with(const corm_t*       db,
-                           corm_cache_t*       c,
-                           const char*         prefix,
-                           const corm_query_t* q,
-                           char*               key_buf,
-                           size_t              key_bufsz)
+read_table_version(
+    corm_cache_t* c, const char* prefix, const char* table_name, char* ver_str, size_t ver_sz)
 {
+    if (!c || !c->ops || !c->ops->get || !ver_str || ver_sz < 2) {
+        return CORM_ERR_NULL;
+    }
     char       ver_key[256];
-    corm_err_t kerr = format_ver_key_prefix(prefix, q->model->table_name, ver_key, sizeof(ver_key));
+    corm_err_t kerr = format_ver_key_prefix(prefix, table_name, ver_key, sizeof(ver_key));
     if (kerr != CORM_OK) {
         return kerr;
     }
@@ -1489,15 +1488,52 @@ build_query_cache_key_with(const corm_t*       db,
     void*      vdata = NULL;
     size_t     vlen = 0;
     corm_err_t verr = c->ops->get(c->impl, ver_key, &vdata, &vlen);
-    char       ver_str[32] = "0";
-    if (verr == CORM_OK && vdata && vlen > 0 && vlen < sizeof(ver_str)) {
+    if (verr == CORM_OK && vdata && vlen > 0 && vlen < ver_sz) {
         memcpy(ver_str, vdata, vlen);
         ver_str[vlen] = '\0';
         corm_free(vdata);
+        return CORM_OK;
+    }
+    corm_free(vdata);
+    if (verr == CORM_ERR_NOTFOUND) {
+        snprintf(ver_str, ver_sz, "0");
+        return CORM_OK;
+    }
+    if (verr == CORM_OK) {
+        return CORM_ERR_BOUNDS;
+    }
+    return verr;
+}
+
+static corm_err_t
+build_query_cache_key_with(const corm_t*       db,
+                           corm_cache_t*       c,
+                           const char*         prefix,
+                           const corm_query_t* q,
+                           const char*         ver_override,
+                           char*               ver_out,
+                           size_t              ver_out_sz,
+                           char*               key_buf,
+                           size_t              key_bufsz)
+{
+    char ver_str[32] = "0";
+    if (ver_override && ver_override[0]) {
+        int vn = snprintf(ver_str, sizeof(ver_str), "%s", ver_override);
+        if (vn < 0 || (size_t)vn >= sizeof(ver_str)) {
+            return CORM_ERR_BOUNDS;
+        }
     } else {
-        corm_free(vdata);
-        if (verr != CORM_OK && verr != CORM_ERR_NOTFOUND) {
+        corm_err_t verr =
+            read_table_version(c, prefix, q->model->table_name, ver_str, sizeof(ver_str));
+        if (verr != CORM_OK) {
             return verr;
+        }
+    }
+
+    if (ver_out && ver_out_sz > 0) {
+        int vn = snprintf(ver_out, ver_out_sz, "%s", ver_str);
+        if (vn < 0 || (size_t)vn >= ver_out_sz) {
+            return CORM_ERR_BOUNDS;
         }
     }
 
@@ -1598,8 +1634,12 @@ corm_cache_invalidate_table(corm_t* db, const char* table_name)
 }
 
 corm_err_t
-corm_cache_query_get(corm_t* db, const corm_query_t* q, corm_result_t** out)
+corm_cache_query_get(
+    corm_t* db, const corm_query_t* q, corm_result_t** out, char* ver_snapshot, size_t ver_sz)
 {
+    if (ver_snapshot && ver_sz > 0) {
+        ver_snapshot[0] = '\0';
+    }
     if (!db || !q || !q->model || !out) {
         return CORM_ERR_NOTFOUND;
     }
@@ -1616,8 +1656,12 @@ corm_cache_query_get(corm_t* db, const corm_query_t* q, corm_result_t** out)
     }
 
     char       qkey[320];
-    corm_err_t err = build_query_cache_key_with(db, c, prefix, q, qkey, sizeof(qkey));
+    corm_err_t err = build_query_cache_key_with(
+        db, c, prefix, q, NULL, ver_snapshot, ver_sz, qkey, sizeof(qkey));
     if (err != CORM_OK) {
+        if (ver_snapshot && ver_sz > 0) {
+            ver_snapshot[0] = '\0';
+        }
         cache_release(c);
         return fail_open ? CORM_ERR_NOTFOUND : err;
     }
@@ -1643,12 +1687,19 @@ corm_cache_query_get(corm_t* db, const corm_query_t* q, corm_result_t** out)
 }
 
 void
-corm_cache_query_put(corm_t* db, const corm_query_t* q, const corm_result_t* res)
+corm_cache_query_put(corm_t*              db,
+                     const corm_query_t*  q,
+                     const corm_result_t* res,
+                     const char*          ver_snapshot)
 {
-    if (!db || !q || !q->model || !res) {
+    if (!db || !q || !q->model || !res || !ver_snapshot || !ver_snapshot[0]) {
         return;
     }
     pthread_mutex_lock(&db->backend_lock);
+    if (db->tx_depth != 0) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return;
+    }
     corm_cache_t* c = db->cache;
     int64_t       ttl_ms = db->cache_cfg.default_ttl_ms;
     char          prefix[64];
@@ -1660,8 +1711,18 @@ corm_cache_query_put(corm_t* db, const corm_query_t* q, const corm_result_t* res
         return;
     }
 
+    /* Re-verify version matches pre-query snapshot so a concurrent write
+     * invalidation between query read and cache put never poisons the new version. */
+    char cur_ver[32];
+    if (read_table_version(c, prefix, q->model->table_name, cur_ver, sizeof(cur_ver)) != CORM_OK ||
+        strcmp(cur_ver, ver_snapshot) != 0) {
+        cache_release(c);
+        return;
+    }
+
     char qkey[320];
-    if (build_query_cache_key_with(db, c, prefix, q, qkey, sizeof(qkey)) != CORM_OK) {
+    if (build_query_cache_key_with(db, c, prefix, q, ver_snapshot, NULL, 0, qkey, sizeof(qkey)) !=
+        CORM_OK) {
         cache_release(c);
         return;
     }

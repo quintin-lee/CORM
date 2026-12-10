@@ -583,6 +583,93 @@ test_sec72_prefix_and_lock_token_hardening(void)
     printf("PASS\n");
 }
 
+static void
+test_prod14_cache_toctou_and_tx_guard(void)
+{
+    printf("  TEST: [PROD-14] query cache version snapshot TOCTOU & tx_seq guard ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE p14_t (id INTEGER PRIMARY KEY, name TEXT)") == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO p14_t (id, name) VALUES (1, 'v1')") == CORM_OK);
+
+    typedef struct {
+        int  id;
+        char name[32];
+    } p14_row_t;
+    corm_field_t f[] = {
+        CORM_FIELD(p14_row_t, id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+        CORM_FIELD(p14_row_t, name, CORM_STRING, 0, NULL),
+    };
+    corm_model_t m = {
+        .table_name = "p14_t",
+        .struct_size = sizeof(p14_row_t),
+        .fields = f,
+        .field_count = 2,
+        .primary_key = &f[0],
+    };
+    assert(corm_register_model(db, &m) == CORM_OK);
+
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+    corm_cache_config_t cfg = CORM_CACHE_DEFAULT_CONFIG;
+    cfg.key_prefix = "p14";
+    assert(corm_attach_cache(db, cache, cfg) == CORM_OK);
+
+    corm_query_t* q = corm_query_new(db, &m);
+    q->op = CORM_OP_SELECT;
+    corm_query_where(q, "id = 1");
+
+    /* 1. Simulate read before write invalidation -> put with stale ver_snapshot must not poison new version */
+    corm_result_t* r = NULL;
+    char           ver_snap[32] = "";
+    assert(corm_cache_query_get(db, q, &r, ver_snap, sizeof(ver_snap)) == CORM_ERR_NOTFOUND);
+    assert(strcmp(ver_snap, "0") == 0);
+
+    corm_result_t* stale = NULL;
+    assert(corm_raw(db, "SELECT id, name FROM p14_t WHERE id = 1", &stale) == CORM_OK);
+
+    /* Concurrent writer updates DB and invalidates cache table version to "1" */
+    assert(corm_exec(db, "UPDATE p14_t SET name = 'v2' WHERE id = 1") == CORM_OK);
+    corm_cache_on_table_write(db, "p14_t");
+
+    /* Stale reader finishes late and attempts put with ver_snap="0" */
+    corm_cache_query_put(db, q, stale, ver_snap);
+    corm_result_release(stale);
+
+    /* Subsequent corm_find must NOT read stale 'v1' */
+    assert(corm_find(q, &r) == CORM_OK);
+    assert(r->row_count == 1);
+    assert(strcmp(corm_result_string(r, 0, 1), "v2") == 0);
+    corm_result_release(r);
+
+    /* 2. Reading with active tx must never populate cache */
+    assert(corm_cache_invalidate_table(db, "p14_t") == CORM_OK);
+    uint64_t seq_before = db->tx_seq;
+    assert(corm_begin(db) == CORM_OK);
+    assert(db->tx_seq > seq_before);
+    assert(corm_exec(db, "UPDATE p14_t SET name = 'uncommitted' WHERE id = 1") == CORM_OK);
+    assert(corm_find(q, &r) == CORM_OK);
+    assert(strcmp(corm_result_string(r, 0, 1), "uncommitted") == 0);
+    corm_result_release(r);
+    /* Even explicit corm_cache_query_put while tx_depth > 0 is ignored */
+    corm_result_t* fake_res = NULL;
+    assert(corm_raw(db, "SELECT id, name FROM p14_t WHERE id = 1", &fake_res) == CORM_OK);
+    corm_cache_query_put(db, q, fake_res, "2");
+    corm_result_release(fake_res);
+    assert(corm_rollback(db) == CORM_OK);
+
+    /* After rollback, corm_find sees committed 'v2' (not cached 'uncommitted') */
+    assert(corm_find(q, &r) == CORM_OK);
+    assert(strcmp(corm_result_string(r, 0, 1), "v2") == 0);
+    corm_result_release(r);
+
+    corm_query_free(q);
+    corm_detach_cache(db);
+    corm_cache_close(cache);
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -595,6 +682,7 @@ main(void)
     test_sec52_mem_incr_bounds();
     test_sec54_ttl_saturating_add();
     test_sec72_prefix_and_lock_token_hardening();
+    test_prod14_cache_toctou_and_tx_guard();
     printf("\nAll cache & lock tests passed!\n");
     return 0;
 }

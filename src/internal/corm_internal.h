@@ -197,15 +197,15 @@ struct corm {
     corm_pool_t* owning_pool;
 
     /* ── Nested transaction state ── */
-    int tx_seq;
-    int tx_depth;              /**< Current transaction nesting depth (0 = no active tx) */
-    int sp_count;              /**< Number of auto-savepoints created for tx nesting */
-    int sp_seq;                /**< Global sequence counter for auto-savepoint names */
-    int tx_poisoned;           /**< Rollback failed; pool must discard on release */
-    int has_pending_isolation; /**< Deferred SET TRANSACTION ISOLATION LEVEL for next BEGIN */
+    uint64_t tx_seq;
+    int      tx_depth;              /**< Current transaction nesting depth (0 = no active tx) */
+    int      sp_count;              /**< Number of auto-savepoints created for tx nesting */
+    int      sp_seq;                /**< Global sequence counter for auto-savepoint names */
+    int      tx_poisoned;           /**< Rollback failed; pool must discard on release */
+    int      has_pending_isolation; /**< Deferred SET TRANSACTION ISOLATION LEVEL for next BEGIN */
     corm_isolation_level_t pending_isolation;
-    int async_inflight;        /**< Futures running on this handle; tx/async overlap is refused */
-    int closing;               /**< Set by corm_close under backend_lock: refuses new submits so
+    int async_inflight; /**< Futures running on this handle; tx/async overlap is refused */
+    int closing;        /**< Set by corm_close under backend_lock: refuses new submits so
                       check-then-teardown cannot race a concurrent submit */
 
     /* ── Attached query cache (non-owning) ── */
@@ -588,11 +588,15 @@ int corm_expr_bind_params(corm_expr_t* expr, corm_query_t* q);
 
 /* ── Internal query cache hooks ── */
 void       corm_cache_lifecycle_init(corm_cache_t* cache);
-corm_err_t corm_cache_query_get(corm_t* db, const corm_query_t* q, corm_result_t** out);
-void       corm_cache_query_put(corm_t* db, const corm_query_t* q, const corm_result_t* res);
-void       corm_cache_on_table_write(corm_t* db, const char* table_name);
-void       corm_cache_on_tx_commit(corm_t* db);
-void       corm_cache_on_tx_rollback(corm_t* db);
+corm_err_t corm_cache_query_get(
+    corm_t* db, const corm_query_t* q, corm_result_t** out, char* ver_snapshot, size_t ver_sz);
+void corm_cache_query_put(corm_t*              db,
+                          const corm_query_t*  q,
+                          const corm_result_t* res,
+                          const char*          ver_snapshot);
+void corm_cache_on_table_write(corm_t* db, const char* table_name);
+void corm_cache_on_tx_commit(corm_t* db);
+void corm_cache_on_tx_rollback(corm_t* db);
 
 corm_err_t corm_map_sqlite_err(int extended_rc);
 corm_err_t corm_map_mysql_err(unsigned int myerr);

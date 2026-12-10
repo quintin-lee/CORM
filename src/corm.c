@@ -641,6 +641,7 @@ corm_begin(corm_t* db)
     corm_err_t err = db->backend->begin(db);
     if (err == CORM_OK) {
         db->tx_depth = 1;
+        db->tx_seq++;
         if (db->has_pending_isolation) {
             const char* iso_sql = isolation_level_sql(db->pending_isolation);
             db->has_pending_isolation = 0;
@@ -923,6 +924,7 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
             corm_free(tx);
             return err;
         }
+        db->tx_seq++;
     } else {
         /* Nested: issue SAVEPOINT with sequential name */
         char sp_name[64];
