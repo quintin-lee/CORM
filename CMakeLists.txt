@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 project(corm
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "C Database Adapter Layer (GORM-inspired)"
     LANGUAGES C
 )

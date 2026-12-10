@@ -2,6 +2,30 @@
 
 All notable changes to CORM will be documented in this file.
 
+## [0.2.0] - 2026-12-10
+
+### Changed
+- **Error handling**: `corm_open_with_config()`, `corm_stmt_cache_create()`, and `corm_pool_create()` refactored to `goto cleanup` pattern, ensuring complete resource release on all error paths
+- **Query builder**: `corm_build_sql()` split into `build_select_sql()`, `build_insert_sql()`, `build_update_sql()`, `build_delete_sql()`; `last_build_sql` field added to `corm_query_t` for error-context debugging
+- **SQLite backend**: `sqlite_bind_params()` split into `sqlite_bind_value()` per-type binding helper
+- **Migration**: `create_table()` split into `build_column_def()` per-field column definition helper
+- **Connection pool**: `active_head` untrack changed from O(N) linear scan to O(1) via `db->pool_node` pointer + doubly-linked list
+- **Result datetime cache**: `_dt_cache` changed from linked list O(N) lookup to 32-bucket hash table O(1)
+- **Async future**: Added `corm_future_wait_timeout()` and `corm_future_cancel()`; new `CORM_ERR_ABORTED` (0x0602) error code
+- **Connection pool health check**: Check interval now dynamically adjusts based on idle connection count (50ms–30000s range)
+- **Build**: Added `CORM_ENFORCE_FORMAT_ON_BUILD` CMake option to run `clang-format --dry-run -Werror` during build
+- **Locked wrappers**: `CORM_LOCKED_ERR_FUNC1` / `CORM_LOCKED_VAL_FUNC1` macros cover single-parameter backend hooks (ping, last_id, affected, begin, commit, rollback)
+
+### Fixed
+- **Memory leaks**: Fixed ASan-detected leaks in `last_build_sql` handling across `test_upsert`, `test_query`, `test_arena`, and `corm_future_free()`
+- **Codegen tests**: `test_upsert.c` / `test_query.c` stack-allocated `corm_query_t` now initialize/free `last_build_sql`
+- **Arena query**: `corm_arena_query_new/free/reset` now manage `last_build_sql` strbuf
+
+### Docs
+- Added `AGENTS.md` with coding standards, build commands, and format-check workflow
+- Added `IMPROVEMENT_PLAN.md` with prioritized P0/P1/P2 improvement tasks and acceptance criteria
+- Marked `arena.h`, `arena_query.h`, `arena_result.h`, `pool_alloc.h`, `slab.h` as `@experimental` (not part of libcorm target)
+
 ## [0.1.0] - 2026-12-10
 
 ### Added
