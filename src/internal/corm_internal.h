@@ -462,6 +462,12 @@ typedef struct corm_redis_dsn {
     char pass[128];
     int  db_index;
     bool use_tls;
+    int  connect_timeout_ms;
+    int  io_timeout_ms;
+    char tls_ca_cert[256];
+    char tls_cert[256];
+    char tls_key[256];
+    char tls_sni[256];
 } corm_redis_dsn_t;
 
 corm_err_t corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out);
@@ -631,6 +637,64 @@ corm_secure_zero(void* ptr, size_t len)
     while (len--) {
         *p++ = 0;
     }
+}
+
+/** Decode URI %XX escapes into dst (NUL-terminated). Rejects malformed '%',
+ *  %00 NUL-byte smuggling (CORM_ERR_TYPE), and buffer overflow (CORM_ERR_BOUNDS). */
+static inline int
+corm_hex_digit_val(char c)
+{
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return 10 + (c - 'a');
+    }
+    if (c >= 'A' && c <= 'F') {
+        return 10 + (c - 'A');
+    }
+    return -1;
+}
+
+static inline corm_err_t
+corm_uri_percent_decode(const char* src, size_t len, char* dst, size_t dstsz)
+{
+    if (!dst || dstsz == 0) {
+        return CORM_ERR_BOUNDS;
+    }
+    if (!src && len > 0) {
+        return CORM_ERR_NULL;
+    }
+    size_t j = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)src[i];
+        if (ch == '%') {
+            if (i + 2 >= len) {
+                dst[0] = '\0';
+                return CORM_ERR_TYPE;
+            }
+            int hi = corm_hex_digit_val(src[i + 1]);
+            int lo = corm_hex_digit_val(src[i + 2]);
+            if (hi < 0 || lo < 0) {
+                dst[0] = '\0';
+                return CORM_ERR_TYPE;
+            }
+            unsigned char decoded = (unsigned char)((hi << 4) | lo);
+            if (decoded == '\0') {
+                dst[0] = '\0';
+                return CORM_ERR_TYPE;
+            }
+            ch = decoded;
+            i += 2;
+        }
+        if (j + 1 >= dstsz) {
+            dst[0] = '\0';
+            return CORM_ERR_BOUNDS;
+        }
+        dst[j++] = (char)ch;
+    }
+    dst[j] = '\0';
+    return CORM_OK;
 }
 
 /** Return the earliest '/' or '?' delimiter (or NULL if neither exists), so

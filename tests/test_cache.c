@@ -866,6 +866,51 @@ test_prod15_isolation_lru_ver_and_fail_closed(void)
     printf("PASS\n");
 }
 
+static void
+test_prod16_redis_dsn_timeouts_and_percent_decode(void)
+{
+    printf("  TEST: [PROD-16] URI percent-decoding, Redis timeouts, ACL nopass & TLS options ... ");
+
+    char out[32];
+    assert(corm_uri_percent_decode("p%40ss%3A1%25", 14, out, sizeof(out)) == CORM_OK);
+    assert(strcmp(out, "p@ss:1%") == 0);
+    assert(corm_uri_percent_decode("bad%00val", 9, out, sizeof(out)) == CORM_ERR_TYPE);
+    assert(corm_uri_percent_decode("bad%ZZ", 6, out, sizeof(out)) == CORM_ERR_TYPE);
+    assert(corm_uri_percent_decode("trunc%", 6, out, sizeof(out)) == CORM_ERR_TYPE);
+    assert(corm_uri_percent_decode("toolong", 7, out, 4) == CORM_ERR_BOUNDS);
+
+    corm_redis_dsn_t rd;
+    assert(corm_redis_parse_dsn("rediss://alice%40corp:s%3Aecret%251@redis.local:6380/2"
+                                "?connect_timeout_ms=1500&io_timeout_ms=4500&ssl_ca=%2Fetc%2Fca.pem"
+                                "&ssl_sni=redis.internal",
+                                &rd) == CORM_OK);
+    assert(rd.use_tls == true);
+    assert(strcmp(rd.user, "alice@corp") == 0);
+    assert(strcmp(rd.pass, "s:ecret%1") == 0);
+    assert(strcmp(rd.host, "redis.local") == 0);
+    assert(rd.port == 6380);
+    assert(rd.db_index == 2);
+    assert(rd.connect_timeout_ms == 1500);
+    assert(rd.io_timeout_ms == 4500);
+    assert(strcmp(rd.tls_ca_cert, "/etc/ca.pem") == 0);
+    assert(strcmp(rd.tls_sni, "redis.internal") == 0);
+
+    /* ACL nopass: username with empty password */
+    assert(corm_redis_parse_dsn("redis://ro_user:@localhost:6379/0?timeout_ms=2500", &rd) ==
+           CORM_OK);
+    assert(strcmp(rd.user, "ro_user") == 0);
+    assert(rd.pass[0] == '\0');
+    assert(rd.connect_timeout_ms == 2500);
+    assert(rd.io_timeout_ms == 2500);
+
+    /* Reject invalid timeouts or %00 NUL smuggling */
+    assert(corm_redis_parse_dsn("redis://localhost:6379?connect_timeout_ms=0", &rd) != CORM_OK);
+    assert(corm_redis_parse_dsn("redis://localhost:6379?io_timeout_ms=abc", &rd) != CORM_OK);
+    assert(corm_redis_parse_dsn("redis://u:p%00w@localhost:6379/0", &rd) == CORM_ERR_TYPE);
+
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -880,6 +925,7 @@ main(void)
     test_sec72_prefix_and_lock_token_hardening();
     test_prod14_cache_toctou_and_tx_guard();
     test_prod15_isolation_lru_ver_and_fail_closed();
+    test_prod16_redis_dsn_timeouts_and_percent_decode();
     printf("\nAll cache & lock tests passed!\n");
     return 0;
 }
