@@ -218,15 +218,6 @@ skip_whitespace(const char** p)
     }
 }
 
-static void
-skip_identifier(const char** p)
-{
-    while (**p && !isspace((unsigned char)**p) && **p != ',' && **p != '(' && **p != ')' &&
-           **p != ']') {
-        (*p)++;
-    }
-}
-
 static corm_type_t
 sql_type_to_corm(const char* type_str)
 {
