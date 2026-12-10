@@ -214,13 +214,13 @@ corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
         return CORM_ERR_NULL;
     }
 
-    corm_pool_t*  pool = NULL;
-    corm_err_t    err  = CORM_OK;
-    bool          lock_init  = false;
-    bool          cond_init  = false;
-    bool          health_cond_init = false;
-    bool          drain_cond_init  = false;
-    bool          cattr_init = false;
+    corm_pool_t* pool = NULL;
+    corm_err_t   err = CORM_OK;
+    bool         lock_init = false;
+    bool         cond_init = false;
+    bool         health_cond_init = false;
+    bool         drain_cond_init = false;
+    bool         cattr_init = false;
 
     pool = calloc(1, sizeof(corm_pool_t));
     if (!pool) {

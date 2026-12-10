@@ -352,8 +352,7 @@ build_select_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
         if (bt == CORM_BACKEND_POSTGRES) {
             SQL_TRY(corm_strbuf_appendf(sql, " OFFSET %d", q->offset));
         } else if (bt == CORM_BACKEND_MYSQL) {
-            SQL_TRY(
-                corm_strbuf_appendf(sql, " LIMIT 18446744073709551615 OFFSET %d", q->offset));
+            SQL_TRY(corm_strbuf_appendf(sql, " LIMIT 18446744073709551615 OFFSET %d", q->offset));
         } else {
             SQL_TRY(corm_strbuf_appendf(sql, " LIMIT -1 OFFSET %d", q->offset));
         }

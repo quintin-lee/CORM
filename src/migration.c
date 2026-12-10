@@ -16,8 +16,10 @@ sb_acc(corm_err_t* acc, corm_err_t step)
  * Appends: <quoted_name> <type> [constraints...] to sql.
  * Returns CORM_OK on success, or error code on failure. */
 static corm_err_t
-build_column_def(corm_strbuf_t* sql, corm_backend_type_t backend,
-                 int pk_count, const corm_field_t* f)
+build_column_def(corm_strbuf_t*      sql,
+                 corm_backend_type_t backend,
+                 int                 pk_count,
+                 const corm_field_t* f)
 {
     corm_err_t sb_err = CORM_OK;
 

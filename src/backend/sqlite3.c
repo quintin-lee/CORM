@@ -120,8 +120,9 @@ sqlite_bind_value(sqlite3_stmt* stmt, int idx, corm_value_t* val)
             if (sqlite3_bind_blob(stmt, idx, &empty_blob, 0, SQLITE_STATIC) != SQLITE_OK) {
                 return CORM_ERR_BACKEND;
             }
-        } else if (sqlite3_bind_blob(stmt, idx, val->v.blob.data,
-                                     (int)val->v.blob.len, SQLITE_TRANSIENT) != SQLITE_OK) {
+        } else if (sqlite3_bind_blob(
+                       stmt, idx, val->v.blob.data, (int)val->v.blob.len, SQLITE_TRANSIENT) !=
+                   SQLITE_OK) {
             return CORM_ERR_BACKEND;
         }
         break;
