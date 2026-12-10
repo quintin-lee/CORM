@@ -189,12 +189,15 @@ corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
     pthread_mutex_init(&pool->lock, NULL);
     pthread_cond_init(&pool->cond, NULL);
     pthread_cond_init(&pool->health_cond, NULL);
+    pthread_cond_init(&pool->drain_cond, NULL);
+    pool->acquiring = 0;
 
     /* Start background health checker */
     if (pthread_create(&pool->health_tid, NULL, corm_pool_health_check, pool) != 0) {
         pthread_mutex_destroy(&pool->lock);
         pthread_cond_destroy(&pool->cond);
         pthread_cond_destroy(&pool->health_cond);
+        pthread_cond_destroy(&pool->drain_cond);
         free(pool);
         return CORM_ERR_GENERIC;
     }
@@ -220,6 +223,9 @@ corm_pool_destroy(corm_pool_t* pool)
     atomic_store_explicit(&pool->shutdown, 1, memory_order_release);
     pthread_cond_broadcast(&pool->cond);
     pthread_cond_broadcast(&pool->health_cond);
+    while (pool->acquiring > 0) {
+        pthread_cond_wait(&pool->drain_cond, &pool->lock);
+    }
     pthread_mutex_unlock(&pool->lock);
 
     /* Signal health checker to exit */
@@ -242,6 +248,7 @@ corm_pool_destroy(corm_pool_t* pool)
     pthread_mutex_destroy(&pool->lock);
     pthread_cond_destroy(&pool->cond);
     pthread_cond_destroy(&pool->health_cond);
+    pthread_cond_destroy(&pool->drain_cond);
     corm_secure_zero(pool->dsn, sizeof(pool->dsn));
     free(pool);
     return CORM_OK;
@@ -266,6 +273,16 @@ corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_stats)
 
 /* ── Acquire ── */
 
+/* Decrement pool->acquiring under pool->lock and wake corm_pool_destroy if 0. */
+static inline void
+pool_acquiring_dec_locked(corm_pool_t* pool)
+{
+    pool->acquiring--;
+    if (pool->acquiring == 0) {
+        pthread_cond_broadcast(&pool->drain_cond);
+    }
+}
+
 corm_err_t
 corm_pool_acquire(corm_pool_t* pool, corm_t** out_db)
 {
@@ -273,11 +290,17 @@ corm_pool_acquire(corm_pool_t* pool, corm_t** out_db)
         return CORM_ERR_NULL;
     }
 
-retry_acquire:
     pthread_mutex_lock(&pool->lock);
+    if (atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
+        pthread_mutex_unlock(&pool->lock);
+        return CORM_ERR_GENERIC;
+    }
+    pool->acquiring++;
 
+retry_acquire_locked:
     /* Abort if pool is shutting down */
     if (atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
+        pool_acquiring_dec_locked(pool);
         pthread_mutex_unlock(&pool->lock);
         return CORM_ERR_GENERIC;
     }
@@ -295,10 +318,12 @@ retry_acquire:
             }
             int rc = pthread_cond_timedwait(&pool->cond, &pool->lock, &ts);
             if (rc == ETIMEDOUT && !pool->idle_head) {
+                pool_acquiring_dec_locked(pool);
                 pthread_mutex_unlock(&pool->lock);
                 return CORM_ERR_TIMEOUT;
             }
             if (rc != 0 && rc != ETIMEDOUT && !pool->idle_head) {
+                pool_acquiring_dec_locked(pool);
                 pthread_mutex_unlock(&pool->lock);
                 return CORM_ERR_GENERIC;
             }
@@ -307,6 +332,7 @@ retry_acquire:
         }
         /* Re-check shutdown after waking */
         if (atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
+            pool_acquiring_dec_locked(pool);
             pthread_mutex_unlock(&pool->lock);
             return CORM_ERR_GENERIC;
         }
@@ -346,25 +372,25 @@ retry_acquire:
             pool->current_open--;
             atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
             pthread_cond_signal(&pool->cond);
-            pthread_mutex_unlock(&pool->lock);
-            goto retry_acquire;
+            goto retry_acquire_locked;
         }
 
         if (corm_ping(db) == CORM_OK) {
             pthread_mutex_lock(&pool->lock);
             corm_err_t terr = pool_track_active(pool, db);
-            pthread_mutex_unlock(&pool->lock);
             if (terr != CORM_OK) {
+                pthread_mutex_unlock(&pool->lock);
                 corm_close(db);
                 pthread_mutex_lock(&pool->lock);
                 pool->current_open--;
                 atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
                 pthread_cond_signal(&pool->cond);
-                pthread_mutex_unlock(&pool->lock);
-                goto retry_acquire;
+                goto retry_acquire_locked;
             }
             db->owning_pool = pool;
             atomic_fetch_add_explicit(&pool->active_count, 1, memory_order_relaxed);
+            pool_acquiring_dec_locked(pool);
+            pthread_mutex_unlock(&pool->lock);
             *out_db = db;
             return CORM_OK;
         }
@@ -375,8 +401,7 @@ retry_acquire:
         pool->current_open--;
         atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
         pthread_cond_signal(&pool->cond);
-        pthread_mutex_unlock(&pool->lock);
-        goto retry_acquire;
+        goto retry_acquire_locked;
     }
 
     /* No idle connection: reserve slot and unlock before opening */
@@ -398,18 +423,21 @@ retry_acquire:
     if (err == CORM_OK) {
         pthread_mutex_lock(&pool->lock);
         corm_err_t terr = pool_track_active(pool, db);
-        pthread_mutex_unlock(&pool->lock);
         if (terr != CORM_OK) {
+            pthread_mutex_unlock(&pool->lock);
             corm_close(db);
             pthread_mutex_lock(&pool->lock);
             pool->current_open--;
             atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
             pthread_cond_signal(&pool->cond);
+            pool_acquiring_dec_locked(pool);
             pthread_mutex_unlock(&pool->lock);
             return terr;
         }
         db->owning_pool = pool;
         atomic_fetch_add_explicit(&pool->active_count, 1, memory_order_relaxed);
+        pool_acquiring_dec_locked(pool);
+        pthread_mutex_unlock(&pool->lock);
         *out_db = db;
         return CORM_OK;
     }
@@ -419,6 +447,7 @@ retry_acquire:
     pool->current_open--;
     atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
     pthread_cond_signal(&pool->cond);
+    pool_acquiring_dec_locked(pool);
     pthread_mutex_unlock(&pool->lock);
     return err;
 }

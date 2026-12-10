@@ -30,6 +30,8 @@ struct corm_pool {
     pthread_mutex_t   lock;
     pthread_cond_t    cond;
     pthread_cond_t    health_cond;
+    pthread_cond_t    drain_cond; /**< Signaled when acquiring drops to 0 during destroy */
+    int               acquiring;  /**< Threads currently inside corm_pool_acquire() */
 
     /* ── Health checker ── */
     atomic_int   health_check_seq; /**< Incremented each wake cycle; waiters use it as epoch */

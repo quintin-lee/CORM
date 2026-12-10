@@ -207,6 +207,55 @@ test_pool_dirty_tx_cleanup(void)
     printf("test_pool_dirty_tx_cleanup PASSED\n");
 }
 
+typedef struct {
+    corm_pool_t* pool;
+    atomic_int   started;
+} sec41_waiter_ctx_t;
+
+static void*
+sec41_waiter_thread(void* arg)
+{
+    sec41_waiter_ctx_t* ctx = (sec41_waiter_ctx_t*)arg;
+    atomic_store(&ctx->started, 1);
+    corm_t*    db = NULL;
+    corm_err_t err = corm_pool_acquire(ctx->pool, &db);
+    if (err == CORM_OK && db) {
+        corm_pool_release(ctx->pool, db);
+    }
+    return NULL;
+}
+
+static void
+test_pool_destroy_waiter_drain(void)
+{
+    for (int iter = 0; iter < 10; iter++) {
+        corm_config_t cfg = CORM_DEFAULT_CONFIG;
+        cfg.max_open_conns = 1;
+        cfg.timeout_ms = 0;
+        corm_pool_t* pool = NULL;
+        assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+
+        corm_t* owner_db = NULL;
+        assert(corm_pool_acquire(pool, &owner_db) == CORM_OK);
+
+        sec41_waiter_ctx_t ctx = {.pool = pool, .started = 0};
+        pthread_t          tid;
+        assert(pthread_create(&tid, NULL, sec41_waiter_thread, &ctx) == 0);
+        while (!atomic_load(&ctx.started)) {
+            struct timespec ts = {0, 100000};
+            nanosleep(&ts, NULL);
+        }
+        /* Give waiter a brief chance to block inside pthread_cond_wait */
+        struct timespec ws = {0, 2000000};
+        nanosleep(&ws, NULL);
+
+        assert(corm_pool_release(pool, owner_db) == CORM_OK);
+        assert(corm_pool_destroy(pool) == CORM_OK);
+        pthread_join(tid, NULL);
+    }
+    printf("test_pool_destroy_waiter_drain PASSED\n");
+}
+
 int
 main(void)
 {
@@ -218,5 +267,6 @@ main(void)
     test_raii_pool();
     test_pool_stats();
     test_pool_dirty_tx_cleanup();
+    test_pool_destroy_waiter_drain();
     return 0;
 }
