@@ -158,6 +158,39 @@ test_pg_simple_query(void)
     }
     corm_result_release(tres);
 
+    /* Verify built-in PostgreSQL vtable create_index / drop_index hooks */
+    const corm_backend_t* pg_be = corm_get_backend(CORM_BACKEND_POSTGRES);
+    if (!pg_be || !pg_be->create_index || !pg_be->drop_index || !pg_be->describe_indexes) {
+        fprintf(stderr, "PostgreSQL backend missing create_index/drop_index vtable hooks\n");
+        corm_close(db);
+        return 0;
+    }
+    if (corm_create_index(db, "test_integ", "name", "idx_pg_integ_name", 0) != CORM_OK ||
+        corm_create_index(db, "test_integ", "name", "idx_pg_integ_name", 0) != CORM_OK) {
+        fprintf(stderr, "PostgreSQL create_index failed: %s\n", corm_get_error(db)->message);
+        corm_close(db);
+        return 0;
+    }
+    corm_index_info_t* pg_idxs = NULL;
+    int                pg_idx_cnt = 0;
+    if (pg_be->describe_indexes(db, "test_integ", &pg_idxs, &pg_idx_cnt) != CORM_OK) {
+        corm_close(db);
+        return 0;
+    }
+    int found_pg_idx = 0;
+    for (int i = 0; i < pg_idx_cnt; i++) {
+        if (pg_idxs[i].name && strcmp(pg_idxs[i].name, "idx_pg_integ_name") == 0) {
+            found_pg_idx = 1;
+            break;
+        }
+    }
+    corm_index_info_free(pg_idxs, pg_idx_cnt);
+    if (!found_pg_idx || corm_drop_index(db, "idx_pg_integ_name") != CORM_OK) {
+        fprintf(stderr, "PostgreSQL index lifecycle check failed\n");
+        corm_close(db);
+        return 0;
+    }
+
     corm_close(db);
     return 1;
 }

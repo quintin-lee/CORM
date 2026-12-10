@@ -466,7 +466,11 @@ test_create_index_api(void)
     /* Create a table first */
     assert(corm_exec(db, "CREATE TABLE idx_test (id INTEGER, email TEXT)") == CORM_OK);
 
-    /* Create an index using the API */
+    /* Verify built-in SQLite3 backend implements create_index / drop_index vtable hooks */
+    assert(db->backend->create_index != NULL && db->backend->drop_index != NULL);
+
+    /* Create an index using the API (and verify idempotency) */
+    assert(corm_create_index(db, "idx_test", "email", NULL, 0) == CORM_OK);
     assert(corm_create_index(db, "idx_test", "email", NULL, 0) == CORM_OK);
 
     /* Verify via sqlite_master */
@@ -499,7 +503,7 @@ test_drop_index_api(void)
     /* Drop the index */
     assert(corm_drop_index(db, "idx_idx_drop_email") == CORM_OK);
 
-    /* Verify it's gone */
+    /* Verify it's gone and direct vtable calls work */
     corm_result_t* res = NULL;
     err = corm_raw(db,
                    "SELECT name FROM sqlite_master WHERE type='index' "
@@ -508,6 +512,16 @@ test_drop_index_api(void)
     assert(err == CORM_OK);
     assert(res != NULL && res->row_count == 0);
     corm_result_release(res);
+
+    assert(db->backend->create_index(
+               db, "idx_drop", "email", "idx_vtable_email", CORM_FLAG_UNIQUE) == CORM_OK);
+    corm_index_info_t* vidxs = NULL;
+    int                vcnt = 0;
+    assert(db->backend->describe_indexes(db, "idx_drop", &vidxs, &vcnt) == CORM_OK);
+    assert(vcnt == 1 && strcmp(vidxs[0].name, "idx_vtable_email") == 0 && vidxs[0].unique == 1);
+    corm_index_info_free(vidxs, vcnt);
+    assert(db->backend->drop_index(db, "idx_drop", "idx_vtable_email") == CORM_OK);
+    assert(db->backend->drop_index(db, "idx_drop", "idx_vtable_email") == CORM_OK);
 
     corm_close(db);
     printf("test_drop_index_api PASSED\n");

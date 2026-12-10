@@ -298,6 +298,45 @@ test_mysql_simple_query(void)
     }
     corm_result_release(after_res);
 
+    /* Verify built-in MySQL vtable create_index / drop_index hooks */
+    const corm_backend_t* my_be = corm_get_backend(CORM_BACKEND_MYSQL);
+    if (!my_be || !my_be->create_index || !my_be->drop_index || !my_be->describe_indexes) {
+        fprintf(stderr, "MySQL backend missing create_index/drop_index vtable hooks\n");
+        corm_close(db);
+        return 0;
+    }
+    if (corm_create_index(db, "test_integ", "name", "idx_mysql_integ_name", 0) != CORM_OK ||
+        corm_create_index(db, "test_integ", "name", "idx_mysql_integ_name", 0) != CORM_OK) {
+        fprintf(stderr, "MySQL create_index failed: %s\n", corm_get_error(db)->message);
+        corm_close(db);
+        return 0;
+    }
+    corm_index_info_t* my_idxs = NULL;
+    int                my_idx_cnt = 0;
+    if (my_be->describe_indexes(db, "test_integ", &my_idxs, &my_idx_cnt) != CORM_OK) {
+        corm_close(db);
+        return 0;
+    }
+    int found_my_idx = 0;
+    for (int i = 0; i < my_idx_cnt; i++) {
+        if (my_idxs[i].name && strcmp(my_idxs[i].name, "idx_mysql_integ_name") == 0) {
+            found_my_idx = 1;
+            break;
+        }
+    }
+    corm_index_info_free(my_idxs, my_idx_cnt);
+    if (!found_my_idx) {
+        fprintf(stderr, "MySQL describe_indexes did not report idx_mysql_integ_name\n");
+        corm_close(db);
+        return 0;
+    }
+    if (corm_drop_index(db, "idx_mysql_integ_name") != CORM_OK ||
+        corm_drop_index(db, "idx_mysql_integ_name") != CORM_ERR_NOTFOUND) {
+        fprintf(stderr, "MySQL drop_index check failed\n");
+        corm_close(db);
+        return 0;
+    }
+
     ok = 1;
     corm_close(db);
     return ok;

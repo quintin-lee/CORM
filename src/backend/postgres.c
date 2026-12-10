@@ -1321,6 +1321,89 @@ pg_advisory_unlock(corm_t* db, int64_t lock_id)
     return ok ? CORM_OK : CORM_ERR_LOCK;
 }
 
+static corm_err_t
+pg_create_index(
+    corm_t* db, const char* table, const char* column, const char* name, unsigned int flags)
+{
+    if (!db || !db->conn || !table || !column) {
+        return CORM_ERR_NULL;
+    }
+    if (!corm_is_simple_identifier(table) || !corm_is_simple_identifier(column)) {
+        return CORM_ERR_TYPE;
+    }
+    if (name && !corm_is_simple_identifier(name)) {
+        return CORM_ERR_TYPE;
+    }
+
+    char name_buf[256];
+    if (!name) {
+        const char* prefix = (flags & CORM_FLAG_UNIQUE) ? "uidx" : "idx";
+        int         n = snprintf(name_buf, sizeof(name_buf), "%s_%s_%s", prefix, table, column);
+        if (n < 0 || (size_t)n >= sizeof(name_buf)) {
+            return CORM_ERR_BOUNDS;
+        }
+        name = name_buf;
+    }
+
+    const char*   unique_str = (flags & CORM_FLAG_UNIQUE) ? "UNIQUE " : "";
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    corm_err_t sb_err = corm_strbuf_appendf(&sql, "CREATE %sINDEX IF NOT EXISTS ", unique_str);
+    if (sb_err == CORM_OK) {
+        sb_err = corm_append_quoted_ident(&sql, CORM_BACKEND_POSTGRES, name);
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_strbuf_append(&sql, " ON ");
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_append_quoted_ident(&sql, CORM_BACKEND_POSTGRES, table);
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_strbuf_append(&sql, "(");
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_append_quoted_ident(&sql, CORM_BACKEND_POSTGRES, column);
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_strbuf_append(&sql, ")");
+    }
+    if (sb_err != CORM_OK) {
+        corm_strbuf_free(&sql);
+        return sb_err;
+    }
+
+    corm_err_t err = pg_exec(db, corm_strbuf_cstr(&sql), NULL, 0);
+    corm_strbuf_free(&sql);
+    return err;
+}
+
+static corm_err_t
+pg_drop_index(corm_t* db, const char* table, const char* name)
+{
+    if (!db || !db->conn || !name) {
+        return CORM_ERR_NULL;
+    }
+    if (!corm_is_simple_identifier(name) || (table && !corm_is_simple_identifier(table))) {
+        return CORM_ERR_TYPE;
+    }
+    (void)table;
+
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    corm_err_t sb_err = corm_strbuf_append(&sql, "DROP INDEX IF EXISTS ");
+    if (sb_err == CORM_OK) {
+        sb_err = corm_append_quoted_ident(&sql, CORM_BACKEND_POSTGRES, name);
+    }
+    if (sb_err != CORM_OK) {
+        corm_strbuf_free(&sql);
+        return sb_err;
+    }
+
+    corm_err_t err = pg_exec(db, corm_strbuf_cstr(&sql), NULL, 0);
+    corm_strbuf_free(&sql);
+    return err;
+}
+
 static corm_backend_t postgres_backend = {
     .name = "postgres",
     .type = CORM_BACKEND_POSTGRES,
@@ -1340,6 +1423,8 @@ static corm_backend_t postgres_backend = {
     .advisory_lock = pg_advisory_lock,
     .advisory_unlock = pg_advisory_unlock,
     .exec2 = pg_exec2,
+    .create_index = pg_create_index,
+    .drop_index = pg_drop_index,
 };
 
 __attribute__((constructor)) static void

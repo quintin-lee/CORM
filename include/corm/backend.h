@@ -133,7 +133,8 @@ typedef struct corm_backend {
                                const char*  table,
                                const char*  column,
                                const char*  name,
-                               unsigned int flags);
+                               unsigned int flags); /**< Implemented by all in-tree backends;
+                                                     * NULL falls back to SQL builder in core. */
     corm_err_t (*drop_index)(struct corm* db, const char* table, const char* name);
 } corm_backend_t;
 

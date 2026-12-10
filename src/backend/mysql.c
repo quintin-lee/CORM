@@ -1761,6 +1761,155 @@ mysql_advisory_unlock(corm_t* db, int64_t lock_id)
     return ok ? CORM_OK : CORM_ERR_LOCK;
 }
 
+static corm_err_t
+mysql_create_index(
+    corm_t* db, const char* table, const char* column, const char* name, unsigned int flags)
+{
+    if (!db || !db->conn || !table || !column) {
+        return CORM_ERR_NULL;
+    }
+    if (!corm_is_simple_identifier(table) || !corm_is_simple_identifier(column)) {
+        return CORM_ERR_TYPE;
+    }
+    if (name && !corm_is_simple_identifier(name)) {
+        return CORM_ERR_TYPE;
+    }
+
+    char name_buf[256];
+    if (!name) {
+        const char* prefix = (flags & CORM_FLAG_UNIQUE) ? "uidx" : "idx";
+        int         n = snprintf(name_buf, sizeof(name_buf), "%s_%s_%s", prefix, table, column);
+        if (n < 0 || (size_t)n >= sizeof(name_buf)) {
+            return CORM_ERR_BOUNDS;
+        }
+        name = name_buf;
+    }
+
+    /* Idempotent CREATE INDEX check because MySQL lacks CREATE INDEX IF NOT EXISTS. */
+    corm_value_t check_params[2] = {
+        {.type = CORM_STRING, .is_null = false, .v.s = (char*)table},
+        {.type = CORM_STRING, .is_null = false, .v.s = (char*)name },
+    };
+    corm_result_t* exists_res = NULL;
+    corm_err_t     qerr =
+        corm_mysql_query(db,
+                         "SELECT 1 FROM information_schema.STATISTICS "
+                         "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? "
+                         "LIMIT 1",
+                         check_params,
+                         2,
+                         &exists_res);
+    if (qerr != CORM_OK) {
+        corm_result_release(exists_res);
+        return qerr;
+    }
+    if (exists_res && exists_res->row_count > 0) {
+        corm_result_release(exists_res);
+        return CORM_OK;
+    }
+    corm_result_release(exists_res);
+
+    const char*   unique_str = (flags & CORM_FLAG_UNIQUE) ? "UNIQUE " : "";
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    corm_err_t sb_err = corm_strbuf_appendf(&sql, "CREATE %sINDEX ", unique_str);
+    if (sb_err == CORM_OK) {
+        sb_err = corm_append_quoted_ident(&sql, CORM_BACKEND_MYSQL, name);
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_strbuf_append(&sql, " ON ");
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_append_quoted_ident(&sql, CORM_BACKEND_MYSQL, table);
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_strbuf_append(&sql, "(");
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_append_quoted_ident(&sql, CORM_BACKEND_MYSQL, column);
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_strbuf_append(&sql, ")");
+    }
+    if (sb_err != CORM_OK) {
+        corm_strbuf_free(&sql);
+        return sb_err;
+    }
+
+    corm_err_t err = mysql_exec(db, corm_strbuf_cstr(&sql), NULL, 0);
+    corm_strbuf_free(&sql);
+    return err;
+}
+
+static corm_err_t
+mysql_drop_index(corm_t* db, const char* table, const char* name)
+{
+    if (!db || !db->conn || !name) {
+        return CORM_ERR_NULL;
+    }
+    if (!corm_is_simple_identifier(name) || (table && !corm_is_simple_identifier(table))) {
+        return CORM_ERR_TYPE;
+    }
+
+    char*       tbl_copy = NULL;
+    const char* target_tbl = table;
+    if (!target_tbl) {
+        corm_value_t   param = {.type = CORM_STRING, .is_null = false, .v.s = (char*)name};
+        corm_result_t* res = NULL;
+        corm_err_t     qerr =
+            corm_mysql_query(db,
+                             "SELECT TABLE_NAME FROM information_schema.STATISTICS "
+                             "WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME = ? LIMIT 1",
+                             &param,
+                             1,
+                             &res);
+        if (qerr != CORM_OK) {
+            corm_result_release(res);
+            return qerr;
+        }
+        if (!res || res->row_count == 0) {
+            corm_result_release(res);
+            return CORM_ERR_NOTFOUND;
+        }
+        const char* tbl_s = corm_result_string(res, 0, 0);
+        tbl_copy = tbl_s ? corm_strdup(tbl_s) : NULL;
+        corm_result_release(res);
+        if (!tbl_copy) {
+            return CORM_ERR_NOMEM;
+        }
+        if (!corm_is_simple_identifier(tbl_copy)) {
+            corm_free(tbl_copy);
+            return CORM_ERR_TYPE;
+        }
+        target_tbl = tbl_copy;
+    }
+
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    corm_err_t sb_err = corm_strbuf_append(&sql, "DROP INDEX ");
+    if (sb_err == CORM_OK) {
+        sb_err = corm_append_quoted_ident(&sql, CORM_BACKEND_MYSQL, name);
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_strbuf_append(&sql, " ON ");
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_append_quoted_ident(&sql, CORM_BACKEND_MYSQL, target_tbl);
+    }
+    corm_free(tbl_copy);
+    if (sb_err != CORM_OK) {
+        corm_strbuf_free(&sql);
+        return sb_err;
+    }
+
+    corm_err_t err = mysql_exec(db, corm_strbuf_cstr(&sql), NULL, 0);
+    corm_strbuf_free(&sql);
+    if (err != CORM_OK && db->os_errno == 1091) { /* ER_CANT_DROP_FIELD_OR_KEY */
+        return CORM_ERR_NOTFOUND;
+    }
+    return err;
+}
+
 static corm_backend_t mysql_backend = {
     .name = "mysql",
     .type = CORM_BACKEND_MYSQL,
@@ -1780,6 +1929,8 @@ static corm_backend_t mysql_backend = {
     .advisory_lock = mysql_advisory_lock,
     .advisory_unlock = mysql_advisory_unlock,
     .exec2 = mysql_exec2,
+    .create_index = mysql_create_index,
+    .drop_index = mysql_drop_index,
 };
 
 __attribute__((constructor)) static void

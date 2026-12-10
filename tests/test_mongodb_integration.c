@@ -63,8 +63,9 @@ run_mongo_core_suite(void)
     assert(corm_auto_migrate(db, models, 1) == CORM_OK);
 
     /* Raw SQL should cleanly return CORM_ERR_UNSUPPORTED (exec2 must also be present) */
-    assert(db->backend->exec2 != NULL);
-    assert(db->backend->exec2(db, "SELECT 1", NULL, 0, NULL, NULL) == CORM_ERR_UNSUPPORTED);
+    const corm_backend_t* mbe = corm_get_backend(CORM_BACKEND_MONGODB);
+    assert(mbe != NULL && mbe->exec2 != NULL);
+    assert(mbe->exec2(db, "SELECT 1", NULL, 0, NULL, NULL) == CORM_ERR_UNSUPPORTED);
     assert(corm_exec(db, "SELECT 1") == CORM_ERR_UNSUPPORTED);
     assert(corm_raw(db, "SELECT 1", NULL) == CORM_ERR_UNSUPPORTED);
 
@@ -72,8 +73,8 @@ run_mongo_core_suite(void)
     assert(corm_create_index(db, "corm_integ_items", "score", "idx_integ_score", 0) == CORM_OK);
     corm_index_info_t* idxs = NULL;
     int                idx_cnt = 0;
-    assert(db->backend->describe_indexes != NULL);
-    assert(db->backend->describe_indexes(db, "corm_integ_items", &idxs, &idx_cnt) == CORM_OK);
+    assert(mbe->describe_indexes != NULL);
+    assert(mbe->describe_indexes(db, "corm_integ_items", &idxs, &idx_cnt) == CORM_OK);
     int found_custom = 0, found_model_idx = 0;
     for (int i = 0; i < idx_cnt; i++) {
         if (idxs[i].name && strcmp(idxs[i].name, "idx_integ_score") == 0) {
@@ -90,17 +91,17 @@ run_mongo_core_suite(void)
     assert(corm_drop_index(db, "idx_integ_score") == CORM_ERR_NOTFOUND);
 
     /* Advisory lock mutual exclusion & unlock */
-    assert(db->backend->advisory_lock != NULL && db->backend->advisory_unlock != NULL);
-    assert(db->backend->advisory_lock(db, 0x434F524D) == CORM_OK);
+    assert(mbe->advisory_lock != NULL && mbe->advisory_unlock != NULL);
+    assert(mbe->advisory_lock(db, 0x434F524D) == CORM_OK);
     corm_config_t lock_cfg = CORM_DEFAULT_CONFIG;
     lock_cfg.timeout_ms = 200;
     corm_t* db2 = NULL;
     assert(corm_open_with_config(uri, lock_cfg, &db2) == CORM_OK && db2 != NULL);
-    assert(db2->backend->advisory_lock(db2, 0x434F524D) == CORM_ERR_LOCK);
-    assert(db->backend->advisory_unlock(db, 0x434F524D) == CORM_OK);
-    assert(db->backend->advisory_unlock(db, 0x434F524D) == CORM_ERR_LOCK);
-    assert(db2->backend->advisory_lock(db2, 0x434F524D) == CORM_OK);
-    assert(db2->backend->advisory_unlock(db2, 0x434F524D) == CORM_OK);
+    assert(mbe->advisory_lock(db2, 0x434F524D) == CORM_ERR_LOCK);
+    assert(mbe->advisory_unlock(db, 0x434F524D) == CORM_OK);
+    assert(mbe->advisory_unlock(db, 0x434F524D) == CORM_ERR_LOCK);
+    assert(mbe->advisory_lock(db2, 0x434F524D) == CORM_OK);
+    assert(mbe->advisory_unlock(db2, 0x434F524D) == CORM_OK);
     assert(corm_close(db2) == CORM_OK);
 
     /* Create single record with autoinc sequence */
