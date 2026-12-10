@@ -473,6 +473,20 @@ typedef struct corm_redis_dsn {
 corm_err_t corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out);
 corm_err_t corm_redis_format_key(const char* kind, const char* key, char* out, size_t out_sz);
 
+typedef struct corm_redis_cb {
+    int     consecutive_failures;
+    int64_t open_until_ms;
+    int64_t current_backoff_ms;
+    int     failure_threshold;
+    int64_t min_backoff_ms;
+    int64_t max_backoff_ms;
+} corm_redis_cb_t;
+
+void corm_redis_cb_init(corm_redis_cb_t* cb);
+bool corm_redis_cb_allow(const corm_redis_cb_t* cb, int64_t now_ms);
+void corm_redis_cb_on_success(corm_redis_cb_t* cb);
+void corm_redis_cb_on_failure(corm_redis_cb_t* cb, int64_t now_ms);
+
 void corm_cache_memory_set_limits(corm_cache_t* cache, size_t max_entries, size_t max_bytes);
 
 corm_err_t corm_pg_build_conninfo(

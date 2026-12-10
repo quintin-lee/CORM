@@ -911,6 +911,40 @@ test_prod16_redis_dsn_timeouts_and_percent_decode(void)
     printf("PASS\n");
 }
 
+static void
+test_prod17_redis_circuit_breaker_backoff(void)
+{
+    printf("  TEST: [PROD-17] Redis circuit breaker & exponential backoff ... ");
+
+    corm_redis_cb_t cb;
+    corm_redis_cb_init(&cb);
+    assert(corm_redis_cb_allow(&cb, 1000) == true);
+
+    /* First 2 failures keep circuit closed (< threshold 3) */
+    corm_redis_cb_on_failure(&cb, 1000);
+    assert(corm_redis_cb_allow(&cb, 1000) == true);
+    corm_redis_cb_on_failure(&cb, 1010);
+    assert(corm_redis_cb_allow(&cb, 1010) == true);
+
+    /* 3rd failure opens circuit for min_backoff_ms (50ms -> 1070) */
+    corm_redis_cb_on_failure(&cb, 1020);
+    assert(corm_redis_cb_allow(&cb, 1020) == false);
+    assert(corm_redis_cb_allow(&cb, 1069) == false);
+    assert(corm_redis_cb_allow(&cb, 1070) == true);
+
+    /* Half-open failure doubles backoff to 100ms (1070 -> 1170) */
+    corm_redis_cb_on_failure(&cb, 1070);
+    assert(corm_redis_cb_allow(&cb, 1169) == false);
+    assert(corm_redis_cb_allow(&cb, 1170) == true);
+
+    /* Success resets circuit breaker */
+    corm_redis_cb_on_success(&cb);
+    assert(cb.consecutive_failures == 0);
+    assert(corm_redis_cb_allow(&cb, 1170) == true);
+
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -926,6 +960,7 @@ main(void)
     test_prod14_cache_toctou_and_tx_guard();
     test_prod15_isolation_lru_ver_and_fail_closed();
     test_prod16_redis_dsn_timeouts_and_percent_decode();
+    test_prod17_redis_circuit_breaker_backoff();
     printf("\nAll cache & lock tests passed!\n");
     return 0;
 }

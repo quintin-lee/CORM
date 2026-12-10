@@ -185,6 +185,67 @@ corm_redis_format_key(const char* kind, const char* key, char* out, size_t out_s
     return CORM_OK;
 }
 
+void
+corm_redis_cb_init(corm_redis_cb_t* cb)
+{
+    if (!cb) {
+        return;
+    }
+    cb->consecutive_failures = 0;
+    cb->open_until_ms = 0;
+    cb->current_backoff_ms = 0;
+    cb->failure_threshold = 3;
+    cb->min_backoff_ms = 50;
+    cb->max_backoff_ms = 5000;
+}
+
+bool
+corm_redis_cb_allow(const corm_redis_cb_t* cb, int64_t now_ms)
+{
+    if (!cb || cb->open_until_ms <= 0) {
+        return true;
+    }
+    return now_ms >= cb->open_until_ms;
+}
+
+void
+corm_redis_cb_on_success(corm_redis_cb_t* cb)
+{
+    if (!cb) {
+        return;
+    }
+    cb->consecutive_failures = 0;
+    cb->open_until_ms = 0;
+    cb->current_backoff_ms = 0;
+}
+
+void
+corm_redis_cb_on_failure(corm_redis_cb_t* cb, int64_t now_ms)
+{
+    if (!cb) {
+        return;
+    }
+    if (cb->failure_threshold <= 0) {
+        cb->failure_threshold = 3;
+    }
+    if (cb->min_backoff_ms <= 0) {
+        cb->min_backoff_ms = 50;
+    }
+    if (cb->max_backoff_ms < cb->min_backoff_ms) {
+        cb->max_backoff_ms = cb->min_backoff_ms;
+    }
+    cb->consecutive_failures++;
+    if (cb->consecutive_failures >= cb->failure_threshold) {
+        int64_t next_bo =
+            (cb->current_backoff_ms <= 0) ? cb->min_backoff_ms : cb->current_backoff_ms * 2;
+        if (next_bo > cb->max_backoff_ms || next_bo < 0) {
+            next_bo = cb->max_backoff_ms;
+        }
+        cb->current_backoff_ms = next_bo;
+        cb->open_until_ms = now_ms + next_bo;
+    }
+}
+
 #ifdef CORM_HAVE_REDIS
 #include <hiredis/hiredis.h>
 #ifdef CORM_HAVE_REDIS_SSL
@@ -192,25 +253,61 @@ corm_redis_format_key(const char* kind, const char* key, char* out, size_t out_s
 #endif
 #include <sys/time.h>
 
-typedef struct {
-    pthread_mutex_t mu;
-    redisContext*   ctx;
+#define REDIS_POOL_MAX_CONNS 8
+
+typedef struct redis_conn {
+    redisContext* ctx;
 #ifdef CORM_HAVE_REDIS_SSL
     redisSSLContext* ssl_ctx;
 #endif
-    char host[256];
-    int  port;
-    char user[128];
-    char pass[128];
-    int  db_index;
-    bool use_tls;
-    int  connect_timeout_ms;
-    int  io_timeout_ms;
-    char tls_ca_cert[256];
-    char tls_cert[256];
-    char tls_key[256];
-    char tls_sni[256];
+    struct redis_conn* next;
+} redis_conn_t;
+
+typedef struct {
+    pthread_mutex_t mu;
+    redis_conn_t*   idle_head;
+    int             idle_count;
+    corm_redis_cb_t cb;
+    char            host[256];
+    int             port;
+    char            user[128];
+    char            pass[128];
+    int             db_index;
+    bool            use_tls;
+    int             connect_timeout_ms;
+    int             io_timeout_ms;
+    char            tls_ca_cert[256];
+    char            tls_cert[256];
+    char            tls_key[256];
+    char            tls_sni[256];
 } redis_cache_impl_t;
+
+static int64_t
+redis_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
+}
+
+static void
+redis_conn_free(redis_conn_t* conn)
+{
+    if (!conn) {
+        return;
+    }
+    if (conn->ctx) {
+        redisFree(conn->ctx);
+        conn->ctx = NULL;
+    }
+#ifdef CORM_HAVE_REDIS_SSL
+    if (conn->ssl_ctx) {
+        redisFreeSSLContext(conn->ssl_ctx);
+        conn->ssl_ctx = NULL;
+    }
+#endif
+    corm_free(conn);
+}
 
 #ifdef CORM_HAVE_REDIS_SSL
 static pthread_once_t g_redis_ssl_once = PTHREAD_ONCE_INIT;
@@ -262,24 +359,26 @@ redis_parse_dsn(const char* dsn, redis_cache_impl_t* rc)
 }
 
 static void
-redis_disconnect_locked(redis_cache_impl_t* rc)
+redis_disconnect_all_locked(redis_cache_impl_t* rc)
 {
-    if (rc && rc->ctx) {
-        redisFree(rc->ctx);
-        rc->ctx = NULL;
+    if (!rc) {
+        return;
     }
-#ifdef CORM_HAVE_REDIS_SSL
-    if (rc && rc->ssl_ctx) {
-        redisFreeSSLContext(rc->ssl_ctx);
-        rc->ssl_ctx = NULL;
+    while (rc->idle_head) {
+        redis_conn_t* c = rc->idle_head;
+        rc->idle_head = c->next;
+        redis_conn_free(c);
     }
-#endif
+    rc->idle_count = 0;
 }
 
 static corm_err_t
-redis_connect_ctx(redis_cache_impl_t* rc)
+redis_conn_connect(const redis_cache_impl_t* rc, redis_conn_t** out_conn)
 {
-    redis_disconnect_locked(rc);
+    redis_conn_t* conn = (redis_conn_t*)corm_calloc(1, sizeof(redis_conn_t));
+    if (!conn) {
+        return CORM_ERR_NOMEM;
+    }
     struct timeval conn_tv = ms_to_timeval(rc->connect_timeout_ms);
     struct timeval io_tv = ms_to_timeval(rc->io_timeout_ms);
     redisContext*  ctx = redisConnectWithTimeout(rc->host, rc->port, conn_tv);
@@ -287,12 +386,15 @@ redis_connect_ctx(redis_cache_impl_t* rc)
         if (ctx) {
             redisFree(ctx);
         }
+        corm_free(conn);
         return CORM_ERR_CONN;
     }
     if (redisSetTimeout(ctx, io_tv) != REDIS_OK) {
         redisFree(ctx);
+        corm_free(conn);
         return CORM_ERR_CONN;
     }
+    conn->ctx = ctx;
 
 #ifdef CORM_HAVE_REDIS_SSL
     if (rc->use_tls) {
@@ -304,15 +406,14 @@ redis_connect_ctx(redis_cache_impl_t* rc)
         const char*          sni = rc->tls_sni[0] ? rc->tls_sni : rc->host;
         redisSSLContext*     ssl_ctx = redisCreateSSLContext(ca, NULL, cert, key, sni, &ssl_err);
         if (!ssl_ctx) {
-            redisFree(ctx);
+            redis_conn_free(conn);
             return CORM_ERR_CONN;
         }
+        conn->ssl_ctx = ssl_ctx;
         if (redisInitiateSSLWithContext(ctx, ssl_ctx) != REDIS_OK) {
-            redisFreeSSLContext(ssl_ctx);
-            redisFree(ctx);
+            redis_conn_free(conn);
             return CORM_ERR_CONN;
         }
-        rc->ssl_ctx = ssl_ctx;
     }
 #endif
 
@@ -322,14 +423,12 @@ redis_connect_ctx(redis_cache_impl_t* rc)
         int          auth_argc = rc->user[0] ? 3 : 2;
         redisReply*  r = (redisReply*)redisCommandArgv(ctx, auth_argc, auth_argv, auth_lens);
         if (!r) {
-            redisFree(ctx);
-            redis_disconnect_locked(rc);
+            redis_conn_free(conn);
             return CORM_ERR_CONN;
         }
         if (r->type == REDIS_REPLY_ERROR) {
             freeReplyObject(r);
-            redisFree(ctx);
-            redis_disconnect_locked(rc);
+            redis_conn_free(conn);
             return CORM_ERR_AUTH;
         }
         freeReplyObject(r);
@@ -341,18 +440,69 @@ redis_connect_ctx(redis_cache_impl_t* rc)
             if (r) {
                 freeReplyObject(r);
             }
-            redisFree(ctx);
-            redis_disconnect_locked(rc);
+            redis_conn_free(conn);
             return CORM_ERR_CONN;
         }
         freeReplyObject(r);
     }
 
-    rc->ctx = ctx;
+    *out_conn = conn;
     return CORM_OK;
 }
 
-/* Executes an argv command under rc->mu; allows single reconnect only for idempotent ops. */
+static corm_err_t
+redis_pool_checkout(redis_cache_impl_t* rc, redis_conn_t** out_conn)
+{
+    int64_t now_ms = redis_now_ms();
+    pthread_mutex_lock(&rc->mu);
+    if (!corm_redis_cb_allow(&rc->cb, now_ms)) {
+        pthread_mutex_unlock(&rc->mu);
+        return CORM_ERR_BACKEND;
+    }
+    redis_conn_t* conn = rc->idle_head;
+    if (conn) {
+        rc->idle_head = conn->next;
+        conn->next = NULL;
+        rc->idle_count--;
+    }
+    pthread_mutex_unlock(&rc->mu);
+
+    if (conn) {
+        *out_conn = conn;
+        return CORM_OK;
+    }
+    corm_err_t cerr = redis_conn_connect(rc, &conn);
+    if (cerr != CORM_OK) {
+        pthread_mutex_lock(&rc->mu);
+        corm_redis_cb_on_failure(&rc->cb, redis_now_ms());
+        pthread_mutex_unlock(&rc->mu);
+        return cerr;
+    }
+    *out_conn = conn;
+    return CORM_OK;
+}
+
+static void
+redis_pool_checkin(redis_cache_impl_t* rc, redis_conn_t* conn)
+{
+    if (!conn) {
+        return;
+    }
+    pthread_mutex_lock(&rc->mu);
+    corm_redis_cb_on_success(&rc->cb);
+    bool keep = (rc->idle_count < REDIS_POOL_MAX_CONNS);
+    if (keep) {
+        conn->next = rc->idle_head;
+        rc->idle_head = conn;
+        rc->idle_count++;
+    }
+    pthread_mutex_unlock(&rc->mu);
+    if (!keep) {
+        redis_conn_free(conn);
+    }
+}
+
+/* Executes an argv command outside rc->mu using pooled connections & circuit breaker. */
 static redisReply*
 redis_exec_argv(redis_cache_impl_t* rc,
                 int                 argc,
@@ -366,40 +516,32 @@ redis_exec_argv(redis_cache_impl_t* rc,
     }
     int max_attempts = allow_retry ? 2 : 1;
     for (int attempt = 0; attempt < max_attempts; attempt++) {
-        if (!rc->ctx) {
-            corm_err_t cerr = redis_connect_ctx(rc);
-            if (cerr != CORM_OK) {
-                if (out_err) {
-                    *out_err = cerr;
-                }
-                return NULL;
-            }
-        }
-        redisReply* reply = (redisReply*)redisCommandArgv(rc->ctx, argc, argv, argvlen);
-        if (reply) {
-            if (rc->ctx->err != 0) {
-                freeReplyObject(reply);
-                redis_disconnect_locked(rc);
-                if (out_err) {
-                    *out_err = CORM_ERR_CONN;
-                }
-                return NULL;
-            }
-            return reply;
-        }
-        int err = rc->ctx ? rc->ctx->err : 0;
-        redis_disconnect_locked(rc);
-        if (allow_retry && attempt == 0 &&
-            (err == REDIS_ERR_IO || err == REDIS_ERR_EOF || err == 0)) {
-            corm_err_t rerr = redis_connect_ctx(rc);
-            if (rerr == CORM_OK) {
-                continue;
-            }
+        redis_conn_t* conn = NULL;
+        corm_err_t    cerr = redis_pool_checkout(rc, &conn);
+        if (cerr != CORM_OK) {
             if (out_err) {
-                *out_err = rerr;
+                *out_err = cerr;
             }
             return NULL;
         }
+        redisReply* reply = (redisReply*)redisCommandArgv(conn->ctx, argc, argv, argvlen);
+        if (reply && conn->ctx->err == 0) {
+            redis_pool_checkin(rc, conn);
+            return reply;
+        }
+        if (reply) {
+            freeReplyObject(reply);
+        }
+        int err = conn->ctx ? conn->ctx->err : 0;
+        redis_conn_free(conn);
+
+        if (allow_retry && attempt == 0 &&
+            (err == REDIS_ERR_IO || err == REDIS_ERR_EOF || err == 0)) {
+            continue;
+        }
+        pthread_mutex_lock(&rc->mu);
+        corm_redis_cb_on_failure(&rc->cb, redis_now_ms());
+        pthread_mutex_unlock(&rc->mu);
         if (out_err) {
             *out_err = CORM_ERR_CONN;
         }
@@ -420,27 +562,22 @@ rc_get(void* impl, const char* key, void** out_data, size_t* out_len)
     const char*  argv[2] = {"GET", rkey};
     const size_t lens[2] = {3, strlen(rkey)};
 
-    corm_err_t cerr = CORM_OK;
-    pthread_mutex_lock(&rc->mu);
+    corm_err_t  cerr = CORM_OK;
     redisReply* r = redis_exec_argv(rc, 2, argv, lens, true, &cerr);
     if (!r) {
-        pthread_mutex_unlock(&rc->mu);
         return cerr != CORM_OK ? cerr : CORM_ERR_CONN;
     }
     if (r->type == REDIS_REPLY_NIL) {
         freeReplyObject(r);
-        pthread_mutex_unlock(&rc->mu);
         return CORM_ERR_NOTFOUND;
     }
     if (r->type != REDIS_REPLY_STRING) {
         freeReplyObject(r);
-        pthread_mutex_unlock(&rc->mu);
         return CORM_ERR_BACKEND;
     }
     void* copy = corm_malloc(r->len > 0 ? r->len : 1);
     if (!copy) {
         freeReplyObject(r);
-        pthread_mutex_unlock(&rc->mu);
         return CORM_ERR_NOMEM;
     }
     if (r->len > 0) {
@@ -449,7 +586,6 @@ rc_get(void* impl, const char* key, void** out_data, size_t* out_len)
     *out_data = copy;
     *out_len = r->len;
     freeReplyObject(r);
-    pthread_mutex_unlock(&rc->mu);
     return CORM_OK;
 }
 
@@ -483,16 +619,13 @@ rc_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_ms
         argc = 5;
     }
 
-    corm_err_t cerr = CORM_OK;
-    pthread_mutex_lock(&rc->mu);
-    redisReply* r = redis_exec_argv(rc, argc, argv, lens, true, &cerr);
+    corm_err_t  cerr = CORM_OK;
+    redisReply* r = redis_exec_argv(rc, argc, argv, lens, false, &cerr);
     if (!r) {
-        pthread_mutex_unlock(&rc->mu);
         return cerr != CORM_OK ? cerr : CORM_ERR_CONN;
     }
     bool ok = (r->type == REDIS_REPLY_STATUS && r->str && strcmp(r->str, "OK") == 0);
     freeReplyObject(r);
-    pthread_mutex_unlock(&rc->mu);
     return ok ? CORM_OK : CORM_ERR_BACKEND;
 }
 
@@ -508,16 +641,13 @@ rc_del(void* impl, const char* key)
     const char*  argv[2] = {"DEL", rkey};
     const size_t lens[2] = {3, strlen(rkey)};
 
-    corm_err_t cerr = CORM_OK;
-    pthread_mutex_lock(&rc->mu);
-    redisReply* r = redis_exec_argv(rc, 2, argv, lens, true, &cerr);
+    corm_err_t  cerr = CORM_OK;
+    redisReply* r = redis_exec_argv(rc, 2, argv, lens, false, &cerr);
     if (!r) {
-        pthread_mutex_unlock(&rc->mu);
         return cerr != CORM_OK ? cerr : CORM_ERR_CONN;
     }
     bool ok = (r->type != REDIS_REPLY_ERROR);
     freeReplyObject(r);
-    pthread_mutex_unlock(&rc->mu);
     return ok ? CORM_OK : CORM_ERR_BACKEND;
 }
 
@@ -534,23 +664,19 @@ rc_incr(void* impl, const char* key, int64_t* out_val)
     const size_t lens[2] = {4, strlen(rkey)};
 
     corm_err_t cerr = CORM_OK;
-    pthread_mutex_lock(&rc->mu);
     /* Non-idempotent INCR must never auto-retry on transport error */
     redisReply* r = redis_exec_argv(rc, 2, argv, lens, false, &cerr);
     if (!r) {
-        pthread_mutex_unlock(&rc->mu);
         return cerr != CORM_OK ? cerr : CORM_ERR_CONN;
     }
     if (r->type != REDIS_REPLY_INTEGER) {
         freeReplyObject(r);
-        pthread_mutex_unlock(&rc->mu);
         return CORM_ERR_BACKEND;
     }
     if (out_val) {
         *out_val = (int64_t)r->integer;
     }
     freeReplyObject(r);
-    pthread_mutex_unlock(&rc->mu);
     return CORM_OK;
 }
 
@@ -569,11 +695,9 @@ rc_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
     const size_t lens[6] = {3, strlen(rkey), strlen(token), 2, 2, strlen(px_buf)};
 
     corm_err_t cerr = CORM_OK;
-    pthread_mutex_lock(&rc->mu);
     /* Non-idempotent SET NX PX must never auto-retry on transport error */
     redisReply* r = redis_exec_argv(rc, 6, argv, lens, false, &cerr);
     if (!r) {
-        pthread_mutex_unlock(&rc->mu);
         return cerr != CORM_OK ? cerr : CORM_ERR_CONN;
     }
     corm_err_t res = CORM_ERR_BACKEND;
@@ -583,7 +707,6 @@ rc_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
         res = CORM_ERR_LOCK;
     }
     freeReplyObject(r);
-    pthread_mutex_unlock(&rc->mu);
     return res;
 }
 
@@ -601,16 +724,16 @@ rc_lock_release(void* impl, const char* key, const char* token)
     const char*  argv[5] = {"EVAL", lua, "1", rkey, token};
     const size_t lens[5] = {4, strlen(lua), 1, strlen(rkey), strlen(token)};
 
-    corm_err_t cerr = CORM_OK;
-    pthread_mutex_lock(&rc->mu);
+    corm_err_t  cerr = CORM_OK;
     redisReply* r = redis_exec_argv(rc, 5, argv, lens, false, &cerr);
     if (!r) {
-        pthread_mutex_unlock(&rc->mu);
         return cerr != CORM_OK ? cerr : CORM_ERR_CONN;
     }
-    corm_err_t res = (r->type == REDIS_REPLY_INTEGER && r->integer == 1) ? CORM_OK : CORM_ERR_LOCK;
+    corm_err_t res = CORM_ERR_BACKEND;
+    if (r->type == REDIS_REPLY_INTEGER) {
+        res = (r->integer == 1) ? CORM_OK : CORM_ERR_LOCK;
+    }
     freeReplyObject(r);
-    pthread_mutex_unlock(&rc->mu);
     return res;
 }
 
@@ -630,16 +753,16 @@ rc_lock_renew(void* impl, const char* key, const char* token, int64_t ttl_ms)
     const char*  argv[6] = {"EVAL", lua, "1", rkey, token, px_buf};
     const size_t lens[6] = {4, strlen(lua), 1, strlen(rkey), strlen(token), strlen(px_buf)};
 
-    corm_err_t cerr = CORM_OK;
-    pthread_mutex_lock(&rc->mu);
+    corm_err_t  cerr = CORM_OK;
     redisReply* r = redis_exec_argv(rc, 6, argv, lens, false, &cerr);
     if (!r) {
-        pthread_mutex_unlock(&rc->mu);
         return cerr != CORM_OK ? cerr : CORM_ERR_CONN;
     }
-    corm_err_t res = (r->type == REDIS_REPLY_INTEGER && r->integer == 1) ? CORM_OK : CORM_ERR_LOCK;
+    corm_err_t res = CORM_ERR_BACKEND;
+    if (r->type == REDIS_REPLY_INTEGER) {
+        res = (r->integer == 1) ? CORM_OK : CORM_ERR_LOCK;
+    }
     freeReplyObject(r);
-    pthread_mutex_unlock(&rc->mu);
     return res;
 }
 
@@ -650,17 +773,14 @@ rc_ping(void* impl)
     const char*         argv[1] = {"PING"};
     const size_t        lens[1] = {4};
 
-    corm_err_t cerr = CORM_OK;
-    pthread_mutex_lock(&rc->mu);
+    corm_err_t  cerr = CORM_OK;
     redisReply* r = redis_exec_argv(rc, 1, argv, lens, true, &cerr);
     if (!r) {
-        pthread_mutex_unlock(&rc->mu);
         return cerr != CORM_OK ? cerr : CORM_ERR_CONN;
     }
     bool ok = (r->type != REDIS_REPLY_ERROR);
     freeReplyObject(r);
-    pthread_mutex_unlock(&rc->mu);
-    return ok ? CORM_OK : CORM_ERR_CONN;
+    return ok ? CORM_OK : CORM_ERR_BACKEND;
 }
 
 static void
@@ -671,7 +791,7 @@ rc_close(void* impl)
         return;
     }
     pthread_mutex_lock(&rc->mu);
-    redis_disconnect_locked(rc);
+    redis_disconnect_all_locked(rc);
     pthread_mutex_unlock(&rc->mu);
     pthread_mutex_destroy(&rc->mu);
     corm_secure_zero(rc->user, sizeof(rc->user));
@@ -707,6 +827,7 @@ corm_cache_redis_open(const char* dsn, corm_cache_t** out)
         return CORM_ERR_NOMEM;
     }
     pthread_mutex_init(&rc->mu, NULL);
+    corm_redis_cb_init(&rc->cb);
 
     corm_err_t perr = redis_parse_dsn(dsn, rc);
     if (perr != CORM_OK) {
@@ -718,7 +839,8 @@ corm_cache_redis_open(const char* dsn, corm_cache_t** out)
         return perr;
     }
 
-    corm_err_t cerr = redis_connect_ctx(rc);
+    redis_conn_t* initial = NULL;
+    corm_err_t    cerr = redis_conn_connect(rc, &initial);
     if (cerr != CORM_OK) {
         pthread_mutex_destroy(&rc->mu);
         corm_secure_zero(rc->user, sizeof(rc->user));
@@ -727,6 +849,7 @@ corm_cache_redis_open(const char* dsn, corm_cache_t** out)
         corm_free(cache);
         return cerr;
     }
+    redis_pool_checkin(rc, initial);
 
     cache->name = "redis";
     cache->ops = &g_redis_cache_ops;
