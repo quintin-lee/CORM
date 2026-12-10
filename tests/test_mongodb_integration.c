@@ -1,6 +1,8 @@
 #include "corm_pub.h"
 #include <assert.h>
 #include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,8 +35,8 @@ static corm_model_t mongo_item_model = {
     .primary_key = &mongo_item_fields[0],
 };
 
-int
-main(void)
+static void
+run_mongo_core_suite(void)
 {
     printf("=== CORM MongoDB Integration Tests ===\n");
     const char* uri = getenv("MONGODB_URI");
@@ -176,6 +178,143 @@ main(void)
     corm_query_free(q);
 
     assert(corm_close(db) == CORM_OK);
+    printf("MongoDB core integration verification passed\n");
+}
+
+static void
+mongo_obs_logger(corm_log_level_t level, const char* sql, uint64_t elapsed_us, void* user_data)
+{
+    (void)level;
+    (void)sql;
+    (void)elapsed_us;
+    atomic_int* log_count = (atomic_int*)user_data;
+    if (log_count) {
+        atomic_fetch_add(log_count, 1);
+    }
+}
+
+typedef struct {
+    corm_pool_t* pool;
+    int          worker_id;
+    int          iters;
+    atomic_int*  log_count;
+    atomic_int*  failures;
+} mongo_worker_arg_t;
+
+static void*
+mongo_pool_worker(void* arg)
+{
+    mongo_worker_arg_t* w = (mongo_worker_arg_t*)arg;
+    for (int i = 0; i < w->iters; i++) {
+        corm_t* db = NULL;
+        if (corm_pool_acquire(w->pool, &db) != CORM_OK || !db) {
+            atomic_fetch_add(w->failures, 1);
+            continue;
+        }
+        corm_set_logger(db, mongo_obs_logger, w->log_count);
+
+        mongo_item_t rec = {
+            .category = "stress",
+            .score = (double)(w->worker_id * 100 + i),
+            .active = true,
+        };
+        snprintf(rec.code, sizeof(rec.code), "MC-%d-%d", w->worker_id, i);
+        snprintf(rec.name, sizeof(rec.name), "Worker %d Seq %d", w->worker_id, i);
+
+        int64_t new_id = 0;
+        if (corm_create_one(db, &mongo_item_model, &rec, &new_id) != CORM_OK || new_id <= 0) {
+            atomic_fetch_add(w->failures, 1);
+        } else {
+            corm_query_t* fq = corm_query_new(db, &mongo_item_model);
+            corm_query_where_expr(fq,
+                                  corm_expr_eq(corm_expr_column("code"), corm_expr_text(rec.code)));
+            corm_result_t* fres = NULL;
+            if (corm_find(fq, &fres) != CORM_OK || !fres || fres->row_count != 1) {
+                atomic_fetch_add(w->failures, 1);
+            }
+            corm_result_release(fres);
+            corm_query_free(fq);
+        }
+
+        corm_set_logger(db, NULL, NULL);
+        if (corm_pool_release(w->pool, db) != CORM_OK) {
+            atomic_fetch_add(w->failures, 1);
+        }
+    }
+    return NULL;
+}
+
+static void
+test_mongo_pool_concurrency(const char* uri)
+{
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    cfg.max_open_conns = 4;
+    cfg.max_idle_conns = 4;
+    cfg.timeout_ms = 5000;
+
+    corm_pool_t* pool = NULL;
+    assert(corm_pool_create(uri, cfg, &pool) == CORM_OK && pool != NULL);
+
+    corm_t* setup = NULL;
+    assert(corm_pool_acquire(pool, &setup) == CORM_OK);
+    corm_query_t* cq = corm_query_new(setup, &mongo_item_model);
+    corm_query_unscoped(cq);
+    assert(corm_delete(cq, NULL) == CORM_OK);
+    corm_query_free(cq);
+    assert(corm_pool_release(pool, setup) == CORM_OK);
+
+    atomic_int log_count = 0;
+    atomic_int failures = 0;
+    enum { N_THREADS = 6, N_ITERS = 20 };
+    pthread_t          threads[N_THREADS];
+    mongo_worker_arg_t args[N_THREADS];
+    for (int t = 0; t < N_THREADS; t++) {
+        args[t] = (mongo_worker_arg_t){.pool = pool,
+                                       .worker_id = t,
+                                       .iters = N_ITERS,
+                                       .log_count = &log_count,
+                                       .failures = &failures};
+        assert(pthread_create(&threads[t], NULL, mongo_pool_worker, &args[t]) == 0);
+    }
+    for (int t = 0; t < N_THREADS; t++) {
+        pthread_join(threads[t], NULL);
+    }
+
+    corm_pool_stats_t stats = {0};
+    corm_pool_get_stats(pool, &stats);
+    assert(atomic_load(&failures) == 0);
+    assert(atomic_load(&log_count) >= N_THREADS * N_ITERS * 2);
+    assert(stats.active == 0 && stats.waiters == 0 && stats.total <= 4 && stats.idle <= 4);
+
+    corm_t* chk = NULL;
+    assert(corm_pool_acquire(pool, &chk) == CORM_OK);
+    corm_query_t* cntq = corm_query_new(chk, &mongo_item_model);
+    int64_t       total_docs = 0;
+    assert(corm_query_count(cntq, &total_docs) == CORM_OK);
+    assert(total_docs == N_THREADS * N_ITERS);
+    corm_query_free(cntq);
+
+    corm_query_t* delq = corm_query_new(chk, &mongo_item_model);
+    corm_query_unscoped(delq);
+    int deleted = 0;
+    assert(corm_delete(delq, &deleted) == CORM_OK && deleted == N_THREADS * N_ITERS);
+    corm_query_free(delq);
+    assert(corm_pool_release(pool, chk) == CORM_OK);
+    assert(corm_pool_destroy(pool) == CORM_OK);
+    printf("MongoDB pool concurrency & observability passed (%lld docs, logs=%d)\n",
+           (long long)total_docs,
+           atomic_load(&log_count));
+}
+
+int
+main(void)
+{
+    run_mongo_core_suite();
+    const char* uri = getenv("MONGODB_URI");
+    if (!uri || !uri[0]) {
+        uri = "mongodb://127.0.0.1:27017/corm_test";
+    }
+    test_mongo_pool_concurrency(uri);
     printf("MongoDB integration verification passed (all checks OK)\n");
     return 0;
 }

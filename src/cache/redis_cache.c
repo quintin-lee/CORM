@@ -507,7 +507,7 @@ redis_conn_connect(const redis_cache_impl_t* rc, redis_conn_t** out_conn)
 }
 
 static corm_err_t
-redis_pool_checkout(redis_cache_impl_t* rc, redis_conn_t** out_conn)
+redis_pool_checkout(redis_cache_impl_t* rc, redis_conn_t** out_conn, bool fresh_only)
 {
     int64_t now_ms = redis_now_ms();
     pthread_mutex_lock(&rc->mu);
@@ -515,11 +515,14 @@ redis_pool_checkout(redis_cache_impl_t* rc, redis_conn_t** out_conn)
         pthread_mutex_unlock(&rc->mu);
         return CORM_ERR_BACKEND;
     }
-    redis_conn_t* conn = rc->idle_head;
-    if (conn) {
-        rc->idle_head = conn->next;
-        conn->next = NULL;
-        rc->idle_count--;
+    redis_conn_t* conn = NULL;
+    if (!fresh_only) {
+        conn = rc->idle_head;
+        if (conn) {
+            rc->idle_head = conn->next;
+            conn->next = NULL;
+            rc->idle_count--;
+        }
     }
     pthread_mutex_unlock(&rc->mu);
 
@@ -573,7 +576,7 @@ redis_exec_argv(redis_cache_impl_t* rc,
     int max_attempts = allow_retry ? 2 : 1;
     for (int attempt = 0; attempt < max_attempts; attempt++) {
         redis_conn_t* conn = NULL;
-        corm_err_t    cerr = redis_pool_checkout(rc, &conn);
+        corm_err_t    cerr = redis_pool_checkout(rc, &conn, attempt > 0);
         if (cerr != CORM_OK) {
             if (out_err) {
                 *out_err = cerr;

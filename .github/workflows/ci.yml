@@ -148,6 +148,8 @@ jobs:
             libmongoc-dev \
             libbson-dev \
             libhiredis-dev \
+            libssl-dev \
+            openssl \
             mysql-client \
             postgresql-client \
             redis-tools
@@ -172,6 +174,88 @@ jobs:
           done
           echo "Databases ready."
 
+      - name: Start TLS database services (MySQL, PostgreSQL & Redis)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/corm-tls
+          mkdir -p /tmp/corm-tls
+          cat > /tmp/corm-tls/san.cnf <<'EOF'
+          basicConstraints=CA:FALSE
+          keyUsage=digitalSignature,keyEncipherment
+          extendedKeyUsage=serverAuth
+          subjectAltName=IP:127.0.0.1,DNS:localhost
+          EOF
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+            -keyout /tmp/corm-tls/ca.key -out /tmp/corm-tls/ca.crt \
+            -subj "/CN=corm-test-ca" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+            -keyout /tmp/corm-tls/wrong-ca.key -out /tmp/corm-tls/wrong-ca.crt \
+            -subj "/CN=corm-wrong-ca" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign"
+          openssl req -newkey rsa:2048 -nodes \
+            -keyout /tmp/corm-tls/server.key -out /tmp/corm-tls/server.csr \
+            -subj "/CN=127.0.0.1"
+          openssl x509 -req -in /tmp/corm-tls/server.csr \
+            -CA /tmp/corm-tls/ca.crt -CAkey /tmp/corm-tls/ca.key -CAcreateserial \
+            -out /tmp/corm-tls/server.crt -days 2 -extfile /tmp/corm-tls/san.cnf
+          chmod 644 /tmp/corm-tls/*
+
+          docker rm -f corm-mysql-tls corm-pg-tls corm-redis-tls 2>/dev/null || true
+
+          docker run -d --name corm-mysql-tls -p 127.0.0.1:3307:3306 \
+            -e MYSQL_ROOT_PASSWORD=testpassword -e MYSQL_DATABASE=corm_test \
+            -v /tmp/corm-tls:/tls:ro --entrypoint bash mysql:8.0 \
+            -c 'mkdir -p /etc/mysql/tls && cp /tls/ca.crt /tls/server.crt /tls/server.key /etc/mysql/tls/ && chown -R mysql:mysql /etc/mysql/tls && chmod 600 /etc/mysql/tls/server.key && exec docker-entrypoint.sh mysqld --ssl-ca=/etc/mysql/tls/ca.crt --ssl-cert=/etc/mysql/tls/server.crt --ssl-key=/etc/mysql/tls/server.key --require-secure-transport=ON'
+
+          docker run -d --name corm-pg-tls -p 127.0.0.1:5433:5432 \
+            -e POSTGRES_PASSWORD=testpassword -e POSTGRES_USER=postgres -e POSTGRES_DB=postgres \
+            -v /tmp/corm-tls:/tls:ro --entrypoint bash postgres:15 \
+            -c 'mkdir -p /var/lib/postgresql/ssl && cp /tls/server.crt /tls/server.key /var/lib/postgresql/ssl/ && chown -R postgres:postgres /var/lib/postgresql/ssl && chmod 600 /var/lib/postgresql/ssl/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/ssl/server.crt -c ssl_key_file=/var/lib/postgresql/ssl/server.key'
+
+          docker run -d --name corm-redis-tls -p 127.0.0.1:6380:6380 \
+            -v /tmp/corm-tls:/tls:ro redis:7 \
+            redis-server --port 0 --tls-port 6380 --tls-cert-file /tls/server.crt --tls-key-file /tls/server.key --tls-ca-cert-file /tls/ca.crt --tls-auth-clients no
+
+          echo "Waiting for TLS MySQL..."
+          for i in $(seq 1 90); do
+            if mysql --ssl-mode=VERIFY_IDENTITY --ssl-ca=/tmp/corm-tls/ca.crt -h 127.0.0.1 -P 3307 -u root -ptestpassword -e 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            if [ "$i" -eq 90 ]; then
+              docker logs corm-mysql-tls || true
+              exit 1
+            fi
+            sleep 1
+          done
+
+          echo "Waiting for TLS PostgreSQL..."
+          for i in $(seq 1 90); do
+            if PGPASSWORD=testpassword psql "host=127.0.0.1 port=5433 user=postgres dbname=postgres sslmode=verify-full sslrootcert=/tmp/corm-tls/ca.crt" -c 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            if [ "$i" -eq 90 ]; then
+              docker logs corm-pg-tls || true
+              exit 1
+            fi
+            sleep 1
+          done
+
+          echo "Waiting for TLS Redis..."
+          for i in $(seq 1 60); do
+            if redis-cli --tls --cacert /tmp/corm-tls/ca.crt -h 127.0.0.1 -p 6380 ping 2>/dev/null | grep -q PONG; then
+              break
+            fi
+            if [ "$i" -eq 60 ]; then
+              docker logs corm-redis-tls || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "TLS services ready."
+
       - name: Configure CMake (with MySQL, PostgreSQL, MongoDB & Redis)
         run: >
           cmake -B build
@@ -193,6 +277,13 @@ jobs:
           POSTGRES_PASSWORD: testpassword
           MONGODB_URI: mongodb://127.0.0.1:27017/corm_test
           REDIS_URI: redis://127.0.0.1:6379/0
+          MYSQL_TLS_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/ca.crt
+          MYSQL_TLS_BAD_CA_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/wrong-ca.crt
+          MYSQL_TLS_PLAINTEXT_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=disabled
+          POSTGRES_TLS_DSN: postgres://postgres:testpassword@127.0.0.1:5433/postgres?sslmode=verify-full&sslrootcert=/tmp/corm-tls/ca.crt
+          POSTGRES_TLS_BAD_CA_DSN: postgres://postgres:testpassword@127.0.0.1:5433/postgres?sslmode=verify-full&sslrootcert=/tmp/corm-tls/wrong-ca.crt
+          REDIS_TLS_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/ca.crt
+          REDIS_TLS_BAD_CA_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/wrong-ca.crt
         run: |
           for bin in test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration; do
             if [ ! -f "./build/$bin" ]; then
@@ -201,3 +292,46 @@ jobs:
             fi
             "./build/$bin"
           done
+
+      - name: Configure & build integration tests (ASan + UBSan)
+        run: >
+          cmake -B build-san
+          -DCMAKE_C_COMPILER=clang
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCORM_WITH_SQLITE3=ON
+          -DCORM_WITH_MYSQL=ON
+          -DCORM_WITH_POSTGRES=ON
+          -DCORM_WITH_MONGODB=ON
+          -DCORM_WITH_REDIS=ON
+          -DCORM_BUILD_TESTS=ON
+          -DCORM_ENABLE_ASAN=ON
+          -DCORM_ENABLE_UBSAN=ON &&
+          cmake --build build-san
+          --target test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration
+          --parallel $(nproc)
+
+      - name: Run integration tests (ASan + UBSan)
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          MYSQL_ROOT_PASSWORD: testpassword
+          POSTGRES_PASSWORD: testpassword
+          MONGODB_URI: mongodb://127.0.0.1:27017/corm_test
+          REDIS_URI: redis://127.0.0.1:6379/0
+          MYSQL_TLS_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/ca.crt
+          MYSQL_TLS_BAD_CA_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/wrong-ca.crt
+          MYSQL_TLS_PLAINTEXT_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=disabled
+          POSTGRES_TLS_DSN: postgres://postgres:testpassword@127.0.0.1:5433/postgres?sslmode=verify-full&sslrootcert=/tmp/corm-tls/ca.crt
+          POSTGRES_TLS_BAD_CA_DSN: postgres://postgres:testpassword@127.0.0.1:5433/postgres?sslmode=verify-full&sslrootcert=/tmp/corm-tls/wrong-ca.crt
+          REDIS_TLS_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/ca.crt
+          REDIS_TLS_BAD_CA_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/wrong-ca.crt
+        run: |
+          for bin in test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration; do
+            "./build-san/$bin"
+          done
+
+      - name: Cleanup TLS services
+        if: always()
+        run: |
+          docker rm -f corm-mysql-tls corm-pg-tls corm-redis-tls 2>/dev/null || true
+          rm -rf /tmp/corm-tls
