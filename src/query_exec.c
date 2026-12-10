@@ -157,7 +157,7 @@ corm_find(corm_query_t* q, corm_result_t** out)
     }
 
     /* ── Preload relations (batch IN-clause — avoids N+1) ── */
-    if (err == CORM_OK && *out && q->preload_rel[0] && q->model->relations &&
+    if (err == CORM_OK && *out && q->preload_rel[0] && q->model && q->model->relations &&
         q->model->relation_count > 0 && q->db->backend->query != NULL) {
         corm_result_t* result = *out;
 
@@ -355,7 +355,7 @@ corm_find(corm_query_t* q, corm_result_t** out)
 corm_err_t
 corm_first(corm_query_t* q, void* record)
 {
-    if (!q || !record) {
+    if (!q || !q->model || !record) {
         return CORM_ERR_NULL;
     }
     corm_query_limit(q, 1);
@@ -365,13 +365,16 @@ corm_first(corm_query_t* q, void* record)
         corm_result_release(res);
         return err;
     }
-    if (!res || res->row_count == 0) {
+    if (!res || res->row_count == 0 || !res->rows || !res->rows[0] || !res->column_names) {
         corm_result_release(res);
         return CORM_ERR_NOTFOUND;
     }
 
     memset(record, 0, q->model->struct_size);
     for (int i = 0; i < res->column_count; i++) {
+        if (!res->column_names[i]) {
+            continue;
+        }
         corm_field_t* field = corm_find_field(q->model, res->column_names[i]);
         if (field) {
             corm_field_set_value(record, field, &res->rows[0][i]);
@@ -711,20 +714,25 @@ corm_find_all(corm_t* db, corm_model_t* model, const char* where, void* records,
     }
 
     /* Copy rows into records array */
-    if (res && records) {
+    if (res && records && res->rows && res->column_names && model->fields) {
         uint8_t* ptr = (uint8_t*)records;
         for (int r = 0; r < copy_count; r++) {
+            if (!res->rows[r]) {
+                ptr += model->struct_size;
+                continue;
+            }
             memset(ptr, 0, model->struct_size);
             for (int i = 0; i < model->field_count; i++) {
                 corm_field_t* f = &model->fields[i];
                 for (int j = 0; j < res->column_count; j++) {
-                    if (strcmp(res->column_names[j], f->name) == 0) {
+                    if (res->column_names[j] && f->name &&
+                        strcmp(res->column_names[j], f->name) == 0) {
                         corm_field_set_value(ptr, f, &res->rows[r][j]);
                         break;
                     }
                 }
             }
-            if (model && model->after_find) {
+            if (model->after_find) {
                 model->after_find(db, ptr);
             }
             ptr += model->struct_size;
@@ -739,6 +747,9 @@ corm_find_all(corm_t* db, corm_model_t* model, const char* where, void* records,
 corm_err_t
 corm_create_one(corm_t* db, corm_model_t* model, void* record, int64_t* insert_id)
 {
+    if (!db || !model || !record) {
+        return CORM_ERR_NULL;
+    }
     corm_query_t* q = corm_query_new(db, model);
     if (!q) {
         return CORM_ERR_NOMEM;
@@ -751,6 +762,9 @@ corm_create_one(corm_t* db, corm_model_t* model, void* record, int64_t* insert_i
 corm_err_t
 corm_find_one(corm_t* db, corm_model_t* model, const char* where, void* record)
 {
+    if (!db || !model || !record) {
+        return CORM_ERR_NULL;
+    }
     corm_query_t* q = corm_query_new(db, model);
     if (!q) {
         return CORM_ERR_NOMEM;
@@ -768,6 +782,9 @@ corm_count(corm_t* db, corm_model_t* model, const char* where, int* count)
 {
     if (count) {
         *count = 0;
+    }
+    if (!db || !model || !count) {
+        return CORM_ERR_NULL;
     }
     corm_query_t* q = corm_query_new(db, model);
     if (!q) {
@@ -878,13 +895,10 @@ corm_query_aggregate(corm_query_t* q, const char* func, const char* field, corm_
 corm_err_t
 corm_query_sum(corm_query_t* q, const char* field, double* out)
 {
-    if (!out) {
+    if (!q || !field || !out) {
         return CORM_ERR_NULL;
     }
-    if (q && q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
-        if (!field) {
-            return CORM_ERR_NULL;
-        }
+    if (q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
         if (!corm_is_valid_identifier(field)) {
             return CORM_ERR_TYPE;
         }
@@ -914,13 +928,10 @@ corm_query_sum(corm_query_t* q, const char* field, double* out)
 corm_err_t
 corm_query_avg(corm_query_t* q, const char* field, double* out)
 {
-    if (!out) {
+    if (!q || !field || !out) {
         return CORM_ERR_NULL;
     }
-    if (q && q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
-        if (!field) {
-            return CORM_ERR_NULL;
-        }
+    if (q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
         if (!corm_is_valid_identifier(field)) {
             return CORM_ERR_TYPE;
         }
@@ -950,13 +961,10 @@ corm_query_avg(corm_query_t* q, const char* field, double* out)
 corm_err_t
 corm_query_min(corm_query_t* q, const char* field, int64_t* out)
 {
-    if (!out) {
+    if (!q || !field || !out) {
         return CORM_ERR_NULL;
     }
-    if (q && q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
-        if (!field) {
-            return CORM_ERR_NULL;
-        }
+    if (q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
         if (!corm_is_valid_identifier(field)) {
             return CORM_ERR_TYPE;
         }
@@ -986,13 +994,10 @@ corm_query_min(corm_query_t* q, const char* field, int64_t* out)
 corm_err_t
 corm_query_max(corm_query_t* q, const char* field, int64_t* out)
 {
-    if (!out) {
+    if (!q || !field || !out) {
         return CORM_ERR_NULL;
     }
-    if (q && q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
-        if (!field) {
-            return CORM_ERR_NULL;
-        }
+    if (q->db && q->db->backend && q->db->backend->aggregate_query != NULL) {
         if (!corm_is_valid_identifier(field)) {
             return CORM_ERR_TYPE;
         }

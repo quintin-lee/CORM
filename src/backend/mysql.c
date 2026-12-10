@@ -400,6 +400,9 @@ cleanup:
 static corm_err_t
 corm_mysql_close(corm_t* db)
 {
+    if (!db) {
+        return CORM_ERR_NULL;
+    }
     MYSQL* handle = (MYSQL*)db->conn;
     if (handle) {
         mysql_close(handle);
@@ -411,6 +414,9 @@ corm_mysql_close(corm_t* db)
 static corm_err_t
 corm_mysql_ping(corm_t* db)
 {
+    if (!db) {
+        return CORM_ERR_NULL;
+    }
     MYSQL* handle = (MYSQL*)db->conn;
     if (!handle) {
         return CORM_ERR_BACKEND;
@@ -546,7 +552,13 @@ mysql_get_or_prepare_stmt(corm_t* db, MYSQL* handle, const char* sql, MYSQL_STMT
 static corm_err_t
 mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 {
+    if (!db || !sql) {
+        return CORM_ERR_NULL;
+    }
     MYSQL* handle = (MYSQL*)db->conn;
+    if (!handle) {
+        return CORM_ERR_BACKEND;
+    }
 
     if (param_count == 0) {
         if (mysql_query(handle, sql) != 0) {
@@ -960,7 +972,13 @@ static corm_err_t
 corm_mysql_query(
     corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out)
 {
+    if (!db || !sql || !out) {
+        return CORM_ERR_NULL;
+    }
     MYSQL* handle = (MYSQL*)db->conn;
+    if (!handle) {
+        return CORM_ERR_BACKEND;
+    }
 
     if (param_count == 0) {
         if (mysql_query(handle, sql) != 0) {
@@ -1053,12 +1071,12 @@ mysql_exec2(corm_t*       db,
 static corm_err_t
 mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, int* count)
 {
+    if (!db || !table_name || !out || !count) {
+        return CORM_ERR_NULL;
+    }
     MYSQL* handle = (MYSQL*)db->conn;
     if (!handle) {
         return CORM_ERR_BACKEND;
-    }
-    if (!table_name) {
-        return CORM_ERR_NULL;
     }
     if (!corm_is_valid_identifier(table_name)) {
         corm_set_err_msg(db, "invalid table identifier");
@@ -1127,12 +1145,12 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
 static corm_err_t
 mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out, int* count)
 {
+    if (!db || !table_name || !out || !count) {
+        return CORM_ERR_NULL;
+    }
     MYSQL* handle = (MYSQL*)db->conn;
     if (!handle) {
         return CORM_ERR_BACKEND;
-    }
-    if (!table_name || !out || !count) {
-        return CORM_ERR_NULL;
     }
     if (!corm_is_valid_identifier(table_name)) {
         corm_set_err_msg(db, "invalid table identifier");

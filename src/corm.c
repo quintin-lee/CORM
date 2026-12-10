@@ -123,6 +123,9 @@ corm_open(const char* dsn, corm_t** out)
 static corm_err_t
 corm_locked_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 {
+    if (!db || !db->backend_real || !db->backend_real->exec) {
+        return CORM_ERR_NULL;
+    }
     pthread_mutex_lock(&db->backend_lock);
     corm_err_t err = db->backend_real->exec(db, sql, params, param_count);
     pthread_mutex_unlock(&db->backend_lock);
@@ -137,6 +140,9 @@ corm_locked_exec2(corm_t*       db,
                   int64_t*      out_last_id,
                   int*          out_affected)
 {
+    if (!db || !db->backend_real || !db->backend_real->exec2) {
+        return CORM_ERR_NULL;
+    }
     pthread_mutex_lock(&db->backend_lock);
     corm_err_t err =
         db->backend_real->exec2(db, sql, params, param_count, out_last_id, out_affected);
@@ -148,6 +154,9 @@ static corm_err_t
 corm_locked_query(
     corm_t* db, const char* sql, corm_value_t* params, int param_count, struct corm_result** out)
 {
+    if (!db || !db->backend_real || !db->backend_real->query) {
+        return CORM_ERR_NULL;
+    }
     pthread_mutex_lock(&db->backend_lock);
     corm_err_t err = db->backend_real->query(db, sql, params, param_count, out);
     pthread_mutex_unlock(&db->backend_lock);
@@ -157,6 +166,9 @@ corm_locked_query(
 static corm_err_t
 corm_locked_ping(corm_t* db)
 {
+    if (!db || !db->backend_real || !db->backend_real->ping) {
+        return CORM_ERR_NULL;
+    }
     pthread_mutex_lock(&db->backend_lock);
     corm_err_t err = db->backend_real->ping(db);
     pthread_mutex_unlock(&db->backend_lock);
@@ -169,6 +181,9 @@ corm_locked_ping(corm_t* db)
 static int64_t
 corm_locked_last_id(corm_t* db)
 {
+    if (!db || !db->backend_real || !db->backend_real->last_insert_id) {
+        return 0;
+    }
     pthread_mutex_lock(&db->backend_lock);
     int64_t id = db->backend_real->last_insert_id(db);
     pthread_mutex_unlock(&db->backend_lock);
@@ -178,6 +193,9 @@ corm_locked_last_id(corm_t* db)
 static int
 corm_locked_affected(corm_t* db)
 {
+    if (!db || !db->backend_real || !db->backend_real->rows_affected) {
+        return 0;
+    }
     pthread_mutex_lock(&db->backend_lock);
     int n = db->backend_real->rows_affected(db);
     pthread_mutex_unlock(&db->backend_lock);
@@ -187,6 +205,9 @@ corm_locked_affected(corm_t* db)
 static corm_err_t
 corm_locked_find_query(corm_t* db, const struct corm_query* q, struct corm_result** out)
 {
+    if (!db || !db->backend_real || !db->backend_real->find_query) {
+        return CORM_ERR_NULL;
+    }
     pthread_mutex_lock(&db->backend_lock);
     corm_err_t err = db->backend_real->find_query(db, q, out);
     pthread_mutex_unlock(&db->backend_lock);
@@ -199,6 +220,9 @@ corm_locked_insert_record(corm_t*                  db,
                           const void*              record,
                           int64_t*                 out_insert_id)
 {
+    if (!db || !db->backend_real || !db->backend_real->insert_record) {
+        return CORM_ERR_NULL;
+    }
     pthread_mutex_lock(&db->backend_lock);
     corm_err_t err = db->backend_real->insert_record(db, model, record, out_insert_id);
     pthread_mutex_unlock(&db->backend_lock);
@@ -209,6 +233,9 @@ static corm_err_t
 corm_locked_insert_batch(
     corm_t* db, const struct corm_model* model, const void* records, int count, int* out_inserted)
 {
+    if (!db || !db->backend_real || !db->backend_real->insert_batch) {
+        return CORM_ERR_NULL;
+    }
     pthread_mutex_lock(&db->backend_lock);
     corm_err_t err = db->backend_real->insert_batch(db, model, records, count, out_inserted);
     pthread_mutex_unlock(&db->backend_lock);
@@ -218,6 +245,9 @@ corm_locked_insert_batch(
 static corm_err_t
 corm_locked_update_query(corm_t* db, const struct corm_query* q, int* out_affected)
 {
+    if (!db || !db->backend_real || !db->backend_real->update_query) {
+        return CORM_ERR_NULL;
+    }
     pthread_mutex_lock(&db->backend_lock);
     corm_err_t err = db->backend_real->update_query(db, q, out_affected);
     pthread_mutex_unlock(&db->backend_lock);
@@ -227,6 +257,9 @@ corm_locked_update_query(corm_t* db, const struct corm_query* q, int* out_affect
 static corm_err_t
 corm_locked_delete_query(corm_t* db, const struct corm_query* q, int* out_affected)
 {
+    if (!db || !db->backend_real || !db->backend_real->delete_query) {
+        return CORM_ERR_NULL;
+    }
     pthread_mutex_lock(&db->backend_lock);
     corm_err_t err = db->backend_real->delete_query(db, q, out_affected);
     pthread_mutex_unlock(&db->backend_lock);
@@ -240,6 +273,9 @@ corm_locked_aggregate_query(corm_t*                  db,
                             const char*              field,
                             corm_value_t*            out_val)
 {
+    if (!db || !db->backend_real || !db->backend_real->aggregate_query) {
+        return CORM_ERR_NULL;
+    }
     pthread_mutex_lock(&db->backend_lock);
     corm_err_t err = db->backend_real->aggregate_query(db, q, op, field, out_val);
     pthread_mutex_unlock(&db->backend_lock);
@@ -249,6 +285,9 @@ corm_locked_aggregate_query(corm_t*                  db,
 static corm_err_t
 corm_locked_ensure_model(corm_t* db, const struct corm_model* model)
 {
+    if (!db || !db->backend_real || !db->backend_real->ensure_model) {
+        return CORM_ERR_NULL;
+    }
     pthread_mutex_lock(&db->backend_lock);
     corm_err_t err = db->backend_real->ensure_model(db, model);
     pthread_mutex_unlock(&db->backend_lock);
@@ -402,7 +441,7 @@ corm_close(corm_t* db)
     db->closing = 1;
     pthread_mutex_unlock(&db->backend_lock);
     corm_stmt_cache_destroy(db->stmt_cache);
-    if (db->backend && db->conn) {
+    if (db->backend && db->backend->close && db->conn) {
         db->backend->close(db);
     }
     db->stmt_cache = NULL;
@@ -1056,6 +1095,9 @@ corm_last_error(corm_t* db, char* buf, size_t bufsz)
 {
     if (!db || !buf) {
         return CORM_ERR_NULL;
+    }
+    if (bufsz == 0) {
+        return CORM_ERR_BOUNDS;
     }
     const corm_error_t* e = corm_get_error(db);
     if (!e) {

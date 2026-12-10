@@ -2260,6 +2260,79 @@ test_sec68_hash_guards(void)
     printf("PASS\n");
 }
 
+static void
+test_sec70_null_guards(void)
+{
+    printf("Testing SEC-70: NULL pointer guards... ");
+
+    assert(corm_register_backend(CORM_BACKEND_SQLITE, NULL) == CORM_ERR_NULL);
+
+    /* Result NULL guards */
+    assert(corm_result_row_count(NULL) == 0);
+    assert(corm_result_col_count(NULL) == 0);
+    assert(corm_result_col_name(NULL, 0) == NULL);
+    assert(corm_result_col_type(NULL, 0) == CORM_TEXT);
+    assert(corm_result_value(NULL, 0, 0) == NULL);
+    assert(!corm_result_next(NULL));
+    corm_result_reset(NULL);
+
+    /* Query builder NULL guards */
+    assert(corm_query_op(NULL, CORM_OP_SELECT) == NULL);
+    assert(corm_query_distinct(NULL) == NULL);
+    assert(corm_query_unscoped(NULL) == NULL);
+    assert(corm_query_join(NULL, "JOIN t") == NULL);
+    assert(corm_query_group(NULL, "id") == NULL);
+    assert(corm_query_having(NULL, "COUNT(*) > 1") == NULL);
+    assert(corm_query_set_expr(NULL, "a", "a + 1") == NULL);
+    assert(corm_query_preload(NULL, "items") == NULL);
+
+    /* Query & batch execution NULL guards */
+    int          dummy = 0;
+    int64_t      i64 = 0;
+    double       d = 0.0;
+    corm_model_t m = {0};
+    assert(corm_first(NULL, &dummy) == CORM_ERR_NULL);
+    assert(corm_create_one(NULL, &m, &dummy, NULL) == CORM_ERR_NULL);
+    assert(corm_find_one(NULL, &m, NULL, &dummy) == CORM_ERR_NULL);
+    assert(corm_count(NULL, &m, NULL, &dummy) == CORM_ERR_NULL);
+    assert(corm_query_sum(NULL, "score", &d) == CORM_ERR_NULL);
+    assert(corm_query_avg(NULL, "score", &d) == CORM_ERR_NULL);
+    assert(corm_query_min(NULL, "score", &i64) == CORM_ERR_NULL);
+    assert(corm_query_max(NULL, "score", &i64) == CORM_ERR_NULL);
+    assert(corm_create_batch(NULL, &m, &dummy, 1, 10, NULL) == CORM_ERR_NULL);
+    assert(corm_update_batch(NULL, &m, &dummy, 1, NULL) == CORM_ERR_NULL);
+    assert(corm_delete_batch(NULL, &m, &dummy, 1, NULL) == CORM_ERR_NULL);
+
+    corm_t* db = NULL;
+    assert(corm_open(":memory:", &db) == CORM_OK);
+    char ebuf[16];
+    assert(corm_last_error(db, ebuf, 0) == CORM_ERR_BOUNDS);
+    assert(corm_create_one(db, NULL, &dummy, NULL) == CORM_ERR_NULL);
+    assert(corm_find_one(db, NULL, NULL, &dummy) == CORM_ERR_NULL);
+    assert(corm_count(db, NULL, NULL, &dummy) == CORM_ERR_NULL);
+
+    corm_query_t* q = corm_query_new(db, NULL);
+    assert(q != NULL);
+    corm_query_select(q, NULL);
+    assert(q->build_err == CORM_ERR_NULL);
+    corm_query_t* q2 = corm_query_new(db, NULL);
+    assert(corm_query_join(q2, NULL) == q2 && q2->build_err == CORM_ERR_NULL);
+    corm_query_t* q3 = corm_query_new(db, NULL);
+    assert(corm_query_group(q3, NULL) == q3 && q3->build_err == CORM_ERR_NULL);
+    corm_query_t* q4 = corm_query_new(db, NULL);
+    assert(corm_query_having(q4, NULL) == q4 && q4->build_err == CORM_ERR_NULL);
+    corm_query_t* q5 = corm_query_new(db, NULL);
+    assert(corm_query_set_expr(q5, "a", NULL) == q5 && q5->build_err == CORM_ERR_NULL);
+    corm_query_free(q);
+    corm_query_free(q2);
+    corm_query_free(q3);
+    corm_query_free(q4);
+    corm_query_free(q5);
+    corm_close(db);
+
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2311,6 +2384,7 @@ main(void)
     test_sec63_tx_error_no_wedge();
     test_sec64_dialect_and_datetime();
     test_sec68_hash_guards();
+    test_sec70_null_guards();
 
     printf("All security tests passed!\n");
     return 0;

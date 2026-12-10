@@ -195,7 +195,7 @@ mongo_open(corm_t* db, const char* dsn)
 static corm_err_t
 mongo_close(corm_t* db)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     if (mc) {
         if (mc->session) {
             if (mc->in_tx) {
@@ -217,7 +217,7 @@ mongo_close(corm_t* db)
 static corm_err_t
 mongo_ping(corm_t* db)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     if (!mc || !mc->client) {
         return CORM_ERR_CLOSED;
     }
@@ -261,7 +261,7 @@ mongo_raw_query(
 static corm_err_t
 mongo_begin(corm_t* db)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     if (!mc || !mc->client) {
         return CORM_ERR_CLOSED;
     }
@@ -284,7 +284,7 @@ mongo_begin(corm_t* db)
 static corm_err_t
 mongo_commit(corm_t* db)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     if (!mc || !mc->session || !mc->in_tx) {
         return CORM_ERR_TX;
     }
@@ -303,7 +303,7 @@ mongo_commit(corm_t* db)
 static corm_err_t
 mongo_rollback(corm_t* db)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     if (!mc || !mc->session || !mc->in_tx) {
         return CORM_ERR_TX;
     }
@@ -320,14 +320,14 @@ mongo_rollback(corm_t* db)
 static int64_t
 mongo_last_id(corm_t* db)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     return mc ? mc->last_insert_id_val : 0;
 }
 
 static int
 mongo_affected(corm_t* db)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     return mc ? mc->rows_affected_val : 0;
 }
 
@@ -650,8 +650,11 @@ mongo_build_filter(corm_t* db, const corm_query_t* q, bson_t* filter)
 static corm_err_t
 mongo_next_seq(corm_t* db, const char* table_name, int64_t* out_seq)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
-    bson_t*       cmd = BCON_NEW("findAndModify",
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
+    if (!mc || !mc->client || !table_name || !out_seq) {
+        return CORM_ERR_NULL;
+    }
+    bson_t*      cmd = BCON_NEW("findAndModify",
                            BCON_UTF8("_corm_counters"),
                            "query",
                            "{",
@@ -670,8 +673,8 @@ mongo_next_seq(corm_t* db, const char* table_name, int64_t* out_seq)
                            BCON_BOOL(true),
                            "upsert",
                            BCON_BOOL(true));
-    bson_t        reply;
-    bson_error_t  berr;
+    bson_t       reply;
+    bson_error_t berr;
     bool ok = mongoc_client_command_simple(mc->client, mc->db_name, cmd, NULL, &reply, &berr);
     bson_destroy(cmd);
     if (!ok) {
@@ -771,7 +774,7 @@ mongo_insert_record(corm_t*                  db,
                     const void*              record,
                     int64_t*                 out_insert_id)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     if (!mc || !mc->client || !model || !record) {
         return CORM_ERR_NULL;
     }
@@ -825,7 +828,7 @@ static corm_err_t
 mongo_insert_batch(
     corm_t* db, const struct corm_model* model, const void* records, int count, int* out_inserted)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     if (!mc || !mc->client || !model || !records || count <= 0) {
         return CORM_ERR_NULL;
     }
@@ -973,7 +976,7 @@ bson_iter_to_corm_value(const bson_iter_t* it, corm_field_type_t target_type, co
 static corm_err_t
 mongo_find_query(corm_t* db, const struct corm_query* q, struct corm_result** out)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     if (!mc || !mc->client || !q || !q->model || !out) {
         return CORM_ERR_NULL;
     }
@@ -1153,7 +1156,7 @@ mongo_find_query(corm_t* db, const struct corm_query* q, struct corm_result** ou
 static corm_err_t
 mongo_update_query(corm_t* db, const struct corm_query* q, int* out_affected)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     if (!mc || !mc->client || !q || !q->model) {
         return CORM_ERR_NULL;
     }
@@ -1243,7 +1246,7 @@ mongo_update_query(corm_t* db, const struct corm_query* q, int* out_affected)
 static corm_err_t
 mongo_delete_query(corm_t* db, const struct corm_query* q, int* out_affected)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     if (!mc || !mc->client || !q || !q->model) {
         return CORM_ERR_NULL;
     }
@@ -1302,7 +1305,7 @@ mongo_aggregate_query(corm_t*                  db,
                       const char*              field,
                       corm_value_t*            out_val)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     if (!mc || !mc->client || !q || !q->model || !out_val) {
         return CORM_ERR_NULL;
     }
@@ -1465,7 +1468,7 @@ mongo_aggregate_query(corm_t*                  db,
 static corm_err_t
 mongo_ensure_model(corm_t* db, const struct corm_model* model)
 {
-    mongo_conn_t* mc = (mongo_conn_t*)db->conn;
+    mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     if (!mc || !mc->client || !model) {
         return CORM_ERR_NULL;
     }

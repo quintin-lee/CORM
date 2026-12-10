@@ -743,6 +743,9 @@ corm_query_reset(corm_query_t* q)
 corm_query_t*
 corm_query_op(corm_query_t* q, corm_query_op_t op)
 {
+    if (!q) {
+        return NULL;
+    }
     q->op = op;
     return q;
 }
@@ -753,8 +756,12 @@ corm_query_select(corm_query_t* q, const char* columns)
     if (!q) {
         return NULL;
     }
+    if (!columns) {
+        query_set_err(q, CORM_ERR_NULL);
+        return q;
+    }
     corm_strbuf_clear(&q->select_cols);
-    corm_strbuf_append(&q->select_cols, columns);
+    query_append_str(q, &q->select_cols, columns);
     query_parse_select_fields(q, columns);
     return q;
 }
@@ -1072,6 +1079,9 @@ corm_query_or_where_not_null(corm_query_t* q, const char* field)
 corm_query_t*
 corm_query_distinct(corm_query_t* q)
 {
+    if (!q) {
+        return NULL;
+    }
     q->distinct = true;
     return q;
 }
@@ -1079,6 +1089,9 @@ corm_query_distinct(corm_query_t* q)
 corm_query_t*
 corm_query_unscoped(corm_query_t* q)
 {
+    if (!q) {
+        return NULL;
+    }
     q->unscoped = true;
     return q;
 }
@@ -1096,10 +1109,17 @@ corm_query_no_cache(corm_query_t* q)
 corm_query_t*
 corm_query_join(corm_query_t* q, const char* join_clause)
 {
-    if (q->joins.len > 0) {
-        corm_strbuf_append(&q->joins, " ");
+    if (!q) {
+        return NULL;
     }
-    corm_strbuf_append(&q->joins, join_clause);
+    if (!join_clause) {
+        query_set_err(q, CORM_ERR_NULL);
+        return q;
+    }
+    if (q->joins.len > 0 && !query_append_str(q, &q->joins, " ")) {
+        return q;
+    }
+    query_append_str(q, &q->joins, join_clause);
     return q;
 }
 
@@ -1130,20 +1150,34 @@ corm_query_order(corm_query_t* q, const char* order)
 corm_query_t*
 corm_query_group(corm_query_t* q, const char* group)
 {
-    if (q->group.len > 0) {
-        corm_strbuf_append(&q->group, ", ");
+    if (!q) {
+        return NULL;
     }
-    corm_strbuf_append(&q->group, group);
+    if (!group) {
+        query_set_err(q, CORM_ERR_NULL);
+        return q;
+    }
+    if (q->group.len > 0 && !query_append_str(q, &q->group, ", ")) {
+        return q;
+    }
+    query_append_str(q, &q->group, group);
     return q;
 }
 
 corm_query_t*
 corm_query_having(corm_query_t* q, const char* condition)
 {
-    if (q->having.len > 0) {
-        corm_strbuf_append(&q->having, " AND ");
+    if (!q) {
+        return NULL;
     }
-    corm_strbuf_append(&q->having, condition);
+    if (!condition) {
+        query_set_err(q, CORM_ERR_NULL);
+        return q;
+    }
+    if (q->having.len > 0 && !query_append_str(q, &q->having, " AND ")) {
+        return q;
+    }
+    query_append_str(q, &q->having, condition);
     return q;
 }
 
@@ -1244,23 +1278,36 @@ corm_query_set_raw(corm_query_t* q, const char* clause)
 corm_query_t*
 corm_query_set_expr(corm_query_t* q, const char* field, const char* expr)
 {
-    if (!q || !field || !corm_is_valid_identifier(field)) {
+    if (!q) {
+        return NULL;
+    }
+    if (!field || !expr) {
+        query_set_err(q, CORM_ERR_NULL);
+        return q;
+    }
+    if (!corm_is_valid_identifier(field)) {
+        query_set_err(q, CORM_ERR_TYPE);
         return q;
     }
     query_clear_set_items(q);
-    if (q->set_clause.len > 0) {
-        corm_strbuf_append(&q->set_clause, ", ");
+    if (q->set_clause.len > 0 && !query_append_str(q, &q->set_clause, ", ")) {
+        return q;
     }
-    corm_strbuf_append(&q->set_clause, field);
-    corm_strbuf_append(&q->set_clause, " = ");
-    corm_strbuf_append(&q->set_clause, expr);
+    if (!query_append_str(q, &q->set_clause, field) ||
+        !query_append_str(q, &q->set_clause, " = ") || !query_append_str(q, &q->set_clause, expr)) {
+        return q;
+    }
     return q;
 }
 
 corm_query_t*
 corm_query_preload(corm_query_t* q, const char* relation_name)
 {
-    if (!q || !relation_name) {
+    if (!q) {
+        return NULL;
+    }
+    if (!relation_name) {
+        query_set_err(q, CORM_ERR_NULL);
         return q;
     }
     snprintf(q->preload_rel, sizeof(q->preload_rel), "%s", relation_name);

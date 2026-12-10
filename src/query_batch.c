@@ -23,7 +23,8 @@ corm_err_t
 corm_create_batch(
     corm_t* db, corm_model_t* model, void* records, int count, int batch_size, int* inserted_count)
 {
-    if (!db || !model || !records || count <= 0) {
+    if (!db || !db->backend || !model || !records || count <= 0 ||
+        (!model->fields && model->field_count > 0)) {
         return CORM_ERR_NULL;
     }
     if (batch_size <= 0) {
@@ -505,7 +506,7 @@ corm_batch_op_common(corm_t*       db,
 corm_err_t
 corm_update_batch(corm_t* db, corm_model_t* model, void* records, int count, int* affected_count)
 {
-    if (!db || !model || !records || count <= 0) {
+    if (!db || !db->backend || !model || !records || count <= 0) {
         return CORM_ERR_NULL;
     }
     return corm_batch_op_common(
@@ -515,7 +516,8 @@ corm_update_batch(corm_t* db, corm_model_t* model, void* records, int count, int
 corm_err_t
 corm_delete_batch(corm_t* db, corm_model_t* model, void* records, int count, int* affected_count)
 {
-    if (!db || !model || !records || count <= 0) {
+    if (!db || !db->backend || !model || !records || count <= 0 ||
+        (!model->fields && model->field_count > 0)) {
         return CORM_ERR_NULL;
     }
 

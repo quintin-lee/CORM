@@ -148,17 +148,17 @@ corm_result_release(corm_result_t* r)
 int
 corm_result_row_count(corm_result_t* r)
 {
-    return r->row_count;
+    return r ? r->row_count : 0;
 }
 int
 corm_result_col_count(corm_result_t* r)
 {
-    return r->column_count;
+    return r ? r->column_count : 0;
 }
 const char*
 corm_result_col_name(corm_result_t* r, int col)
 {
-    if (col < 0 || col >= r->column_count) {
+    if (!r || !r->column_names || col < 0 || col >= r->column_count) {
         return NULL;
     }
     return r->column_names[col];
@@ -166,7 +166,7 @@ corm_result_col_name(corm_result_t* r, int col)
 corm_field_type_t
 corm_result_col_type(corm_result_t* r, int col)
 {
-    if (col < 0 || col >= r->column_count) {
+    if (!r || !r->column_types || col < 0 || col >= r->column_count) {
         return CORM_TEXT;
     }
     return r->column_types[col];
@@ -175,10 +175,8 @@ corm_result_col_type(corm_result_t* r, int col)
 corm_value_t*
 corm_result_value(corm_result_t* r, int row, int col)
 {
-    if (row < 0 || row >= r->row_count) {
-        return NULL;
-    }
-    if (col < 0 || col >= r->column_count) {
+    if (!r || !r->rows || row < 0 || row >= r->row_count || !r->rows[row] || col < 0 ||
+        col >= r->column_count) {
         return NULL;
     }
     return &r->rows[row][col];
@@ -187,13 +185,23 @@ corm_result_value(corm_result_t* r, int row, int col)
 bool
 corm_result_next(corm_result_t* r)
 {
+    if (!r) {
+        return false;
+    }
+    if (r->current_row + 1 >= r->row_count) {
+        r->current_row = r->row_count;
+        return false;
+    }
     r->current_row++;
-    return r->current_row < r->row_count;
+    return true;
 }
 
 void
 corm_result_reset(corm_result_t* r)
 {
+    if (!r) {
+        return;
+    }
     r->current_row = -1;
 }
 
