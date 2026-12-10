@@ -105,7 +105,16 @@ docs/               # 架构、驱动指南、RFC
 - 使用 `CORM_AUTO_RESULT` RAII 宏可自动调用 `corm_result_release()`，避免遗漏释放
 - 切勿在未配对 retain/release 的情况下跨线程共享结果指针
 
-## 10. 常用命令速查
+## 10. 预处理语句缓存所有权
+
+`corm_stmt_cache_t` 管理预处理语句的生命周期：
+
+- `corm_stmt_cache_put(cache, sql, stmt)`: 缓存接管 `stmt` 的所有权。调用者不得在成功 put 后释放 `stmt`。缓存会在条目被逐出或缓存销毁时调用 `entry_destroy_fn`（若设置）或 `free()`。
+- `corm_stmt_cache_get(cache, sql)`: 返回缓存的 stmt 指针。所有权仍归缓存；调用者不得释放返回的指针。
+- `corm_stmt_cache_remove(cache, sql)`: 将条目从缓存中移除，并将 `stmt` 的所有权转移给调用者。调用者负责释放返回的指针。
+- `entry_destroy_fn`: 缓存在条目被逐出或销毁时调用。若为 NULL，缓存将对 stmt 指针调用 `free()`。
+
+## 11. 常用命令速查
 
 ```bash
 # 格式化检查

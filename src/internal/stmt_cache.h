@@ -26,6 +26,23 @@ typedef struct {
     corm_stmt_entry_t* buckets[CORM_STMT_HASH_BUCKETS]; /* hash index */
 } corm_stmt_cache_t;
 
+/* ── Memory ownership rules ── */
+/*
+ * corm_stmt_cache_put(): The cache takes ownership of `stmt`. The caller must
+ * NOT free `stmt` after a successful put. The cache will call entry_destroy_fn
+ * (if set) or free() when the entry is evicted or the cache is destroyed.
+ *
+ * corm_stmt_cache_get(): Returns the cached stmt pointer. Ownership remains
+ * with the cache; the caller must NOT free the returned pointer.
+ *
+ * corm_stmt_cache_remove(): Removes the entry from the cache and transfers
+ * ownership of `stmt` to the caller. The caller is responsible for freeing
+ * the returned pointer (using entry_destroy_fn semantics or free()).
+ *
+ * entry_destroy_fn: Called by the cache when an entry is evicted or destroyed.
+ * If NULL, the cache will call free() on the stmt pointer.
+ */
+
 corm_err_t corm_stmt_cache_create(size_t capacity, corm_stmt_cache_t** out_cache);
 void       corm_stmt_cache_set_destroy_fn(corm_stmt_cache_t* cache, void (*fn)(void*));
 void*      corm_stmt_cache_get(corm_stmt_cache_t* cache, const char* sql);
