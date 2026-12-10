@@ -351,6 +351,98 @@ test_sec14_mongo_like_redos(void)
     printf("PASS\n");
 }
 
+typedef struct {
+    char last_key[320];
+} mock_keycap_cache_t;
+
+static corm_err_t
+mock_keycap_get(void* impl, const char* key, void** out_data, size_t* out_len)
+{
+    (void)impl;
+    (void)key;
+    *out_data = NULL;
+    *out_len = 0;
+    return CORM_ERR_NOTFOUND;
+}
+
+static corm_err_t
+mock_keycap_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_ms)
+{
+    (void)data;
+    (void)len;
+    (void)ttl_ms;
+    mock_keycap_cache_t* m = (mock_keycap_cache_t*)impl;
+    snprintf(m->last_key, sizeof(m->last_key), "%s", key);
+    return CORM_OK;
+}
+
+static corm_err_t
+mock_keycap_incr(void* impl, const char* key, int64_t* out_val)
+{
+    (void)impl;
+    (void)key;
+    if (out_val) {
+        *out_val = 1;
+    }
+    return CORM_OK;
+}
+
+static const corm_cache_ops_t g_mock_keycap_ops = {
+    .get = mock_keycap_get,
+    .set = mock_keycap_set,
+    .incr = mock_keycap_incr,
+};
+
+static void
+test_sec15_sha256_cache_key_and_bounds(void)
+{
+    printf("  TEST: [SEC-15] SHA-256 cache key (64 hex) & truncation rejection ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE sec15_tbl (id INTEGER PRIMARY KEY)") == CORM_OK);
+
+    static corm_field_t f[] = {
+        {.name = "id",
+         .type = CORM_INT,
+         .offset = 0,
+         .size = sizeof(int),
+         .flags = CORM_FLAG_PRIMARY},
+    };
+    static corm_model_t m = {
+        .table_name = "sec15_tbl",
+        .struct_size = sizeof(int),
+        .fields = f,
+        .field_count = 1,
+        .primary_key = &f[0],
+    };
+
+    mock_keycap_cache_t cap = {0};
+    corm_cache_t        mc = {.name = "keycap", .ops = &g_mock_keycap_ops, .impl = &cap};
+    corm_cache_config_t cfg = {.default_ttl_ms = 60000, .key_prefix = "sec15", .fail_open = false};
+    assert(corm_attach_cache(db, &mc, cfg) == CORM_OK);
+
+    corm_query_t*  q = corm_query_new(db, &m);
+    corm_result_t* r = NULL;
+    assert(corm_find(q, &r) == CORM_OK);
+    corm_result_release(r);
+    corm_query_free(q);
+
+    /* Expected format: sec15:q:sec15_tbl:v0:<64-char sha256 hex> */
+    const char* last_colon = strrchr(cap.last_key, ':');
+    assert(last_colon != NULL);
+    assert(strlen(last_colon + 1) == 64);
+
+    /* Overlong table name must fail closed with CORM_ERR_BOUNDS instead of truncating hash */
+    char long_tbl[300];
+    memset(long_tbl, 't', sizeof(long_tbl) - 1);
+    long_tbl[sizeof(long_tbl) - 1] = '\0';
+    assert(corm_cache_invalidate_table(db, long_tbl) == CORM_ERR_BOUNDS);
+
+    corm_detach_cache(db);
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -367,6 +459,7 @@ main(void)
     test_sec12_identifier_validation();
     test_sec13_sqlite_pragma_table_info();
     test_sec14_mongo_like_redos();
+    test_sec15_sha256_cache_key_and_bounds();
 
     printf("All security tests passed!\n");
     return 0;
