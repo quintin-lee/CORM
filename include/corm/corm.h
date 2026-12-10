@@ -207,7 +207,10 @@ extern void corm_field_set_value(void* record, corm_field_t* field, corm_value_t
 
 /* ── High-Level CRUD Conveniences ── */
 
-/** Find all records matching a WHERE clause. Populates an array of structs. */
+/** Find all records matching a WHERE clause. Populates an array of structs.
+ *  When records != NULL, *count is required and specifies the array capacity on
+ *  entry and the number of copied structs on return (returns CORM_ERR_BOUNDS if
+ *  count == NULL or *count <= 0). When records == NULL, sets *count to total matches. */
 extern corm_err_t
 corm_find_all(corm_t* db, corm_model_t* model, const char* where, void* records, int* count);
 

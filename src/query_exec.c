@@ -657,6 +657,13 @@ corm_delete(corm_query_t* q, int* affected)
 corm_err_t
 corm_find_all(corm_t* db, corm_model_t* model, const char* where, void* records, int* count)
 {
+    if (!db || !model || (!records && !count)) {
+        return CORM_ERR_NULL;
+    }
+    if (records && (!count || *count <= 0)) {
+        return CORM_ERR_BOUNDS;
+    }
+
     corm_query_t* q = corm_query_new(db, model);
     if (!q) {
         return CORM_ERR_NOMEM;
@@ -672,7 +679,7 @@ corm_find_all(corm_t* db, corm_model_t* model, const char* where, void* records,
         return err;
     }
 
-    int max_capacity = (count && *count > 0) ? *count : -1;
+    int max_capacity = (records && count) ? *count : -1;
     int total_rows = res ? res->row_count : 0;
     int copy_count = total_rows;
     if (max_capacity > 0 && copy_count > max_capacity) {

@@ -1025,6 +1025,66 @@ test_sec31_preload_union_type_confusion(void)
     printf("PASS\n");
 }
 
+static void
+test_sec33_find_all_bounds(void)
+{
+    printf("  TEST: [SEC-33] corm_find_all mandatory buffer capacity bound ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE sec33_items (id INTEGER PRIMARY KEY, val INTEGER)") ==
+           CORM_OK);
+    for (int i = 1; i <= 6; i++) {
+        char sql[64];
+        snprintf(sql, sizeof(sql), "INSERT INTO sec33_items (id, val) VALUES (%d, %d)", i, i * 10);
+        assert(corm_exec(db, sql) == CORM_OK);
+    }
+
+    typedef struct {
+        int id;
+        int val;
+    } item33_t;
+    static corm_field_t f33[] = {
+        {.name = "id",
+         .type = CORM_INT,
+         .offset = 0,
+         .size = sizeof(int),
+         .flags = CORM_FLAG_PRIMARY                                                             },
+        {.name = "val", .type = CORM_INT, .offset = offsetof(item33_t, val), .size = sizeof(int)},
+    };
+    static corm_model_t m33 = {
+        .table_name = "sec33_items",
+        .struct_size = sizeof(item33_t),
+        .fields = f33,
+        .field_count = 2,
+        .primary_key = &f33[0],
+    };
+
+    item33_t buf[2];
+    memset(buf, 0xAA, sizeof(buf));
+    int zero = 0;
+    int neg = -3;
+
+    /* NULL count or <= 0 capacity with non-NULL records must fail closed */
+    assert(corm_find_all(db, &m33, NULL, buf, NULL) == CORM_ERR_BOUNDS);
+    assert(corm_find_all(db, &m33, NULL, buf, &zero) == CORM_ERR_BOUNDS);
+    assert(corm_find_all(db, &m33, NULL, buf, &neg) == CORM_ERR_BOUNDS);
+    assert((unsigned char)buf[0].id == 0xAA);
+
+    /* Count-only mode (records == NULL) still returns total count */
+    int total = 0;
+    assert(corm_find_all(db, &m33, NULL, NULL, &total) == CORM_OK);
+    assert(total == 6);
+
+    /* Valid bounded copy writes at most cap items */
+    int cap = 2;
+    assert(corm_find_all(db, &m33, NULL, buf, &cap) == CORM_OK);
+    assert(cap == 2);
+    assert(buf[0].val == 10 && buf[1].val == 20);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1051,6 +1111,7 @@ main(void)
     test_sec29_placeholder_scanner();
     test_sec30_result_decode_zero_cols();
     test_sec31_preload_union_type_confusion();
+    test_sec33_find_all_bounds();
 
     printf("All security tests passed!\n");
     return 0;
