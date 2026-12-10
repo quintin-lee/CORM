@@ -56,8 +56,7 @@ static corm_prom_registry_t g_reg;
 /* Per-connection logger callback — bridges corm_set_logger into Prometheus
  * counters (query count, error count, latency sum). */
 static void
-corm_prom_logger(corm_log_level_t level, const char* sql, uint64_t elapsed_us,
-                 void* user_data)
+corm_prom_logger(corm_log_level_t level, const char* sql, uint64_t elapsed_us, void* user_data)
 {
     (void)sql;
     (void)user_data;
@@ -91,44 +90,53 @@ emit_metrics(int client_fd)
     uint64_t errors = atomic_load(&g_reg.corm_sql_errors_total);
     uint64_t dur_sum = atomic_load(&g_reg.corm_sql_duration_us_sum);
     uint64_t dur_cnt = atomic_load(&g_reg.corm_sql_duration_us_count);
-    double avg_us = dur_cnt ? (double)dur_sum / (double)dur_cnt : 0.0;
+    double   avg_us = dur_cnt ? (double)dur_sum / (double)dur_cnt : 0.0;
 
     char body[2048];
-    int n = snprintf(body, sizeof(body),
-        "# HELP corm_connections_total Total pooled connections opened\n"
-        "# TYPE corm_connections_total counter\n"
-        "corm_connections_total %" PRIu64 "\n"
-        "# HELP corm_connections_active Connections currently checked out\n"
-        "# TYPE corm_connections_active gauge\n"
-        "corm_connections_active %" PRIu64 "\n"
-        "# HELP corm_connections_idle Idle connections in pool\n"
-        "# TYPE corm_connections_idle gauge\n"
-        "corm_connections_idle %" PRIu64 "\n"
-        "# HELP corm_pool_waiters Threads blocked waiting for a connection\n"
-        "# TYPE corm_pool_waiters gauge\n"
-        "corm_pool_waiters %" PRIu64 "\n"
-        "# HELP corm_sql_queries_total Total SQL queries executed\n"
-        "# TYPE corm_sql_queries_total counter\n"
-        "corm_sql_queries_total %" PRIu64 "\n"
-        "# HELP corm_sql_errors_total Total SQL errors logged\n"
-        "# TYPE corm_sql_errors_total counter\n"
-        "corm_sql_errors_total %" PRIu64 "\n"
-        "# HELP corm_sql_duration_us_sum Cumulative SQL execution duration (us)\n"
-        "# TYPE corm_sql_duration_us_sum counter\n"
-        "corm_sql_duration_us_sum %" PRIu64 "\n"
-        "# HELP corm_sql_duration_us_avg_us Average SQL execution duration (us)\n"
-        "# TYPE corm_sql_duration_us_avg_us gauge\n"
-        "corm_sql_duration_us_avg_us %.2f\n",
-        total, active, idle, waiters, queries, errors, dur_sum, avg_us);
+    int  n = snprintf(body,
+                     sizeof(body),
+                     "# HELP corm_connections_total Total pooled connections opened\n"
+                      "# TYPE corm_connections_total counter\n"
+                      "corm_connections_total %" PRIu64 "\n"
+                      "# HELP corm_connections_active Connections currently checked out\n"
+                      "# TYPE corm_connections_active gauge\n"
+                      "corm_connections_active %" PRIu64 "\n"
+                      "# HELP corm_connections_idle Idle connections in pool\n"
+                      "# TYPE corm_connections_idle gauge\n"
+                      "corm_connections_idle %" PRIu64 "\n"
+                      "# HELP corm_pool_waiters Threads blocked waiting for a connection\n"
+                      "# TYPE corm_pool_waiters gauge\n"
+                      "corm_pool_waiters %" PRIu64 "\n"
+                      "# HELP corm_sql_queries_total Total SQL queries executed\n"
+                      "# TYPE corm_sql_queries_total counter\n"
+                      "corm_sql_queries_total %" PRIu64 "\n"
+                      "# HELP corm_sql_errors_total Total SQL errors logged\n"
+                      "# TYPE corm_sql_errors_total counter\n"
+                      "corm_sql_errors_total %" PRIu64 "\n"
+                      "# HELP corm_sql_duration_us_sum Cumulative SQL execution duration (us)\n"
+                      "# TYPE corm_sql_duration_us_sum counter\n"
+                      "corm_sql_duration_us_sum %" PRIu64 "\n"
+                      "# HELP corm_sql_duration_us_avg_us Average SQL execution duration (us)\n"
+                      "# TYPE corm_sql_duration_us_avg_us gauge\n"
+                      "corm_sql_duration_us_avg_us %.2f\n",
+                     total,
+                     active,
+                     idle,
+                     waiters,
+                     queries,
+                     errors,
+                     dur_sum,
+                     avg_us);
 
     char header[256];
-    int h = snprintf(header, sizeof(header),
-        "HTTP/1.1 200 OK\r\n"
-        "Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n"
-        "Content-Length: %d\r\n"
-        "Connection: close\r\n"
-        "\r\n",
-        n);
+    int  h = snprintf(header,
+                     sizeof(header),
+                     "HTTP/1.1 200 OK\r\n"
+                      "Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n"
+                      "Content-Length: %d\r\n"
+                      "Connection: close\r\n"
+                      "\r\n",
+                     n);
 
     write(client_fd, header, h);
     write(client_fd, body, n);
@@ -171,7 +179,7 @@ http_server(void* arg)
 
     while (g_running) {
         struct sockaddr_in client_addr;
-        socklen_t client_len = sizeof(client_addr);
+        socklen_t          client_len = sizeof(client_addr);
         int client_fd = accept(listen_fd, (struct sockaddr*)&client_addr, &client_len);
         if (client_fd < 0) {
             if (errno == EINTR) {
@@ -244,7 +252,7 @@ main(void)
 
     /* Start pool stats sampler (feeds Prometheus gauges). */
     corm_prom_sampler_arg_t sa = {.pool = pool, .stop = 0};
-    pthread_t sampler_tid;
+    pthread_t               sampler_tid;
     pthread_create(&sampler_tid, NULL, pool_sampler, &sa);
 
     /* Drive some load so metrics are non-zero. */

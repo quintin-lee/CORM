@@ -19,6 +19,8 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include "corm_pub.h"
+#include <assert.h>
+#include <inttypes.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -38,9 +40,9 @@ typedef struct {
     const char*           lock_key;
     int                   worker_id;
     int                   iters;
-    atomic_uint_fast64_t*      max_fencing;      /* high-water mark observed */
+    atomic_uint_fast64_t* max_fencing;    /* high-water mark observed */
     atomic_int*           failures;
-    atomic_uint_fast64_t*      acquired_count;   /* successful acquires per worker */
+    atomic_uint_fast64_t* acquired_count; /* successful acquires per worker */
 } rf_worker_arg_t;
 
 static void*
@@ -67,14 +69,16 @@ rf_worker(void* arg)
         if (tok.fencing_token == 0) {
             fprintf(stderr,
                     "worker %d iter %d: fencing_token is 0 (unavailable on this backend)\n",
-                    w->worker_id, i);
+                    w->worker_id,
+                    i);
         }
 
         uint64_t prev = atomic_load(w->max_fencing);
         if (tok.fencing_token != 0 && tok.fencing_token <= prev) {
             fprintf(stderr,
                     "worker %d iter %d: fencing_token NON-MONOTONIC: %llu <= prev %llu\n",
-                    w->worker_id, i,
+                    w->worker_id,
+                    i,
                     (unsigned long long)tok.fencing_token,
                     (unsigned long long)prev);
             atomic_fetch_add(w->failures, 1);
@@ -84,8 +88,10 @@ rf_worker(void* arg)
 
         /* Verify remaining lease is sane (> 0). */
         if (corm_lock_remaining_ms(&tok) <= 0) {
-            fprintf(stderr, "worker %d iter %d: remaining lease <= 0 right after acquire\n",
-                    w->worker_id, i);
+            fprintf(stderr,
+                    "worker %d iter %d: remaining lease <= 0 right after acquire\n",
+                    w->worker_id,
+                    i);
             atomic_fetch_add(w->failures, 1);
         }
 
@@ -112,17 +118,21 @@ test_fencing_monotonicity_multi_thread(corm_cache_t* cache, const char* lock_key
     corm_cache_del(cache, lock_key);
 
     atomic_uint_fast64_t max_fencing = 0;
-    atomic_int      failures = 0;
+    atomic_int           failures = 0;
     atomic_uint_fast64_t acquired = 0;
 
     enum { N_THREADS = 8, N_ITERS = 25 };
-    pthread_t          threads[N_THREADS];
-    rf_worker_arg_t    args[N_THREADS];
+    pthread_t       threads[N_THREADS];
+    rf_worker_arg_t args[N_THREADS];
 
     for (int t = 0; t < N_THREADS; t++) {
-        args[t] = (rf_worker_arg_t){
-            .cache = cache, .lock_key = lock_key, .worker_id = t, .iters = N_ITERS,
-            .max_fencing = &max_fencing, .failures = &failures, .acquired_count = &acquired};
+        args[t] = (rf_worker_arg_t){.cache = cache,
+                                    .lock_key = lock_key,
+                                    .worker_id = t,
+                                    .iters = N_ITERS,
+                                    .max_fencing = &max_fencing,
+                                    .failures = &failures,
+                                    .acquired_count = &acquired};
         assert(pthread_create(&threads[t], NULL, rf_worker, &args[t]) == 0);
     }
     for (int t = 0; t < N_THREADS; t++) {
@@ -130,7 +140,8 @@ test_fencing_monotonicity_multi_thread(corm_cache_t* cache, const char* lock_key
     }
 
     printf("fencing: total_acquired=%" PRIuFAST64 " failures=%d max_fencing=%" PRIuFAST64 "\n",
-           atomic_load(&acquired), atomic_load(&failures),
+           atomic_load(&acquired),
+           atomic_load(&failures),
            atomic_load(&max_fencing));
 
     if (atomic_load(&failures) != 0) {

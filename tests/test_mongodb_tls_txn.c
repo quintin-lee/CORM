@@ -17,6 +17,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "corm_pub.h"
 #include <assert.h>
+#include <inttypes.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -98,7 +99,7 @@ test_mongodb_tls_scram_connect(void)
         return 1;
     }
 
-    corm_t* db = NULL;
+    corm_t*    db = NULL;
     corm_err_t err = corm_open(dsn, &db);
     if (err != CORM_OK || !db) {
         fprintf(stderr, "mongodb tls/scram: open failed: %s\n", corm_err_string(err));
@@ -114,25 +115,22 @@ test_mongodb_tls_scram_connect(void)
     /* Run a trivial CRUD round-trip to confirm the authenticated session works. */
     corm_model_t* models[1] = {&mt_item_model};
     if (corm_auto_migrate(db, models, 1) != CORM_OK) {
-        fprintf(stderr, "mongodb tls/scram: automigrate failed: %s\n",
-                corm_get_error(db)->message);
+        fprintf(stderr, "mongodb tls/scram: automigrate failed: %s\n", corm_get_error(db)->message);
         corm_close(db);
         return 0;
     }
 
-    mt_item_t one = {.code = "TLS-001", .name = "TLS Item", .category = "auth",
-                     .score = 1.5, .active = true};
+    mt_item_t one = {
+        .code = "TLS-001", .name = "TLS Item", .category = "auth", .score = 1.5, .active = true};
     int64_t id = 0;
     if (corm_create_one(db, &mt_item_model, &one, &id) != CORM_OK || id <= 0) {
-        fprintf(stderr, "mongodb tls/scram: create failed: %s\n",
-                corm_get_error(db)->message);
+        fprintf(stderr, "mongodb tls/scram: create failed: %s\n", corm_get_error(db)->message);
         corm_close(db);
         return 0;
     }
 
     corm_query_t* q = corm_query_new(db, &mt_item_model);
-    corm_query_where_expr(q, corm_expr_eq(corm_expr_column("code"),
-                                          corm_expr_text("TLS-001")));
+    corm_query_where_expr(q, corm_expr_eq(corm_expr_column("code"), corm_expr_text("TLS-001")));
     corm_result_t* res = NULL;
     if (corm_find(q, &res) != CORM_OK || !res || res->row_count != 1 ||
         strcmp(corm_result_string(res, 0, 1), "TLS Item") != 0) {
@@ -160,8 +158,8 @@ test_mongodb_tls_scram_connect(void)
 /* ── Test: Replica set multi-document transaction ─────────────────────── */
 
 typedef struct {
-    corm_t*       db;
-    atomic_int*   failures;
+    corm_t*               db;
+    atomic_int*           failures;
     atomic_uint_fast64_t* committed;
 } mt_txn_worker_arg_t;
 
@@ -222,24 +220,23 @@ test_mongodb_replica_set_txn(void)
         return 1;
     }
 
-    corm_t* db = NULL;
+    corm_t*    db = NULL;
     corm_err_t oerr = corm_open(dsn, &db);
     if (oerr != CORM_OK || !db) {
-        fprintf(stderr, "mongodb replica-set txn: open failed: %s\n",
-                corm_err_string(oerr));
+        fprintf(stderr, "mongodb replica-set txn: open failed: %s\n", corm_err_string(oerr));
         return 0;
     }
 
     if (corm_ping(db) != CORM_OK) {
-        fprintf(stderr, "mongodb replica-set txn: ping failed: %s\n",
-                corm_get_error(db)->message);
+        fprintf(stderr, "mongodb replica-set txn: ping failed: %s\n", corm_get_error(db)->message);
         corm_close(db);
         return 0;
     }
 
     corm_model_t* models[1] = {&mt_item_model};
     if (corm_auto_migrate(db, models, 1) != CORM_OK) {
-        fprintf(stderr, "mongodb replica-set txn: automigrate failed: %s\n",
+        fprintf(stderr,
+                "mongodb replica-set txn: automigrate failed: %s\n",
                 corm_get_error(db)->message);
         corm_close(db);
         return 0;
@@ -248,20 +245,21 @@ test_mongodb_replica_set_txn(void)
     /* Single-threaded multi-document transaction baseline. */
     corm_tx_t* tx = NULL;
     if (corm_tx_begin(db, &tx) != CORM_OK) {
-        fprintf(stderr, "mongodb replica-set txn: tx_begin failed: %s\n",
-                corm_get_error(db)->message);
+        fprintf(
+            stderr, "mongodb replica-set txn: tx_begin failed: %s\n", corm_get_error(db)->message);
         corm_close(db);
         return 0;
     }
 
-    mt_item_t a = {.code = "BASE-A", .name = "Base A", .category = "base",
-                   .score = 10.0, .active = true};
-    mt_item_t b = {.code = "BASE-B", .name = "Base B", .category = "base",
-                   .score = 20.0, .active = true};
+    mt_item_t a = {
+        .code = "BASE-A", .name = "Base A", .category = "base", .score = 10.0, .active = true};
+    mt_item_t b = {
+        .code = "BASE-B", .name = "Base B", .category = "base", .score = 20.0, .active = true};
     int64_t id = 0;
     if (corm_create_one(db, &mt_item_model, &a, &id) != CORM_OK || id <= 0 ||
         corm_create_one(db, &mt_item_model, &b, &id) != CORM_OK || id <= 0) {
-        fprintf(stderr, "mongodb replica-set txn: baseline create failed: %s\n",
+        fprintf(stderr,
+                "mongodb replica-set txn: baseline create failed: %s\n",
                 corm_get_error(db)->message);
         corm_tx_rollback(tx);
         corm_tx_free(tx);
@@ -269,7 +267,8 @@ test_mongodb_replica_set_txn(void)
         return 0;
     }
     if (corm_tx_commit(tx) != CORM_OK) {
-        fprintf(stderr, "mongodb replica-set txn: baseline commit failed: %s\n",
+        fprintf(stderr,
+                "mongodb replica-set txn: baseline commit failed: %s\n",
                 corm_get_error(db)->message);
         corm_tx_free(tx);
         corm_close(db);
@@ -278,14 +277,13 @@ test_mongodb_replica_set_txn(void)
     corm_tx_free(tx);
 
     /* Concurrent multi-document transactions from multiple workers. */
-    atomic_int failures = 0;
+    atomic_int           failures = 0;
     atomic_uint_fast64_t committed = 0;
     enum { N_THREADS = 4 };
-    pthread_t threads[N_THREADS];
+    pthread_t           threads[N_THREADS];
     mt_txn_worker_arg_t args[N_THREADS];
     for (int t = 0; t < N_THREADS; t++) {
-        args[t] = (mt_txn_worker_arg_t){.db = db, .failures = &failures,
-                                        .committed = &committed};
+        args[t] = (mt_txn_worker_arg_t){.db = db, .failures = &failures, .committed = &committed};
         if (pthread_create(&threads[t], NULL, mt_txn_worker, &args[t]) != 0) {
             perror("pthread_create");
             corm_close(db);
@@ -298,18 +296,19 @@ test_mongodb_replica_set_txn(void)
 
     /* Verify all committed documents are visible (atomicity). */
     corm_query_t* q = corm_query_new(db, &mt_item_model);
-    corm_query_where_expr(q, corm_expr_eq(corm_expr_column("category"),
-                                          corm_expr_text("txn")));
+    corm_query_where_expr(q, corm_expr_eq(corm_expr_column("category"), corm_expr_text("txn")));
     corm_result_t* res = NULL;
-    int ok = 0;
+    int            ok = 0;
     if (corm_find(q, &res) == CORM_OK && res) {
         /* Expected: 2 baseline + 2 * N_THREADS * 5 = 2 + 40 = 42 docs. */
         int expected = 2 + (int)atomic_load(&committed) * 2;
         if (res->row_count == expected) {
             ok = 1;
         } else {
-            fprintf(stderr, "mongodb replica-set txn: expected %d txn docs, got %d\n",
-                    expected, res->row_count);
+            fprintf(stderr,
+                    "mongodb replica-set txn: expected %d txn docs, got %d\n",
+                    expected,
+                    res->row_count);
         }
         corm_result_release(res);
     }
@@ -325,12 +324,10 @@ test_mongodb_replica_set_txn(void)
     corm_close(db);
 
     if (atomic_load(&failures) != 0 || !ok) {
-        fprintf(stderr, "mongodb replica-set txn: FAIL (failures=%d)\n",
-                atomic_load(&failures));
+        fprintf(stderr, "mongodb replica-set txn: FAIL (failures=%d)\n", atomic_load(&failures));
         return 0;
     }
-    printf("mongodb replica-set txn: PASS (committed=%" PRIuFAST64 ")\n",
-           atomic_load(&committed));
+    printf("mongodb replica-set txn: PASS (committed=%" PRIuFAST64 ")\n", atomic_load(&committed));
     return 1;
 }
 

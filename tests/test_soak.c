@@ -38,7 +38,7 @@ proc_rss_kb(void)
     if (!f) {
         return -1;
     }
-    char  line[256];
+    char    line[256];
     int64_t rss = -1;
     while (fgets(line, sizeof(line), f)) {
         if (sscanf(line, "VmRSS: %" SCNd64 " kB", &rss) == 1) {
@@ -82,10 +82,10 @@ env_i64(const char* name, int64_t def)
 }
 
 typedef struct {
-    corm_pool_t*   pool;
-    int            worker_id;
-    int64_t        ops;
-    atomic_int*    failures;
+    corm_pool_t*          pool;
+    int                   worker_id;
+    int64_t               ops;
+    atomic_int*           failures;
     atomic_uint_fast64_t* total_ops;
 } soak_worker_arg_t;
 
@@ -118,8 +118,10 @@ soak_worker(void* arg)
                   "worker INT NOT NULL,"
                   "seq INT NOT NULL,"
                   "val TEXT NOT NULL)") != CORM_OK) {
-        fprintf(stderr, "worker %d: soak schema setup failed: %s\n",
-                w->worker_id, corm_get_error(setup)->message);
+        fprintf(stderr,
+                "worker %d: soak schema setup failed: %s\n",
+                w->worker_id,
+                corm_get_error(setup)->message);
     }
     corm_pool_release(w->pool, setup);
 
@@ -137,11 +139,15 @@ soak_worker(void* arg)
             continue;
         }
 
-        char     sql[256];
-        snprintf(sql, sizeof(sql),
+        char sql[256];
+        snprintf(sql,
+                 sizeof(sql),
                  "INSERT INTO soak_items(worker, seq, val) "
                  "VALUES (%d, %" PRId64 ", 'soak-%d-%" PRId64 "')",
-                 w->worker_id, i, w->worker_id, i);
+                 w->worker_id,
+                 i,
+                 w->worker_id,
+                 i);
 
         if (corm_exec(db, sql) != CORM_OK) {
             atomic_fetch_add(w->failures, 1);
@@ -151,13 +157,16 @@ soak_worker(void* arg)
         }
 
         corm_result_t* res = NULL;
-        corm_value_t params[2] = {
+        corm_value_t   params[2] = {
             {.type = CORM_INT, .v.i = w->worker_id},
-            {.type = CORM_INT, .v.i = i},
+            {.type = CORM_INT, .v.i = i           },
         };
         if (corm_raw_params(db,
                             "SELECT COUNT(*) FROM soak_items WHERE worker = ? AND seq = ?",
-                            params, 2, &res) != CORM_OK || !res || res->row_count != 1) {
+                            params,
+                            2,
+                            &res) != CORM_OK ||
+            !res || res->row_count != 1) {
             atomic_fetch_add(w->failures, 1);
             corm_result_release(res);
             corm_rollback(db);
@@ -191,12 +200,14 @@ main(void)
 
     /* ── Configuration (overridable via env) ─────────────────────────── */
     const int64_t duration_sec = env_i64("CORM_SOAK_DURATION_SEC", 10);
-    const int     n_workers    = (int)env_i64("CORM_SOAK_WORKERS", 4);
+    const int     n_workers = (int)env_i64("CORM_SOAK_WORKERS", 4);
     const int64_t ops_per_worker = env_i64("CORM_SOAK_OPS", 50);
 
     printf("=== CORM Soak Test ===\n");
     printf("duration=%lld sec, workers=%d, ops/worker=%lld\n",
-           (long long)duration_sec, n_workers, (long long)ops_per_worker);
+           (long long)duration_sec,
+           n_workers,
+           (long long)ops_per_worker);
 
     corm_config_t cfg = CORM_DEFAULT_CONFIG;
     cfg.max_open_conns = 8;
@@ -209,10 +220,10 @@ main(void)
         return 1;
     }
 
-    atomic_int failures = 0;
+    atomic_int           failures = 0;
     atomic_uint_fast64_t total_ops = 0;
 
-    pthread_t threads[n_workers];
+    pthread_t         threads[n_workers];
     soak_worker_arg_t args[n_workers];
 
     int64_t start_wall = time(NULL);
@@ -221,9 +232,11 @@ main(void)
     /* Launch workers.  Each worker runs ops_per_worker iterations; the
      * overall test bounds wall-clock time by duration_sec. */
     for (int t = 0; t < n_workers; t++) {
-        args[t] = (soak_worker_arg_t){
-            .pool = pool, .worker_id = t, .ops = ops_per_worker,
-            .failures = &failures, .total_ops = &total_ops};
+        args[t] = (soak_worker_arg_t){.pool = pool,
+                                      .worker_id = t,
+                                      .ops = ops_per_worker,
+                                      .failures = &failures,
+                                      .total_ops = &total_ops};
         if (pthread_create(&threads[t], NULL, soak_worker, &args[t]) != 0) {
             perror("pthread_create");
             corm_pool_destroy(pool);
@@ -239,7 +252,7 @@ main(void)
 
     while (time(NULL) < end_wall) {
         int64_t rss = proc_rss_kb();
-        int64_t fd  = proc_fd_count();
+        int64_t fd = proc_fd_count();
         if (rss > 0 && rss > max_rss_kb) {
             max_rss_kb = rss;
         }
@@ -254,7 +267,9 @@ main(void)
              * borrow/release cycles; flag sustained nonzero. */
             fprintf(stderr,
                     "soak: warning active=%d waiters=%d at t=%lld\n",
-                    st.active, st.waiters, (long long)(time(NULL) - start_wall));
+                    st.active,
+                    st.waiters,
+                    (long long)(time(NULL) - start_wall));
         }
 
         samples++;
@@ -271,11 +286,17 @@ main(void)
     corm_pool_get_stats(pool, &st);
 
     printf("soak: total_ops=%" PRIuFAST64 " failures=%d\n",
-           atomic_load(&total_ops), atomic_load(&failures));
+           atomic_load(&total_ops),
+           atomic_load(&failures));
     printf("soak: pool total=%d idle=%d active=%d waiters=%d\n",
-           st.total, st.idle, st.active, st.waiters);
+           st.total,
+           st.idle,
+           st.active,
+           st.waiters);
     printf("soak: max_rss_kb=%" PRId64 " max_fd=%" PRId64 " samples=%" PRId64 "\n",
-           max_rss_kb, max_fd, samples);
+           max_rss_kb,
+           max_fd,
+           samples);
 
     /* ── Assertions ──────────────────────────────────────────────────── */
     int ok = 1;
