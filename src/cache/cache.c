@@ -172,6 +172,9 @@ is_table_ver_key(const char* key)
     if (!key || !key[0]) {
         return false;
     }
+    if (strncmp(key, "fence:", 6) == 0 && key[6] != '\0') {
+        return true;
+    }
     const char* colon = strchr(key, ':');
     return colon && colon > key && strncmp(colon, ":ver:", 5) == 0 && colon[5] != '\0';
 }
@@ -921,6 +924,9 @@ corm_lock_acquire(corm_cache_t*      cache,
                   int64_t            ttl_ms,
                   corm_lock_token_t* out_token)
 {
+    if (out_token) {
+        memset(out_token, 0, sizeof(*out_token));
+    }
     if (!cache || !cache->ops || !cache->ops->lock_acquire || !key || !key[0] || !out_token) {
         return CORM_ERR_NULL;
     }
@@ -940,6 +946,26 @@ corm_lock_acquire(corm_cache_t*      cache,
     if (err == CORM_OK) {
         snprintf(out_token->key, sizeof(out_token->key), "%s", key);
         snprintf(out_token->token, sizeof(out_token->token), "%s", tok);
+        out_token->acquired_at_ms = cache_now_ms();
+        out_token->lease_ms = lease;
+        out_token->fencing_token = 0;
+        if (cache->ops->incr) {
+            char fkey[300];
+            int  fn = snprintf(fkey, sizeof(fkey), "fence:%s", key);
+            if (fn > 0 && (size_t)fn < sizeof(fkey)) {
+                int64_t fval = 0;
+                if (cache->ops->incr(cache->impl, fkey, &fval) == CORM_OK && fval > 0) {
+                    out_token->fencing_token = (uint64_t)fval;
+                }
+            }
+        }
+    } else if (err == CORM_ERR_CONN || err == CORM_ERR_TIMEOUT) {
+        /* Preserve key/token so caller can release a lock that may have committed on timeout */
+        snprintf(out_token->key, sizeof(out_token->key), "%s", key);
+        snprintf(out_token->token, sizeof(out_token->token), "%s", tok);
+        out_token->acquired_at_ms = 0;
+        out_token->lease_ms = lease;
+        out_token->fencing_token = 0;
     }
     cache_release(cache);
     return err;
@@ -974,6 +1000,32 @@ corm_lock_renew(corm_cache_t* cache, const corm_lock_token_t* token, int64_t ttl
     corm_err_t err = cache->ops->lock_renew(cache->impl, token->key, token->token, lease);
     cache_release(cache);
     return err;
+}
+
+corm_err_t
+corm_lock_renew_lease(corm_cache_t* cache, corm_lock_token_t* token, int64_t ttl_ms)
+{
+    int64_t    lease = ttl_ms > 0 ? ttl_ms : 10000;
+    corm_err_t err = corm_lock_renew(cache, token, lease);
+    if (err == CORM_OK && token) {
+        token->acquired_at_ms = cache_now_ms();
+        token->lease_ms = lease;
+    }
+    return err;
+}
+
+int64_t
+corm_lock_remaining_ms(const corm_lock_token_t* token)
+{
+    if (!token || token->acquired_at_ms <= 0 || token->lease_ms <= 0) {
+        return 0;
+    }
+    int64_t now = cache_now_ms();
+    if (now < token->acquired_at_ms) {
+        return token->lease_ms;
+    }
+    int64_t elapsed = now - token->acquired_at_ms;
+    return (elapsed < token->lease_ms) ? (token->lease_ms - elapsed) : 0;
 }
 
 /* ── Binary Result Set Codec ── */

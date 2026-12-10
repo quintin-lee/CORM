@@ -24,10 +24,24 @@ typedef struct corm_cache_config {
 
 #define CORM_CACHE_DEFAULT_CONFIG {60000, 10000, "corm", true}
 
-/** Ownership token returned by corm_lock_acquire(). */
+/** Ownership token returned by corm_lock_acquire().
+ *
+ *  Distributed lock guarantees:
+ *  - Single-instance Redis locks are best-effort advisory leases backed by
+ *    server TTL (SET NX PX) and Lua compare-and-delete/pexpire CAS. They do
+ *    NOT provide multi-node consensus (Redlock quorum) or linearizable safety
+ *    across arbitrary process pauses without downstream fencing validation.
+ *  - Always inspect fencing_token (monotonic per key when backend supports
+ *    INCR) and verify remaining lease time via corm_lock_remaining_ms() before
+ *    performing critical side effects; propagate fencing_token to downstream
+ *    storage so stale lease holders are rejected. */
 typedef struct corm_lock_token {
-    char key[256];
-    char token[64];
+    char     key[256];
+    char     token[64];
+    int64_t  acquired_at_ms; /**< Monotonic timestamp (ms) of last confirmed acquire/renew (0 if
+                                unconfirmed) */
+    int64_t  lease_ms;       /**< Requested lease duration in ms */
+    uint64_t fencing_token;  /**< Monotonic fencing counter per lock key (0 if unavailable) */
 } corm_lock_token_t;
 
 /** Virtual table implemented by cache/lock backends (in-memory, Redis, custom). */
@@ -88,7 +102,11 @@ extern corm_err_t corm_cache_del(corm_cache_t* cache, const char* key);
 /* ── Explicit Distributed Lock API ── */
 
 /** Acquire a distributed lock with lease TTL in ms (<= 0 -> 10000 ms).
- *  Returns CORM_OK and populates out_token on success, CORM_ERR_LOCK if held. */
+ *  Returns CORM_OK and populates out_token (including acquired_at_ms, lease_ms,
+ *  and monotonic fencing_token) on success, or CORM_ERR_LOCK if currently held.
+ *  On ambiguous transport failures (CORM_ERR_CONN / CORM_ERR_TIMEOUT), out_token->key
+ *  and out_token->token are preserved (with acquired_at_ms = 0, fencing_token = 0)
+ *  so the caller can invoke corm_lock_release() for idempotent cleanup. */
 extern corm_err_t corm_lock_acquire(corm_cache_t*      cache,
                                     const char*        key,
                                     int64_t            ttl_ms,
@@ -100,6 +118,14 @@ extern corm_err_t corm_lock_release(corm_cache_t* cache, const corm_lock_token_t
 /** Extend the lease TTL of an active lock if the token still matches. */
 extern corm_err_t
 corm_lock_renew(corm_cache_t* cache, const corm_lock_token_t* token, int64_t ttl_ms);
+
+/** Extend the lease TTL and update token->acquired_at_ms / token->lease_ms on success. */
+extern corm_err_t
+corm_lock_renew_lease(corm_cache_t* cache, corm_lock_token_t* token, int64_t ttl_ms);
+
+/** Compute estimated remaining lease time in ms based on CLOCK_MONOTONIC
+ *  (returns 0 if expired, unconfirmed, or token is NULL). */
+extern int64_t corm_lock_remaining_ms(const corm_lock_token_t* token);
 
 /* ── Database Read-Through Query Cache Attachment ── */
 

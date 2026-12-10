@@ -14,6 +14,7 @@ corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
     }
     memset(out, 0, sizeof(*out));
     snprintf(out->host, sizeof(out->host), "127.0.0.1");
+    snprintf(out->key_prefix, sizeof(out->key_prefix), "corm");
     out->port = 6379;
     out->connect_timeout_ms = 3000;
     out->io_timeout_ms = 3000;
@@ -129,6 +130,24 @@ corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
                     if (rc != CORM_OK) {
                         goto cleanup;
                     }
+                } else if (strcmp(k, "key_prefix") == 0 || strcmp(k, "prefix") == 0) {
+                    if (!v[0]) {
+                        rc = CORM_ERR_TYPE;
+                        goto cleanup;
+                    }
+                    rc = corm_uri_percent_decode(
+                        v, strlen(v), out->key_prefix, sizeof(out->key_prefix));
+                    if (rc != CORM_OK) {
+                        goto cleanup;
+                    }
+                    for (const char* p = out->key_prefix; *p; p++) {
+                        unsigned char ch = (unsigned char)*p;
+                        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                              (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.')) {
+                            rc = CORM_ERR_TYPE;
+                            goto cleanup;
+                        }
+                    }
                 }
             }
             if (!amp) {
@@ -178,6 +197,25 @@ corm_redis_format_key(const char* kind, const char* key, char* out, size_t out_s
         return CORM_ERR_BOUNDS;
     }
     int n = snprintf(out, out_sz, "%s:%s", kind, key);
+    if (n < 0 || (size_t)n >= out_sz) {
+        out[0] = '\0';
+        return CORM_ERR_BOUNDS;
+    }
+    return CORM_OK;
+}
+
+corm_err_t
+corm_redis_format_ns_key(
+    const char* prefix, const char* kind, const char* key, char* out, size_t out_sz)
+{
+    if (!kind || !key || !out) {
+        return CORM_ERR_NULL;
+    }
+    if (!kind[0] || !key[0] || out_sz == 0) {
+        return CORM_ERR_BOUNDS;
+    }
+    const char* ns = (prefix && prefix[0]) ? prefix : "corm";
+    int         n = snprintf(out, out_sz, "%s:%s:%s", ns, kind, key);
     if (n < 0 || (size_t)n >= out_sz) {
         out[0] = '\0';
         return CORM_ERR_BOUNDS;
@@ -276,11 +314,28 @@ typedef struct {
     bool            use_tls;
     int             connect_timeout_ms;
     int             io_timeout_ms;
+    char            key_prefix[64];
     char            tls_ca_cert[256];
     char            tls_cert[256];
     char            tls_key[256];
     char            tls_sni[256];
 } redis_cache_impl_t;
+
+static const char*
+redis_classify_kv_kind(const char* key)
+{
+    if (!key) {
+        return "kv";
+    }
+    if (strncmp(key, "fence:", 6) == 0) {
+        return "fence";
+    }
+    const char* colon = strchr(key, ':');
+    if (colon && colon > key && strncmp(colon, ":ver:", 5) == 0 && colon[5] != '\0') {
+        return "qver";
+    }
+    return "kv";
+}
 
 static int64_t
 redis_now_ms(void)
@@ -350,6 +405,7 @@ redis_parse_dsn(const char* dsn, redis_cache_impl_t* rc)
     rc->use_tls = parsed.use_tls;
     rc->connect_timeout_ms = parsed.connect_timeout_ms;
     rc->io_timeout_ms = parsed.io_timeout_ms;
+    memcpy(rc->key_prefix, parsed.key_prefix, sizeof(rc->key_prefix));
     memcpy(rc->tls_ca_cert, parsed.tls_ca_cert, sizeof(rc->tls_ca_cert));
     memcpy(rc->tls_cert, parsed.tls_cert, sizeof(rc->tls_cert));
     memcpy(rc->tls_key, parsed.tls_key, sizeof(rc->tls_key));
@@ -555,7 +611,8 @@ rc_get(void* impl, const char* key, void** out_data, size_t* out_len)
 {
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
     char                rkey[512];
-    corm_err_t          kerr = corm_redis_format_key("kv", key, rkey, sizeof(rkey));
+    corm_err_t          kerr = corm_redis_format_ns_key(
+        rc->key_prefix, redis_classify_kv_kind(key), key, rkey, sizeof(rkey));
     if (kerr != CORM_OK) {
         return kerr;
     }
@@ -594,7 +651,8 @@ rc_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_ms
 {
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
     char                rkey[512];
-    corm_err_t          kerr = corm_redis_format_key("kv", key, rkey, sizeof(rkey));
+    corm_err_t          kerr = corm_redis_format_ns_key(
+        rc->key_prefix, redis_classify_kv_kind(key), key, rkey, sizeof(rkey));
     if (kerr != CORM_OK) {
         return kerr;
     }
@@ -634,7 +692,8 @@ rc_del(void* impl, const char* key)
 {
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
     char                rkey[512];
-    corm_err_t          kerr = corm_redis_format_key("kv", key, rkey, sizeof(rkey));
+    corm_err_t          kerr = corm_redis_format_ns_key(
+        rc->key_prefix, redis_classify_kv_kind(key), key, rkey, sizeof(rkey));
     if (kerr != CORM_OK) {
         return kerr;
     }
@@ -656,7 +715,8 @@ rc_incr(void* impl, const char* key, int64_t* out_val)
 {
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
     char                rkey[512];
-    corm_err_t          kerr = corm_redis_format_key("kv", key, rkey, sizeof(rkey));
+    corm_err_t          kerr = corm_redis_format_ns_key(
+        rc->key_prefix, redis_classify_kv_kind(key), key, rkey, sizeof(rkey));
     if (kerr != CORM_OK) {
         return kerr;
     }
@@ -685,7 +745,7 @@ rc_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
 {
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
     char                rkey[512];
-    corm_err_t          kerr = corm_redis_format_key("lock", key, rkey, sizeof(rkey));
+    corm_err_t kerr = corm_redis_format_ns_key(rc->key_prefix, "lock", key, rkey, sizeof(rkey));
     if (kerr != CORM_OK) {
         return kerr;
     }
@@ -717,7 +777,7 @@ rc_lock_release(void* impl, const char* key, const char* token)
                               "redis.call('del', KEYS[1]) else return 0 end";
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
     char                rkey[512];
-    corm_err_t          kerr = corm_redis_format_key("lock", key, rkey, sizeof(rkey));
+    corm_err_t kerr = corm_redis_format_ns_key(rc->key_prefix, "lock", key, rkey, sizeof(rkey));
     if (kerr != CORM_OK) {
         return kerr;
     }
@@ -744,7 +804,7 @@ rc_lock_renew(void* impl, const char* key, const char* token, int64_t ttl_ms)
                               "redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end";
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
     char                rkey[512];
-    corm_err_t          kerr = corm_redis_format_key("lock", key, rkey, sizeof(rkey));
+    corm_err_t kerr = corm_redis_format_ns_key(rc->key_prefix, "lock", key, rkey, sizeof(rkey));
     if (kerr != CORM_OK) {
         return kerr;
     }

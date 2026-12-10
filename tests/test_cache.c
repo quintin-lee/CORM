@@ -945,6 +945,93 @@ test_prod17_redis_circuit_breaker_backoff(void)
     printf("PASS\n");
 }
 
+static corm_err_t
+ambiguous_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
+{
+    (void)impl;
+    (void)key;
+    (void)token;
+    (void)ttl_ms;
+    return CORM_ERR_TIMEOUT;
+}
+
+static corm_err_t
+ambiguous_lock_release(void* impl, const char* key, const char* token)
+{
+    corm_lock_token_t* captured = (corm_lock_token_t*)impl;
+    snprintf(captured->key, sizeof(captured->key), "%s", key);
+    snprintf(captured->token, sizeof(captured->token), "%s", token);
+    return CORM_OK;
+}
+
+static const corm_cache_ops_t g_ambiguous_lock_ops = {
+    .lock_acquire = ambiguous_lock_acquire,
+    .lock_release = ambiguous_lock_release,
+    .close = fail_close,
+};
+
+static void
+test_prod18_lock_fencing_timestamps_and_namespaces(void)
+{
+    printf("  TEST: [PROD-18] lock timestamps, fencing tokens, ambiguous timeout token, & "
+           "namespaces ... ");
+
+    /* 1. Ambiguous CORM_ERR_TIMEOUT preserves out_token key/token for idempotent release */
+    corm_lock_token_t captured = {0};
+    corm_cache_t*     amb = (corm_cache_t*)corm_calloc(1, sizeof(corm_cache_t));
+    assert(amb != NULL);
+    amb->name = "ambiguous";
+    amb->ops = &g_ambiguous_lock_ops;
+    amb->impl = &captured;
+    corm_cache_lifecycle_init(amb);
+
+    corm_lock_token_t tok = {0};
+    assert(corm_lock_acquire(amb, "amb_key", 2000, &tok) == CORM_ERR_TIMEOUT);
+    assert(strcmp(tok.key, "amb_key") == 0);
+    assert(tok.token[0] != '\0');
+    assert(tok.acquired_at_ms == 0);
+    assert(tok.fencing_token == 0);
+    assert(corm_lock_remaining_ms(&tok) == 0);
+    assert(corm_lock_release(amb, &tok) == CORM_OK);
+    assert(strcmp(captured.key, "amb_key") == 0);
+    assert(strcmp(captured.token, tok.token) == 0);
+    corm_cache_close(amb);
+
+    /* 2. Memory cache lock: timestamps + monotonic fencing tokens survive release/reacquire */
+    corm_cache_t* mc = NULL;
+    assert(corm_cache_memory_open(&mc) == CORM_OK);
+    corm_lock_token_t l1 = {0}, l2 = {0};
+    assert(corm_lock_acquire(mc, "fence_job", 1000, &l1) == CORM_OK);
+    assert(l1.acquired_at_ms > 0);
+    assert(l1.lease_ms == 1000);
+    assert(l1.fencing_token == 1);
+    assert(corm_lock_remaining_ms(&l1) > 0 && corm_lock_remaining_ms(&l1) <= 1000);
+    assert(corm_lock_renew_lease(mc, &l1, 2000) == CORM_OK);
+    assert(l1.lease_ms == 2000);
+    assert(corm_lock_release(mc, &l1) == CORM_OK);
+
+    assert(corm_lock_acquire(mc, "fence_job", 1000, &l2) == CORM_OK);
+    assert(l2.fencing_token > l1.fencing_token);
+    assert(corm_lock_release(mc, &l2) == CORM_OK);
+    corm_cache_close(mc);
+
+    /* 3. Redis namespaced lock / qver / kv keys & key_prefix validation */
+    char ns_buf[128];
+    assert(corm_redis_format_ns_key("svc1", "lock", "job1", ns_buf, sizeof(ns_buf)) == CORM_OK);
+    assert(strcmp(ns_buf, "svc1:lock:job1") == 0);
+    assert(corm_redis_format_ns_key(NULL, "qver", "svc1:ver:users", ns_buf, sizeof(ns_buf)) ==
+           CORM_OK);
+    assert(strcmp(ns_buf, "corm:qver:svc1:ver:users") == 0);
+
+    corm_redis_dsn_t rd;
+    assert(corm_redis_parse_dsn("redis://localhost:6379/0?key_prefix=svc_a", &rd) == CORM_OK);
+    assert(strcmp(rd.key_prefix, "svc_a") == 0);
+    assert(corm_redis_parse_dsn("redis://localhost:6379/0?key_prefix=bad:pfx", &rd) ==
+           CORM_ERR_TYPE);
+
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -961,6 +1048,7 @@ main(void)
     test_prod15_isolation_lru_ver_and_fail_closed();
     test_prod16_redis_dsn_timeouts_and_percent_decode();
     test_prod17_redis_circuit_breaker_backoff();
+    test_prod18_lock_fencing_timestamps_and_namespaces();
     printf("\nAll cache & lock tests passed!\n");
     return 0;
 }

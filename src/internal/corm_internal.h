@@ -464,6 +464,7 @@ typedef struct corm_redis_dsn {
     bool use_tls;
     int  connect_timeout_ms;
     int  io_timeout_ms;
+    char key_prefix[64];
     char tls_ca_cert[256];
     char tls_cert[256];
     char tls_key[256];
@@ -472,6 +473,8 @@ typedef struct corm_redis_dsn {
 
 corm_err_t corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out);
 corm_err_t corm_redis_format_key(const char* kind, const char* key, char* out, size_t out_sz);
+corm_err_t corm_redis_format_ns_key(
+    const char* prefix, const char* kind, const char* key, char* out, size_t out_sz);
 
 typedef struct corm_redis_cb {
     int     consecutive_failures;
