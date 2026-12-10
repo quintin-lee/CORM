@@ -438,6 +438,72 @@ bool corm_is_valid_conflict_action(const char* s);
 bool corm_is_valid_fk_ref(const char* ref);
 bool corm_is_valid_default_value(const char* val);
 
+/* ── SQL fragment validation for raw-clause APIs ── */
+
+/* Validate a raw JOIN clause. Allows JOIN keywords, identifiers, ON/USING/AS,
+ * parentheses, comparison operators, commas, dots. Rejects semicolons,
+ * comments, and DDL/DML keywords (SELECT/INSERT/UPDATE/DELETE/DROP/etc.). */
+bool corm_is_valid_join_clause(const char* s);
+
+/* Validate a raw GROUP BY clause. Allows identifiers, commas, ASC/DESC,
+ * NULLS FIRST/LAST. Rejects dangerous characters and keywords. */
+bool corm_is_valid_group_clause(const char* s);
+
+/* Validate a raw HAVING clause. Allows identifiers, aggregate functions,
+ * comparison/logical operators, placeholders (?). Rejects dangerous
+ * characters and keywords. */
+bool corm_is_valid_having_clause(const char* s);
+
+/* Validate a raw SET expression (right-hand side of field = expr).
+ * Allows identifiers, numeric/string literals, arithmetic operators,
+ * placeholders (?). Rejects dangerous characters and keywords. */
+bool corm_is_valid_set_expr(const char* s);
+
+/* ── SQL fragment validation for raw-clause APIs ── */
+
+/* Validate a raw JOIN clause. Allows JOIN keywords, identifiers, comments,
+ * string literals, operators. Rejects semicolons and DDL/DML keywords. */
+bool corm_is_valid_join_clause(const char* s);
+
+/* Validate a raw GROUP BY clause. */
+bool corm_is_valid_group_clause(const char* s);
+
+/* Validate a raw HAVING clause. */
+bool corm_is_valid_having_clause(const char* s);
+
+/* Validate a raw SET expression (right-hand side of field = expr). */
+bool corm_is_valid_set_expr(const char* s);
+
+/* ── SQL fragment validation for raw-clause APIs ── */
+
+/* Validate a raw JOIN clause. Allows JOIN keywords, identifiers, comments,
+ * string literals, operators. Rejects semicolons and DDL/DML keywords. */
+bool corm_is_valid_join_clause(const char* s);
+
+/* Validate a raw GROUP BY clause. */
+bool corm_is_valid_group_clause(const char* s);
+
+/* Validate a raw HAVING clause. */
+bool corm_is_valid_having_clause(const char* s);
+
+/* Validate a raw SET expression (right-hand side of field = expr). */
+bool corm_is_valid_set_expr(const char* s);
+
+/* ── SQL fragment validation for raw-clause APIs ── */
+
+/* Validate a raw JOIN clause. Allows JOIN keywords, identifiers, comments,
+ * string literals, operators. Rejects semicolons and DDL/DML keywords. */
+bool corm_is_valid_join_clause(const char* s);
+
+/* Validate a raw GROUP BY clause. */
+bool corm_is_valid_group_clause(const char* s);
+
+/* Validate a raw HAVING clause. */
+bool corm_is_valid_having_clause(const char* s);
+
+/* Validate a raw SET expression (right-hand side of field = expr). */
+bool corm_is_valid_set_expr(const char* s);
+
 corm_err_t  corm_update_internal(corm_query_t* q, int* affected, void* record);
 corm_err_t  corm_delete_internal(corm_query_t* q, int* affected, void* record);
 void        corm_query_free_structured_fields(corm_query_t* q);
