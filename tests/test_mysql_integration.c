@@ -89,6 +89,48 @@ test_mysql_simple_query(void)
     }
     corm_result_release(dt_res);
 
+    /* SEC-02: large (>4KB) TEXT and (>64KB) BLOB via prepared statement */
+    if (corm_exec(db,
+                  "CREATE TABLE IF NOT EXISTS test_large(id INT AUTO_INCREMENT PRIMARY KEY, "
+                  "big_txt LONGTEXT, big_bin LONGBLOB)") == CORM_OK) {
+        size_t         txt_sz = 8192;
+        size_t         bin_sz = 80000;
+        char*          big_txt = (char*)malloc(txt_sz + 1);
+        unsigned char* big_bin = (unsigned char*)malloc(bin_sz);
+        if (big_txt && big_bin) {
+            memset(big_txt, 'A', txt_sz);
+            big_txt[txt_sz] = '\0';
+            memset(big_bin, 0x5A, bin_sz);
+            corm_value_t ins_p[2] = {
+                {.type = CORM_TEXT, .is_null = false, .v.s = big_txt             },
+                {.type = CORM_BLOB, .is_null = false, .v.blob = {big_bin, bin_sz}},
+            };
+            if (corm_exec_params(
+                    db, "INSERT INTO test_large(big_txt, big_bin) VALUES (?, ?)", ins_p, 2) ==
+                CORM_OK) {
+                corm_value_t   id_p = {.type = CORM_INT64, .is_null = false, .v.i = 0};
+                corm_result_t* lres = NULL;
+                if (corm_raw_params(db,
+                                    "SELECT big_txt, big_bin FROM test_large WHERE id > ? "
+                                    "ORDER BY id DESC LIMIT 1",
+                                    &id_p,
+                                    1,
+                                    &lres) == CORM_OK &&
+                    lres && lres->row_count == 1) {
+                    const char*   got_txt = corm_result_string(lres, 0, 0);
+                    corm_value_t* got_bin = corm_result_value(lres, 0, 1);
+                    if (got_txt && strlen(got_txt) == txt_sz && got_bin &&
+                        got_bin->v.blob.len == bin_sz) {
+                        printf("MySQL large TEXT/BLOB prepared query passed\n");
+                    }
+                }
+                corm_result_release(lres);
+            }
+        }
+        free(big_txt);
+        free(big_bin);
+    }
+
     corm_close(db);
 }
 

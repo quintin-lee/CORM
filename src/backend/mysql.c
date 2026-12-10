@@ -459,6 +459,10 @@ mysql_stmt_query(corm_t*         db,
     int          col_count = mysql_num_fields(meta);
     MYSQL_FIELD* fields = mysql_fetch_fields(meta);
 
+    /* Populate fields[i].max_length accurately so large TEXT/BLOB columns are not truncated. */
+    bool update_max_len = true;
+    mysql_stmt_attr_set(stmt, STMT_ATTR_UPDATE_MAX_LENGTH, &update_max_len);
+
     /* Store results so max_length is populated */
     if (mysql_stmt_store_result(stmt) != 0) {
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
@@ -477,6 +481,12 @@ mysql_stmt_query(corm_t*         db,
     /* Column info */
     for (int i = 0; i < col_count; i++) {
         res->column_names[i] = corm_strdup(fields[i].name);
+        if (!res->column_names[i]) {
+            mysql_free_result(meta);
+            mysql_stmt_free_result(stmt);
+            corm_result_release(res);
+            return CORM_ERR_NOMEM;
+        }
         res->column_types[i] = mysql_field_to_corm_type(fields[i].type);
     }
 
@@ -495,16 +505,20 @@ mysql_stmt_query(corm_t*         db,
             free(is_null);
             free(lengths);
             free(errors);
-            for (int i = 0; i < col_count; i++) {
-                free(buffers[i]);
+            if (buffers) {
+                for (int i = 0; i < col_count; i++) {
+                    free(buffers[i]);
+                }
+                free(buffers);
             }
-            free(buffers);
             free(buf_lens);
             mysql_free_result(meta);
+            mysql_stmt_free_result(stmt);
             corm_result_release(res);
             return CORM_ERR_NOMEM;
         }
 
+        bool alloc_ok = true;
         for (int i = 0; i < col_count; i++) {
             result_bind[i].is_null = (void*)&is_null[i];
             result_bind[i].length = &lengths[i];
@@ -529,37 +543,37 @@ mysql_stmt_query(corm_t*         db,
             switch (res->column_types[i]) {
             case CORM_INT64:
                 buf_lens[i] = sizeof(long long);
-                buffers[i] = (char*)calloc(1, buf_lens[i]);
-                result_bind[i].buffer = buffers[i];
-                result_bind[i].buffer_length = buf_lens[i];
                 break;
             case CORM_DOUBLE:
                 buf_lens[i] = sizeof(double);
-                buffers[i] = (char*)calloc(1, buf_lens[i]);
-                result_bind[i].buffer = buffers[i];
-                result_bind[i].buffer_length = buf_lens[i];
                 break;
             case CORM_BLOB:
-                /* Use max_length from stored result, fallback to 64KB */
                 buf_lens[i] =
                     (unsigned long)(fields[i].max_length > 0 ? fields[i].max_length : 65536);
-                buffers[i] = (char*)calloc(1, buf_lens[i]);
-                result_bind[i].buffer = buffers[i];
-                result_bind[i].buffer_length = buf_lens[i];
                 break;
-            default:
-                /* TEXT / VARCHAR etc */
-                buf_lens[i] =
-                    (unsigned long)(fields[i].max_length > 0 ? fields[i].max_length + 1 : 4096);
-                buffers[i] = (char*)calloc(1, buf_lens[i]);
-                result_bind[i].buffer = buffers[i];
-                result_bind[i].buffer_length = buf_lens[i];
+            default: {
+                unsigned long mlen = fields[i].max_length;
+                if (mlen > 0 && mlen < (unsigned long)UINT32_MAX) {
+                    buf_lens[i] = mlen + 1;
+                } else {
+                    buf_lens[i] = 4096;
+                }
                 break;
             }
+            }
+            buffers[i] = (char*)calloc(1, buf_lens[i]);
+            if (!buffers[i]) {
+                alloc_ok = false;
+                break;
+            }
+            result_bind[i].buffer = buffers[i];
+            result_bind[i].buffer_length = buf_lens[i];
         }
 
-        if (mysql_stmt_bind_result(stmt, result_bind) != 0) {
-            corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+        if (!alloc_ok || mysql_stmt_bind_result(stmt, result_bind) != 0) {
+            if (alloc_ok) {
+                corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+            }
             free(result_bind);
             free(is_null);
             free(lengths);
@@ -570,13 +584,16 @@ mysql_stmt_query(corm_t*         db,
             free(buffers);
             free(buf_lens);
             mysql_free_result(meta);
+            mysql_stmt_free_result(stmt);
             corm_result_release(res);
-            return CORM_ERR_BACKEND;
+            return alloc_ok ? CORM_ERR_BACKEND : CORM_ERR_NOMEM;
         }
 
         /* Fetch rows */
         int r = 0;
-        while (mysql_stmt_fetch(stmt) == 0) {
+        int fetch_rc;
+        while (r < row_count &&
+               ((fetch_rc = mysql_stmt_fetch(stmt)) == 0 || fetch_rc == MYSQL_DATA_TRUNCATED)) {
             for (int i = 0; i < col_count; i++) {
                 corm_value_t* v = &res->rows[r][i];
                 v->type = res->column_types[i];
@@ -593,19 +610,30 @@ mysql_stmt_query(corm_t*         db,
                     break;
                 case CORM_TEXT:
                 case CORM_JSON:
+                    buffers[i][buf_lens[i] - 1] = '\0';
                     v->v.s = corm_strdup(buffers[i]);
                     break;
                 case CORM_DATETIME:
+                    buffers[i][buf_lens[i] - 1] = '\0';
                     v->v.i = corm_datetime_from_iso(buffers[i], NULL);
                     break;
-                case CORM_BLOB:
-                    v->v.blob.data = corm_malloc(lengths[i]);
-                    if (v->v.blob.data) {
-                        memcpy(v->v.blob.data, buffers[i], lengths[i]);
-                        v->v.blob.len = (size_t)lengths[i];
+                case CORM_BLOB: {
+                    size_t copy_len =
+                        lengths[i] < buf_lens[i] ? (size_t)lengths[i] : (size_t)buf_lens[i];
+                    if (copy_len > 0) {
+                        v->v.blob.data = corm_malloc(copy_len);
+                        if (v->v.blob.data) {
+                            memcpy(v->v.blob.data, buffers[i], copy_len);
+                            v->v.blob.len = copy_len;
+                        }
+                    } else {
+                        v->v.blob.data = NULL;
+                        v->v.blob.len = 0;
                     }
                     break;
+                }
                 default:
+                    buffers[i][buf_lens[i] - 1] = '\0';
                     v->v.s = corm_strdup(buffers[i]);
                     v->type = CORM_TEXT;
                     break;
