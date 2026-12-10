@@ -279,7 +279,8 @@ mem_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_m
             mem_evict_entry(mc, mc->lru_tail);
         }
     } else {
-        while ((mc->entry_count >= mc->max_entries || len > mc->max_bytes - mc->total_bytes) &&
+        while ((mc->entry_count >= mc->max_entries || mc->total_bytes > mc->max_bytes ||
+                len > mc->max_bytes - mc->total_bytes) &&
                mc->lru_tail) {
             mem_evict_entry(mc, mc->lru_tail);
         }
@@ -339,9 +340,17 @@ mem_incr(void* impl, const char* key, int64_t* out_val)
         num_buf[e->len] = '\0';
         cur = strtoll(num_buf, NULL, 10);
     }
+    if (cur == INT64_MAX) {
+        pthread_mutex_unlock(&mc->mu);
+        return CORM_ERR_BOUNDS;
+    }
     cur++;
-    char     next_str[32];
-    int      slen = snprintf(next_str, sizeof(next_str), "%" PRId64, cur);
+    char next_str[32];
+    int  slen = snprintf(next_str, sizeof(next_str), "%" PRId64, cur);
+    if (slen <= 0 || (size_t)slen > mc->max_bytes) {
+        pthread_mutex_unlock(&mc->mu);
+        return CORM_ERR_BOUNDS;
+    }
     uint8_t* nbuf = (uint8_t*)corm_malloc((size_t)slen);
     if (!nbuf) {
         pthread_mutex_unlock(&mc->mu);
@@ -358,8 +367,11 @@ mem_incr(void* impl, const char* key, int64_t* out_val)
         mc->total_bytes += (size_t)slen;
         mem_lru_unlink(mc, e);
         mem_lru_push_head(mc, e);
+        while (mc->total_bytes > mc->max_bytes && mc->lru_tail && mc->lru_tail != e) {
+            mem_evict_entry(mc, mc->lru_tail);
+        }
     } else {
-        while ((mc->entry_count >= mc->max_entries ||
+        while ((mc->entry_count >= mc->max_entries || mc->total_bytes > mc->max_bytes ||
                 (size_t)slen > mc->max_bytes - mc->total_bytes) &&
                mc->lru_tail) {
             mem_evict_entry(mc, mc->lru_tail);
@@ -591,6 +603,22 @@ corm_cache_memory_open(corm_cache_t** out)
     corm_cache_lifecycle_init(cache);
     *out = cache;
     return CORM_OK;
+}
+
+void
+corm_cache_memory_set_limits(corm_cache_t* cache, size_t max_entries, size_t max_bytes)
+{
+    if (!cache || cache->ops != &g_mem_cache_ops || !cache->impl) {
+        return;
+    }
+    mem_cache_impl_t* mc = (mem_cache_impl_t*)cache->impl;
+    pthread_mutex_lock(&mc->mu);
+    mc->max_entries = max_entries;
+    mc->max_bytes = max_bytes;
+    while ((mc->entry_count > mc->max_entries || mc->total_bytes > mc->max_bytes) && mc->lru_tail) {
+        mem_evict_entry(mc, mc->lru_tail);
+    }
+    pthread_mutex_unlock(&mc->mu);
 }
 
 /* ── Public Cache & Lock Wrapper API ── */

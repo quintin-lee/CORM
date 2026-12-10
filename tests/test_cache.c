@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
+#include "../src/internal/corm_internal.h"
 #include "corm_pub.h"
 #include <assert.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -467,6 +469,45 @@ test_cache_sec43_concurrency(void)
     printf("PASS\n");
 }
 
+static void
+test_sec52_mem_incr_bounds(void)
+{
+    printf("  TEST: [SEC-52] mem_incr INT64_MAX & byte-cap eviction ... ");
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+
+    /* INT64_MAX overflow must return CORM_ERR_BOUNDS without UB */
+    assert(corm_cache_set(cache, "max_ctr", "9223372036854775807", 19, 0) == CORM_OK);
+    int64_t val = 0;
+    assert(cache->ops->incr(cache->impl, "max_ctr", &val) == CORM_ERR_BOUNDS);
+
+    /* Small byte cap: updating "b" from "9" (1B) to "10" (2B) must evict "a" (5B) */
+    corm_cache_memory_set_limits(cache, 16, 6);
+    assert(corm_cache_set(cache, "a", "12345", 5, 0) == CORM_OK);
+    assert(corm_cache_set(cache, "b", "9", 1, 0) == CORM_OK);
+    assert(cache->ops->incr(cache->impl, "b", &val) == CORM_OK);
+    assert(val == 10);
+
+    void*  v = NULL;
+    size_t l = 0;
+    assert(corm_cache_get(cache, "a", &v, &l) == CORM_ERR_NOTFOUND);
+    assert(corm_cache_get(cache, "b", &v, &l) == CORM_OK);
+    assert(l == 2 && memcmp(v, "10", 2) == 0);
+    corm_free(v);
+
+    /* New key increment exceeding max_bytes fails closed without underflow */
+    corm_cache_memory_set_limits(cache, 16, 2);
+    assert(corm_cache_set(cache, "c", "99", 2, 0) == CORM_OK);
+    assert(cache->ops->incr(cache->impl, "c", &val) == CORM_ERR_BOUNDS);
+
+    /* Value size > max_bytes on fresh key fails closed */
+    corm_cache_memory_set_limits(cache, 16, 0);
+    assert(cache->ops->incr(cache->impl, "d", &val) == CORM_ERR_BOUNDS);
+
+    corm_cache_close(cache);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -476,6 +517,7 @@ main(void)
     test_distributed_locks();
     test_memory_lru_eviction();
     test_cache_sec43_concurrency();
+    test_sec52_mem_incr_bounds();
     printf("\nAll cache & lock tests passed!\n");
     return 0;
 }

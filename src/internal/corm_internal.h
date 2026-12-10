@@ -311,6 +311,8 @@ typedef struct corm_redis_dsn {
 
 corm_err_t corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out);
 
+void corm_cache_memory_set_limits(corm_cache_t* cache, size_t max_entries, size_t max_bytes);
+
 corm_err_t corm_pg_build_conninfo(
     const char* dsn, char* conninfo, size_t conninfo_sz, char* err_buf, size_t err_buf_sz);
 
