@@ -7,51 +7,59 @@
 #include <stdlib.h>
 #include <string.h>
 
-void
+static void
+build_pg_dsn(char* buf, size_t buf_sz)
+{
+    const char* password = getenv("POSTGRES_PASSWORD");
+    if (password && password[0] != '\0') {
+        snprintf(buf, buf_sz, "postgres://postgres:%s@127.0.0.1:5432/postgres", password);
+    } else {
+        snprintf(buf, buf_sz, "postgres://postgres@127.0.0.1:5432/postgres");
+    }
+}
+
+static int
 test_pg_connect(void)
 {
-    corm_t*     db = NULL;
-    const char* password = getenv("POSTGRES_PASSWORD");
-    char        dsn_buf[256];
-    if (password && strlen(password) > 0) {
-        snprintf(
-            dsn_buf, sizeof(dsn_buf), "postgres://postgres:%s@127.0.0.1:5432/postgres", password);
-    } else {
-        strcpy(dsn_buf, "postgres://postgres@127.0.0.1:5432/postgres");
-    }
+    corm_t* db = NULL;
+    char    dsn_buf[256];
+    build_pg_dsn(dsn_buf, sizeof(dsn_buf));
+
     corm_err_t err = corm_open(dsn_buf, &db);
-    if (err != CORM_OK) {
-        printf("PG connect test skipped (no server): %s\n", corm_err_string(err));
-        return;
+    if (err != CORM_OK || !db) {
+        fprintf(stderr, "PG connect test failed: %s\n", corm_err_string(err));
+        return 0;
+    }
+    if (corm_ping(db) != CORM_OK) {
+        fprintf(stderr, "PG ping test failed\n");
+        corm_close(db);
+        return 0;
     }
     printf("PostgreSQL connection successful\n");
     corm_close(db);
+    return 1;
 }
 
-void
+static int
 test_pg_simple_query(void)
 {
-    corm_t*     db = NULL;
-    const char* password = getenv("POSTGRES_PASSWORD");
-    char        dsn_buf[256];
-    if (password && strlen(password) > 0) {
-        snprintf(
-            dsn_buf, sizeof(dsn_buf), "postgres://postgres:%s@127.0.0.1:5432/postgres", password);
-    } else {
-        strcpy(dsn_buf, "postgres://postgres@127.0.0.1:5432/postgres");
-    }
+    corm_t* db = NULL;
+    char    dsn_buf[256];
+    build_pg_dsn(dsn_buf, sizeof(dsn_buf));
+
     corm_err_t err = corm_open(dsn_buf, &db);
-    if (err != CORM_OK) {
-        return;
+    if (err != CORM_OK || !db) {
+        fprintf(stderr, "PG open failed: %s\n", corm_err_string(err));
+        return 0;
     }
 
     const char* create = "CREATE TABLE IF NOT EXISTS test_integ(id SERIAL "
                          "PRIMARY KEY, name VARCHAR(64))";
     err = corm_exec(db, create);
     if (err != CORM_OK) {
-        printf("PG exec CREATE failed: %s\n", corm_err_string(err));
+        fprintf(stderr, "PG exec CREATE failed: %s\n", corm_err_string(err));
         corm_close(db);
-        return;
+        return 0;
     }
 
     /* Insert with RETURNING to get the ID */
@@ -59,37 +67,41 @@ test_pg_simple_query(void)
     corm_result_t* res = NULL;
     err = corm_raw(db, insert, &res);
     if (err != CORM_OK || !res || res->row_count == 0) {
-        printf(
-            "PG INSERT failed: err=%s, rows=%d\n", corm_err_string(err), res ? res->row_count : 0);
+        fprintf(stderr,
+                "PG INSERT failed: err=%s, rows=%d\n",
+                corm_err_string(err),
+                res ? res->row_count : 0);
         corm_result_release(res);
         corm_close(db);
-        return;
+        return 0;
     }
 
-    int id = (int)res->rows[0][0].v.i;
-    printf("PG inserted row with id=%d\n", id);
+    int64_t id = corm_result_int(res, 0, 0);
+    printf("PG inserted row with id=%lld\n", (long long)id);
     corm_result_release(res);
 
-    /* Verify by selecting it back */
-    char query_buf[256];
-    snprintf(query_buf, sizeof(query_buf), "SELECT id, name FROM test_integ WHERE id = %d", id);
-    err = corm_raw(db, query_buf, &res);
+    /* Verify by selecting it back with parameter binding */
+    corm_value_t id_p = {.type = CORM_INT64, .is_null = false, .v.i = id};
+    err = corm_raw_params(db, "SELECT id, name FROM test_integ WHERE id = $1", &id_p, 1, &res);
     if (err != CORM_OK || !res || res->row_count == 0) {
-        printf("PG SELECT after insert failed: err=%s\n", corm_err_string(err));
+        fprintf(stderr, "PG SELECT after insert failed: err=%s\n", corm_err_string(err));
         corm_result_release(res);
         corm_close(db);
-        return;
+        return 0;
     }
 
-    const char* name = res->rows[0][1].v.s;
-    if (id == (int)res->rows[0][0].v.i && strcmp(name, "integration_test") == 0) {
-        printf("PG query verification passed: id=%d, name='%s'\n", id, name);
+    const char* name = corm_result_string(res, 0, 1);
+    int         ok = 0;
+    if (id == corm_result_int(res, 0, 0) && name && strcmp(name, "integration_test") == 0) {
+        printf("PG query verification passed: id=%lld, name='%s'\n", (long long)id, name);
+        ok = 1;
     } else {
-        printf("PG query verification mismatch\n");
+        fprintf(stderr, "PG query verification mismatch\n");
     }
 
     corm_result_release(res);
     corm_close(db);
+    return ok;
 }
 
 int
@@ -99,16 +111,10 @@ main(void)
     int total = 0;
 
     total++;
-    test_pg_connect();
-    if (1) {
-        passed++;
-    }
+    passed += test_pg_connect();
 
     total++;
-    test_pg_simple_query();
-    if (1) {
-        passed++;
-    }
+    passed += test_pg_simple_query();
 
     printf("%d/%d integration tests passed\n", passed, total);
     return passed == total ? 0 : 1;

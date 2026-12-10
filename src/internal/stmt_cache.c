@@ -176,12 +176,14 @@ corm_stmt_cache_put(corm_stmt_cache_t* cache, const char* sql, void* stmt)
         return CORM_ERR_NOMEM;
     }
 
-    entry->sql = strdup(sql);
+    size_t sql_len = strlen(sql);
+    entry->sql = malloc(sql_len + 1);
     if (!entry->sql) {
         free(entry);
         pthread_mutex_unlock(&cache->lock);
         return CORM_ERR_NOMEM;
     }
+    memcpy(entry->sql, sql, sql_len + 1);
     entry->stmt = stmt;
 
     /* Evict tail if full */

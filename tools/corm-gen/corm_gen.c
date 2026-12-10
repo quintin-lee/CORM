@@ -99,6 +99,9 @@ static int         g_verbose = 0;
 
 /* ── Helpers ───────────────────────────────────────────────────────── */
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 1, 2)))
+#endif
 static void
 die_fmt(const char* fmt, ...)
 {

@@ -299,10 +299,10 @@ sqlite_query(
                 default: {
                     const char* decl = sqlite3_column_decltype(stmt, i);
                     if (decl) {
-                        if (strcasecmp(decl, "DATETIME") == 0 ||
-                            strncasecmp(decl, "TIMESTAMP", 9) == 0) {
+                        if (corm_ascii_strcasecmp(decl, "DATETIME") == 0 ||
+                            corm_ascii_strncasecmp(decl, "TIMESTAMP", 9) == 0) {
                             col_types[i] = CORM_DATETIME;
-                        } else if (strcasecmp(decl, "JSON") == 0) {
+                        } else if (corm_ascii_strcasecmp(decl, "JSON") == 0) {
                             col_types[i] = CORM_JSON;
                         } else {
                             col_types[i] = CORM_TEXT;

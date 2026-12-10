@@ -411,7 +411,7 @@ mysql_free_bind(MYSQL_BIND* bind, corm_value_t* params, int param_count)
     }
     for (int i = 0; i < param_count; i++) {
         if (!params[i].is_null && params[i].type == CORM_DATETIME) {
-            free(bind[i].buffer);
+            corm_free(bind[i].buffer);
         }
     }
     free(bind);
@@ -469,7 +469,7 @@ mysql_bind_params(corm_value_t* params, int param_count, MYSQL_BIND** out_bind)
                     mysql_free_bind(bind, params, i);
                     return CORM_ERR_BOUNDS;
                 }
-                char* iso_copy = strdup(iso_buf);
+                char* iso_copy = corm_strdup(iso_buf);
                 if (!iso_copy) {
                     mysql_free_bind(bind, params, i);
                     return CORM_ERR_NOMEM;

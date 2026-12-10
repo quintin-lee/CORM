@@ -587,4 +587,50 @@ corm_find_last_at_before(char* start, const char* limit)
     return NULL;
 }
 
+/** ASCII-only tolower helper (C11, locale-independent). */
+static inline unsigned char
+corm_ascii_tolower(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+
+/** Locale-independent case-insensitive string equality (C11, replaces strcasecmp). */
+static inline int
+corm_ascii_strcasecmp(const char* a, const char* b)
+{
+    if (!a || !b) {
+        return (a == b) ? 0 : (a ? 1 : -1);
+    }
+    while (*a && *b) {
+        unsigned char ca = corm_ascii_tolower((unsigned char)*a);
+        unsigned char cb = corm_ascii_tolower((unsigned char)*b);
+        if (ca != cb) {
+            return (int)ca - (int)cb;
+        }
+        a++;
+        b++;
+    }
+    return (int)corm_ascii_tolower((unsigned char)*a) - (int)corm_ascii_tolower((unsigned char)*b);
+}
+
+/** Locale-independent case-insensitive prefix comparison (C11, replaces strncasecmp). */
+static inline int
+corm_ascii_strncasecmp(const char* a, const char* b, size_t n)
+{
+    if (n == 0) {
+        return 0;
+    }
+    if (!a || !b) {
+        return (a == b) ? 0 : (a ? 1 : -1);
+    }
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ca = corm_ascii_tolower((unsigned char)a[i]);
+        unsigned char cb = corm_ascii_tolower((unsigned char)b[i]);
+        if (ca != cb || ca == '\0') {
+            return (int)ca - (int)cb;
+        }
+    }
+    return 0;
+}
+
 #endif

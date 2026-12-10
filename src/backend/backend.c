@@ -18,18 +18,21 @@ corm_register_backend(corm_backend_type_t type, corm_backend_t* backend)
     if (!backend) {
         return CORM_ERR_NULL;
     }
-    pthread_mutex_lock(&g_backend_mutex);
-    if (g_backend_count >= CORM_MAX_BACKENDS) {
-        pthread_mutex_unlock(&g_backend_mutex);
-        return CORM_ERR_GENERIC;
+    if (backend->type != type) {
+        return CORM_ERR_TYPE;
     }
-    /* Check for duplicate */
+    pthread_mutex_lock(&g_backend_mutex);
+    /* Check for duplicate first so replacement works even at capacity */
     for (int i = 0; i < g_backend_count; i++) {
         if (g_backends[i] && g_backends[i]->type == type) {
             g_backends[i] = backend; /* replace */
             pthread_mutex_unlock(&g_backend_mutex);
             return CORM_OK;
         }
+    }
+    if (g_backend_count >= CORM_MAX_BACKENDS) {
+        pthread_mutex_unlock(&g_backend_mutex);
+        return CORM_ERR_GENERIC;
     }
     g_backends[g_backend_count++] = backend;
     pthread_mutex_unlock(&g_backend_mutex);
