@@ -119,13 +119,21 @@ test_arena_basic(void)
     corm_arena_destroy(arena);
     PASS();
 
-    TEST("arena grows automatically");
+    TEST("arena grows automatically without dangling earlier pointers");
     corm_arena_create(16, &arena);
+    char* first = (char*)corm_arena_alloc(arena, 8);
+    assert(first != NULL);
+    memcpy(first, "KEEP_ME", 8);
     char* big = (char*)corm_arena_alloc(arena, 1024);
     assert(big != NULL);
     memset(big, 'X', 1024);
+    assert(memcmp(first, "KEEP_ME", 8) == 0);
     assert(memcmp(big, "XXXX", 4) == 0);
+    assert(corm_arena_alloc(arena, SIZE_MAX) == NULL);
+    assert(corm_arena_calloc(arena, SIZE_MAX, 2) == NULL);
     corm_arena_destroy(arena);
+    assert(corm_arena_result_new(-1, 1, 64) == NULL);
+    assert(corm_arena_result_new(1, -1, 64) == NULL);
     PASS();
 
     TEST("arena NULL safe");

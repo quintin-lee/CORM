@@ -4,6 +4,13 @@
 corm_arena_result_t*
 corm_arena_result_new(int column_count, int row_count, size_t initial_arena_cap)
 {
+    if (column_count < 0 || row_count < 0) {
+        return NULL;
+    }
+    if (column_count > 0 &&
+        (size_t)row_count > SIZE_MAX / sizeof(corm_value_t) / (size_t)column_count) {
+        return NULL;
+    }
     corm_arena_t* arena;
     if (corm_arena_create(initial_arena_cap, &arena) != 0) {
         return NULL;
@@ -27,24 +34,26 @@ corm_arena_result_new(int column_count, int row_count, size_t initial_arena_cap)
     r->_data_block = NULL;
 
     /* column_names array */
-    r->column_names = (char**)corm_arena_alloc(arena, (size_t)column_count * sizeof(char*));
-    if (!r->column_names) {
-        corm_arena_destroy(arena);
-        return NULL;
-    }
-    for (int i = 0; i < column_count; i++) {
-        r->column_names[i] = NULL;
+    if (column_count > 0) {
+        r->column_names = (char**)corm_arena_alloc(arena, (size_t)column_count * sizeof(char*));
+        if (!r->column_names) {
+            corm_arena_destroy(arena);
+            return NULL;
+        }
+        for (int i = 0; i < column_count; i++) {
+            r->column_names[i] = NULL;
+        }
+
+        /* column_types array */
+        r->column_types = (corm_field_type_t*)corm_arena_alloc(
+            arena, (size_t)column_count * sizeof(corm_field_type_t));
+        if (!r->column_types) {
+            corm_arena_destroy(arena);
+            return NULL;
+        }
     }
 
-    /* column_types array */
-    r->column_types = (corm_field_type_t*)corm_arena_alloc(
-        arena, (size_t)column_count * sizeof(corm_field_type_t));
-    if (!r->column_types) {
-        corm_arena_destroy(arena);
-        return NULL;
-    }
-
-    if (row_count > 0) {
+    if (row_count > 0 && column_count > 0) {
         /* rows pointer array */
         r->rows =
             (corm_value_t**)corm_arena_alloc(arena, (size_t)row_count * sizeof(corm_value_t*));
@@ -60,7 +69,7 @@ corm_arena_result_new(int column_count, int row_count, size_t initial_arena_cap)
             return NULL;
         }
         for (int i = 0; i < row_count; i++) {
-            r->rows[i] = r->_data_block + i * column_count;
+            r->rows[i] = r->_data_block + (size_t)i * (size_t)column_count;
         }
     }
 
