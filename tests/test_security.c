@@ -328,6 +328,29 @@ test_sec13_sqlite_pragma_table_info(void)
     printf("PASS\n");
 }
 
+static void
+test_sec14_mongo_like_redos(void)
+{
+    printf("  TEST: [SEC-14] MongoDB LIKE regex wildcard collapsing & bounds ... ");
+    corm_strbuf_t re;
+    corm_strbuf_init(&re);
+    assert(corm_mongo_like_to_regex("a%%%b.c_d", &re) == CORM_OK);
+    assert(strcmp(corm_strbuf_cstr(&re), "^a.*b\\.c.d$") == 0);
+    corm_strbuf_free(&re);
+
+    corm_strbuf_init(&re);
+    assert(corm_mongo_like_to_regex("a%b%c%d%e%f%g%h%i%j%k%l%m%n%o%p%q%r", &re) == CORM_ERR_BOUNDS);
+    corm_strbuf_free(&re);
+
+    char long_pat[600];
+    memset(long_pat, 'x', sizeof(long_pat) - 1);
+    long_pat[sizeof(long_pat) - 1] = '\0';
+    corm_strbuf_init(&re);
+    assert(corm_mongo_like_to_regex(long_pat, &re) == CORM_ERR_BOUNDS);
+    corm_strbuf_free(&re);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -343,6 +366,7 @@ main(void)
     test_sec11_quoted_ident_escaping();
     test_sec12_identifier_validation();
     test_sec13_sqlite_pragma_table_info();
+    test_sec14_mongo_like_redos();
 
     printf("All security tests passed!\n");
     return 0;

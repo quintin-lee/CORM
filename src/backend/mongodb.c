@@ -15,6 +15,45 @@
 
 /* ── MongoDB backend ── */
 
+#define CORM_MONGO_LIKE_MAX_LEN 512
+#define CORM_MONGO_LIKE_MAX_WILDCARDS 16
+
+corm_err_t
+corm_mongo_like_to_regex(const char* pattern, corm_strbuf_t* out)
+{
+    if (!pattern || !out) {
+        return CORM_ERR_NULL;
+    }
+    size_t len = strlen(pattern);
+    if (len > CORM_MONGO_LIKE_MAX_LEN) {
+        return CORM_ERR_BOUNDS;
+    }
+
+    corm_strbuf_append(out, "^");
+    int wildcard_groups = 0;
+    for (const char* p = pattern; *p; p++) {
+        if (*p == '%') {
+            while (p[1] == '%') {
+                p++;
+            }
+            wildcard_groups++;
+            if (wildcard_groups > CORM_MONGO_LIKE_MAX_WILDCARDS) {
+                return CORM_ERR_BOUNDS;
+            }
+            corm_strbuf_append(out, ".*");
+        } else if (*p == '_') {
+            corm_strbuf_append(out, ".");
+        } else {
+            if (strchr("\\.^$|?*+()[]{}", *p) != NULL) {
+                corm_strbuf_appendn(out, "\\", 1);
+            }
+            corm_strbuf_appendn(out, p, 1);
+        }
+    }
+    corm_strbuf_append(out, "$");
+    return CORM_OK;
+}
+
 #ifdef CORM_HAVE_MONGODB
 
 static pthread_once_t g_mongo_once = PTHREAD_ONCE_INIT;
@@ -272,26 +311,6 @@ bson_append_corm_value(bson_t* doc, const char* key, const corm_value_t* v)
 }
 
 static corm_err_t
-mongo_like_to_regex(const char* pattern, corm_strbuf_t* out)
-{
-    corm_strbuf_append(out, "^");
-    for (const char* p = pattern; *p; p++) {
-        if (*p == '%') {
-            corm_strbuf_append(out, ".*");
-        } else if (*p == '_') {
-            corm_strbuf_append(out, ".");
-        } else {
-            if (strchr("\\.^$|?*+()[]{}", *p) != NULL) {
-                corm_strbuf_appendn(out, "\\", 1);
-            }
-            corm_strbuf_appendn(out, p, 1);
-        }
-    }
-    corm_strbuf_append(out, "$");
-    return CORM_OK;
-}
-
-static corm_err_t
 mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out)
 {
     if (!e) {
@@ -383,7 +402,11 @@ mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out)
             }
             corm_strbuf_t re;
             corm_strbuf_init(&re);
-            mongo_like_to_regex(val->v.s, &re);
+            corm_err_t lerr = corm_mongo_like_to_regex(val->v.s, &re);
+            if (lerr != CORM_OK) {
+                corm_strbuf_free(&re);
+                return lerr;
+            }
             bool ok = bson_append_regex(out, col, -1, corm_strbuf_cstr(&re), "s");
             corm_strbuf_free(&re);
             return ok ? CORM_OK : CORM_ERR_NOMEM;

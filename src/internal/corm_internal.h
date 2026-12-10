@@ -271,6 +271,8 @@ corm_err_t corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out);
 corm_err_t corm_pg_build_conninfo(
     const char* dsn, char* conninfo, size_t conninfo_sz, char* err_buf, size_t err_buf_sz);
 
+corm_err_t corm_mongo_like_to_regex(const char* pattern, corm_strbuf_t* out);
+
 /** Bind parameter values from an expression tree into query params.
  *  Returns number of params bound, or -1 on OOM. */
 int corm_expr_bind_params(corm_expr_t* expr, corm_query_t* q);
