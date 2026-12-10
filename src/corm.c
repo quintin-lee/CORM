@@ -1544,11 +1544,11 @@ corm_sanitize_sql(const char* sql)
         return NULL;
     }
     size_t len = strlen(sql);
-    char* out = (char*)corm_malloc(len * 2 + 16); /* Upper bound for redact */
+    char*  out = (char*)corm_malloc(len * 2 + 16); /* Upper bound for redact */
     if (!out) {
         return NULL;
     }
-    size_t oi = 0;
+    size_t      oi = 0;
     const char* p = sql;
     while (*p) {
         /* Line comment: copy until newline */
@@ -1563,7 +1563,10 @@ corm_sanitize_sql(const char* sql)
             while (*p && !(p[0] == '*' && p[1] == '/')) {
                 out[oi++] = *p++;
             }
-            if (*p) { out[oi++] = *p++; out[oi++] = *p++; }
+            if (*p) {
+                out[oi++] = *p++;
+                out[oi++] = *p++;
+            }
             continue;
         }
         /* Hash comment (MySQL) */
@@ -1575,9 +1578,9 @@ corm_sanitize_sql(const char* sql)
         }
         /* String literal: replace with [REDACTED] */
         if (*p == '\'' || *p == '"' || *p == '`') {
-            char quote = *p++;
+            char        quote = *p++;
             const char* redact = "[REDACTED]";
-            size_t rlen = strlen(redact);
+            size_t      rlen = strlen(redact);
             if (oi + rlen > len * 2 + 15) {
                 corm_free(out);
                 return NULL;
@@ -1591,7 +1594,9 @@ corm_sanitize_sql(const char* sql)
                     p++;
                 }
             }
-            if (*p) p++;
+            if (*p) {
+                p++;
+            }
             continue;
         }
         /* Dollar-quoted string (PostgreSQL): $tag$ ... $tag$ */
@@ -1604,14 +1609,14 @@ corm_sanitize_sql(const char* sql)
             }
             if (*p == '$') {
                 /* Found opening tag, find closing tag */
-                size_t tag_len = (size_t)(p - tag_start);
+                size_t      tag_len = (size_t)(p - tag_start);
                 const char* close = p + 1;
                 while (*close) {
                     if (close[0] == '$' && strncmp(close, tag_start, tag_len) == 0 &&
                         close[tag_len] == '$') {
                         /* Replace entire dollar-quoted block */
                         const char* redact = "[REDACTED]";
-                        size_t rlen = strlen(redact);
+                        size_t      rlen = strlen(redact);
                         if (oi + rlen > len * 2 + 15) {
                             corm_free(out);
                             return NULL;
@@ -1625,7 +1630,9 @@ corm_sanitize_sql(const char* sql)
                 }
                 if (!*close) {
                     /* Unterminated, copy rest */
-                    while (*p) { out[oi++] = *p++; }
+                    while (*p) {
+                        out[oi++] = *p++;
+                    }
                 }
                 continue;
             }
