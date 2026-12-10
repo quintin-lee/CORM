@@ -547,9 +547,26 @@ corm_rollback(corm_t* db)
     db->tx_depth = 0;
     db->sp_count = 0;
     db->sp_seq = 0;
+    if (err != CORM_OK) {
+        db->tx_poisoned = 1;
+    }
     corm_cache_on_tx_rollback(db);
     pthread_mutex_unlock(&db->backend_lock);
     return err;
+}
+
+void
+corm_rollback_if_active(corm_t* db)
+{
+    if (!db) {
+        return;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    bool active = (db->tx_depth > 0);
+    pthread_mutex_unlock(&db->backend_lock);
+    if (active) {
+        (void)corm_rollback(db);
+    }
 }
 
 corm_err_t
@@ -567,7 +584,11 @@ corm_transaction(corm_t* db, corm_tx_fn fn, void* arg)
     err = fn(db, arg);
     if (err == CORM_OK) {
         corm_err_t cerr = corm_commit(db);
-        return cerr != CORM_OK ? cerr : CORM_OK;
+        if (cerr != CORM_OK) {
+            corm_rollback_if_active(db);
+            return cerr;
+        }
+        return CORM_OK;
     } else {
         corm_rollback(db);
         return err;
@@ -757,27 +778,39 @@ corm_tx_commit(corm_tx_t* tx)
             return CORM_ERR_UNSUPPORTED;
         }
         err = db->backend->commit(db);
-        db->tx_depth = 0;
-        db->sp_count = 0;
-        db->sp_seq = 0;
         if (err == CORM_OK) {
+            db->tx_depth = 0;
+            db->sp_count = 0;
+            db->sp_seq = 0;
             corm_cache_on_tx_commit(db);
+            tx->finished = true;
+        } else if (db->backend->type == CORM_BACKEND_MONGODB) {
+            /* MongoDB commit aborts and clears mc->in_tx even on failure */
+            db->tx_depth = 0;
+            db->sp_count = 0;
+            db->sp_seq = 0;
+            corm_cache_on_tx_rollback(db);
+            tx->finished = true;
         }
+        /* For SQL backends, a failed COMMIT may leave the underlying tx open
+         * (e.g. SQLite SQLITE_BUSY / deferred FK); keep tx_depth and
+         * tx->finished = false so corm_tx_rollback / corm_tx_free / pool
+         * release can still roll back cleanly. */
     } else {
         /* Nested: release our savepoint */
         char sp_name[64];
         snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", tx->sp_idx);
         err = corm_release_savepoint(db, sp_name);
-        db->tx_depth--;
-        if (db->tx_depth == 0) {
-            db->sp_count = 0;
-            db->sp_seq = 0;
-            if (err == CORM_OK) {
+        if (err == CORM_OK) {
+            db->tx_depth--;
+            if (db->tx_depth == 0) {
+                db->sp_count = 0;
+                db->sp_seq = 0;
                 corm_cache_on_tx_commit(db);
             }
+            tx->finished = true;
         }
     }
-    tx->finished = true;
     pthread_mutex_unlock(&db->backend_lock);
     return err;
 }
@@ -815,6 +848,9 @@ corm_tx_rollback(corm_tx_t* tx)
         db->tx_depth = 0;
         db->sp_count = 0;
         db->sp_seq = 0;
+        if (err != CORM_OK) {
+            db->tx_poisoned = 1;
+        }
         corm_cache_on_tx_rollback(db);
     } else {
         /* Nested: rollback to our savepoint, then release it */
@@ -823,6 +859,9 @@ corm_tx_rollback(corm_tx_t* tx)
         err = corm_rollback_to(db, sp_name);
         if (err == CORM_OK) {
             err = corm_release_savepoint(db, sp_name);
+        }
+        if (err != CORM_OK) {
+            db->tx_poisoned = 1;
         }
         db->tx_depth--;
         if (db->tx_depth == 0) {

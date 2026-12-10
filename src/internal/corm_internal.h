@@ -167,6 +167,7 @@ struct corm {
     int tx_depth;       /**< Current transaction nesting depth (0 = no active tx) */
     int sp_count;       /**< Number of auto-savepoints created for tx nesting */
     int sp_seq;         /**< Global sequence counter for auto-savepoint names */
+    int tx_poisoned;    /**< Rollback failed; pool must discard on release */
     int async_inflight; /**< Futures running on this handle; tx/async overlap is refused */
     int closing;        /**< Set by corm_close under backend_lock: refuses new submits so
                       check-then-teardown cannot race a concurrent submit */
@@ -539,6 +540,9 @@ void       corm_cache_query_put(corm_t* db, const corm_query_t* q, const corm_re
 void       corm_cache_on_table_write(corm_t* db, const char* table_name);
 void       corm_cache_on_tx_commit(corm_t* db);
 void       corm_cache_on_tx_rollback(corm_t* db);
+
+/** Roll back an active transaction if tx_depth > 0 (safe after failed commit). */
+void corm_rollback_if_active(corm_t* db);
 
 /** Scrub sensitive memory (e.g. DSNs/passwords) using volatile writes so the
  *  compiler cannot optimize away the zeroing before stack/heap release. */

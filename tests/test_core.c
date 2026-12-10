@@ -417,6 +417,50 @@ test_tx_null_safety(void)
     PASS();
 }
 
+static corm_err_t
+deferred_fk_insert_cb(corm_t* db, void* arg)
+{
+    (void)arg;
+    return corm_exec(db, "INSERT INTO fk_child(id, parent_id) VALUES (1, 999)");
+}
+
+static void
+test_tx_commit_failure_recovery(void)
+{
+    TEST("Failed SQL commit leaves tx rollback-able and auto-recovers in corm_transaction");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "PRAGMA foreign_keys = ON") == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE fk_parent(id INTEGER PRIMARY KEY)") == CORM_OK);
+    assert(corm_exec(db,
+                     "CREATE TABLE fk_child(id INTEGER PRIMARY KEY, "
+                     "parent_id INTEGER REFERENCES fk_parent(id) DEFERRABLE INITIALLY DEFERRED)") ==
+           CORM_OK);
+
+    /* Case 1: corm_tx_commit fails on deferred FK -> corm_tx_free rolls back open tx */
+    corm_tx_t* tx = NULL;
+    assert(corm_tx_begin(db, &tx) == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO fk_child(id, parent_id) VALUES (1, 999)") == CORM_OK);
+    assert(corm_tx_commit(tx) != CORM_OK);
+    corm_tx_free(tx); /* must roll back and reset tx_depth to 0 */
+
+    /* Connection must accept a fresh transaction and have 0 child rows */
+    assert(corm_begin(db) == CORM_OK);
+    assert(corm_commit(db) == CORM_OK);
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT count(*) FROM fk_child", &r) == CORM_OK);
+    assert(r != NULL && corm_result_int(r, 0, 0) == 0);
+    corm_result_release(r);
+
+    /* Case 2: corm_transaction auto-rolls back when COMMIT fails */
+    assert(corm_transaction(db, deferred_fk_insert_cb, NULL) != CORM_OK);
+    assert(corm_begin(db) == CORM_OK);
+    assert(corm_commit(db) == CORM_OK);
+
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -437,6 +481,7 @@ main(void)
     test_tx_nested_savepoint_named();
     test_tx_auto_raii();
     test_tx_null_safety();
+    test_tx_commit_failure_recovery();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

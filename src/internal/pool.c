@@ -514,10 +514,10 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
      * cannot stall other acquirers. db->backend_lock remains held. */
     pthread_mutex_unlock(&pool->lock);
 
-    bool discard_conn = false;
+    bool discard_conn = (db->tx_poisoned != 0);
     if (db->tx_depth > 0) {
         corm_err_t rerr = corm_rollback(db);
-        if (rerr != CORM_OK || db->tx_depth > 0) {
+        if (rerr != CORM_OK || db->tx_depth > 0 || db->tx_poisoned != 0) {
             db->tx_depth = 0;
             db->sp_count = 0;
             db->sp_seq = 0;

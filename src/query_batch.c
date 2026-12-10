@@ -200,6 +200,7 @@ corm_create_batch(
     if (started_tx) {
         corm_err_t cerr = corm_commit(db);
         if (cerr != CORM_OK) {
+            corm_rollback_if_active(db);
             if (inserted_count) {
                 *inserted_count = 0;
             }
@@ -381,8 +382,9 @@ corm_delete_batch_fast(corm_t*       db,
     if (started_tx) {
         corm_err_t cerr = corm_commit(db);
         if (cerr != CORM_OK) {
+            corm_rollback_if_active(db);
             if (affected_count) {
-                *affected_count = total_affected;
+                *affected_count = 0;
             }
             return cerr;
         }
@@ -560,9 +562,14 @@ corm_batch_op_common(corm_t*       db,
     if (global_err != CORM_OK) {
         if (started_tx) {
             corm_rollback(db);
+            total_affected = 0;
         }
     } else if (started_tx) {
         global_err = corm_commit(db);
+        if (global_err != CORM_OK) {
+            corm_rollback_if_active(db);
+            total_affected = 0;
+        }
     }
 
     if (affected_count) {

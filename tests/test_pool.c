@@ -325,6 +325,73 @@ test_sec55_release_busy_and_scrub(void)
     printf("test_sec55_release_busy_and_scrub PASSED\n");
 }
 
+static corm_err_t
+fail_rollback_mock(corm_t* db)
+{
+    (void)db;
+    return CORM_ERR_TX;
+}
+
+static void
+test_pool_failed_commit_no_poison(void)
+{
+    corm_config_t cfg = {.max_open_conns = 1, .max_idle_conns = 1, .timeout_ms = 1000};
+    corm_pool_t*  pool = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+
+    /* Case 1: SQL commit failure keeps tx_depth > 0 so pool_release rolls back cleanly */
+    corm_t* db1 = NULL;
+    assert(corm_pool_acquire(pool, &db1) == CORM_OK);
+    assert(corm_exec(db1, "PRAGMA foreign_keys = ON") == CORM_OK);
+    assert(corm_exec(db1, "CREATE TABLE p(id INTEGER PRIMARY KEY)") == CORM_OK);
+    assert(corm_exec(db1,
+                     "CREATE TABLE c(id INTEGER PRIMARY KEY, "
+                     "pid INTEGER REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)") == CORM_OK);
+
+    corm_tx_t* tx = NULL;
+    assert(corm_tx_begin(db1, &tx) == CORM_OK);
+    assert(corm_exec(db1, "INSERT INTO c(id, pid) VALUES (1, 999)") == CORM_OK);
+    assert(corm_tx_commit(tx) != CORM_OK);
+    assert(db1->tx_depth == 1);
+    corm_tx_free(tx);
+    assert(db1->tx_depth == 0);
+
+    /* Also test raw corm_commit failure followed immediately by corm_pool_release */
+    assert(corm_begin(db1) == CORM_OK);
+    assert(corm_exec(db1, "INSERT INTO c(id, pid) VALUES (2, 999)") == CORM_OK);
+    assert(corm_commit(db1) != CORM_OK);
+    assert(db1->tx_depth == 1);
+    assert(corm_pool_release(pool, db1) == CORM_OK);
+
+    corm_t* db2 = NULL;
+    assert(corm_pool_acquire(pool, &db2) == CORM_OK);
+    assert(db2 == db1);
+    assert(db2->tx_depth == 0);
+    assert(corm_begin(db2) == CORM_OK);
+    assert(corm_commit(db2) == CORM_OK);
+
+    /* Case 2: rollback failure marks tx_poisoned -> pool_release discards connection */
+    corm_err_t (*orig_rb)(corm_t*) = db2->backend->rollback;
+    db2->backend->rollback = fail_rollback_mock;
+    assert(corm_begin(db2) == CORM_OK);
+    assert(corm_rollback(db2) == CORM_ERR_TX);
+    assert(db2->tx_poisoned == 1);
+    db2->backend->rollback = orig_rb;
+    assert(corm_pool_release(pool, db2) == CORM_OK);
+
+    corm_pool_stats_t st;
+    corm_pool_get_stats(pool, &st);
+    assert(st.total == 0 && st.idle == 0);
+
+    corm_t* db3 = NULL;
+    assert(corm_pool_acquire(pool, &db3) == CORM_OK);
+    assert(db3 != NULL && db3->tx_depth == 0);
+    assert(corm_pool_release(pool, db3) == CORM_OK);
+
+    assert(corm_pool_destroy(pool) == CORM_OK);
+    printf("test_pool_failed_commit_no_poison PASSED\n");
+}
+
 int
 main(void)
 {
@@ -338,5 +405,6 @@ main(void)
     test_pool_dirty_tx_cleanup();
     test_pool_destroy_waiter_drain();
     test_sec55_release_busy_and_scrub();
+    test_pool_failed_commit_no_poison();
     return 0;
 }
