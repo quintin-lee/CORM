@@ -802,7 +802,7 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
     }
 
     int n = 0, cap = 32;
-    *out = (corm_column_info_t*)calloc((size_t)cap, sizeof(corm_column_info_t));
+    *out = (corm_column_info_t*)corm_calloc((size_t)cap, sizeof(corm_column_info_t));
     if (!*out) {
         mysql_free_result(mysql_res);
         return CORM_ERR_NOMEM;
@@ -813,7 +813,7 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
         if (n >= cap) {
             cap *= 2;
             corm_column_info_t* tmp =
-                (corm_column_info_t*)realloc(*out, (size_t)cap * sizeof(corm_column_info_t));
+                (corm_column_info_t*)corm_realloc(*out, (size_t)cap * sizeof(corm_column_info_t));
             if (!tmp) {
                 corm_column_info_free(*out, n);
                 *out = NULL;
@@ -823,11 +823,11 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
             *out = tmp;
         }
         corm_column_info_t* col = &(*out)[n++];
-        col->name = row[0] ? strdup(row[0]) : NULL;
-        col->type_name = row[1] ? strdup(row[1]) : NULL;
+        col->name = row[0] ? corm_strdup(row[0]) : NULL;
+        col->type_name = row[1] ? corm_strdup(row[1]) : NULL;
         col->not_null = (row[2] && strcmp(row[2], "YES") != 0) ? 1 : 0;
         col->is_pk = (row[3] && strcmp(row[3], "PRI") == 0) ? 1 : 0;
-        col->default_value = row[4] ? strdup(row[4]) : NULL;
+        col->default_value = row[4] ? corm_strdup(row[4]) : NULL;
     }
 
     mysql_free_result(mysql_res);
@@ -876,7 +876,7 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
     }
 
     int cap = 32;
-    *out = (corm_index_info_t*)calloc((size_t)cap, sizeof(corm_index_info_t));
+    *out = (corm_index_info_t*)corm_calloc((size_t)cap, sizeof(corm_index_info_t));
     if (!*out) {
         mysql_free_result(mysql_res);
         return CORM_ERR_NOMEM;
@@ -894,7 +894,7 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
         if (n >= cap) {
             cap *= 2;
             corm_index_info_t* tmp =
-                (corm_index_info_t*)realloc(*out, (size_t)cap * sizeof(corm_index_info_t));
+                (corm_index_info_t*)corm_realloc(*out, (size_t)cap * sizeof(corm_index_info_t));
             if (!tmp) {
                 corm_index_info_free(*out, n);
                 *out = NULL;
@@ -905,8 +905,8 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
         }
 
         corm_index_info_t* info = &(*out)[n++];
-        info->name = row[2] ? strdup(row[2]) : NULL;
-        info->column = row[4] ? strdup(row[4]) : NULL;
+        info->name = row[2] ? corm_strdup(row[2]) : NULL;
+        info->column = row[4] ? corm_strdup(row[4]) : NULL;
         info->unique = (row[1] && strcmp(row[1], "0") == 0) ? 1 : 0;
     }
 

@@ -422,7 +422,7 @@ sqlite_describe_table(corm_t* db, const char* table_name, corm_column_info_t** o
     }
 
     int cap = 16;
-    *out = (corm_column_info_t*)calloc((size_t)cap, sizeof(corm_column_info_t));
+    *out = (corm_column_info_t*)corm_calloc((size_t)cap, sizeof(corm_column_info_t));
     if (!*out) {
         sqlite3_finalize(stmt);
         return CORM_ERR_NOMEM;
@@ -433,7 +433,7 @@ sqlite_describe_table(corm_t* db, const char* table_name, corm_column_info_t** o
         if (n >= cap) {
             cap *= 2;
             corm_column_info_t* tmp =
-                (corm_column_info_t*)realloc(*out, (size_t)cap * sizeof(corm_column_info_t));
+                (corm_column_info_t*)corm_realloc(*out, (size_t)cap * sizeof(corm_column_info_t));
             if (!tmp) {
                 corm_column_info_free(*out, n);
                 *out = NULL;
@@ -445,12 +445,12 @@ sqlite_describe_table(corm_t* db, const char* table_name, corm_column_info_t** o
         corm_column_info_t* col = &(*out)[n++];
         const char*         name = (const char*)sqlite3_column_text(stmt, 1);
         const char*         type = (const char*)sqlite3_column_text(stmt, 2);
-        col->name = name ? strdup(name) : NULL;
-        col->type_name = type ? strdup(type) : NULL;
+        col->name = name ? corm_strdup(name) : NULL;
+        col->type_name = type ? corm_strdup(type) : NULL;
         col->not_null = sqlite3_column_int(stmt, 3);
         col->is_pk = sqlite3_column_int(stmt, 5);
         const char* def = (const char*)sqlite3_column_text(stmt, 4);
-        col->default_value = def ? strdup(def) : NULL;
+        col->default_value = def ? corm_strdup(def) : NULL;
     }
     sqlite3_finalize(stmt);
     *count = n;
@@ -482,7 +482,7 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
     }
 
     int cap = 16;
-    *out = (corm_index_info_t*)calloc((size_t)cap, sizeof(corm_index_info_t));
+    *out = (corm_index_info_t*)corm_calloc((size_t)cap, sizeof(corm_index_info_t));
     if (!*out) {
         sqlite3_finalize(stmt);
         return CORM_ERR_NOMEM;
@@ -493,7 +493,7 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
         if (n >= cap) {
             cap *= 2;
             corm_index_info_t* tmp =
-                (corm_index_info_t*)realloc(*out, (size_t)cap * sizeof(corm_index_info_t));
+                (corm_index_info_t*)corm_realloc(*out, (size_t)cap * sizeof(corm_index_info_t));
             if (!tmp) {
                 corm_index_info_free(*out, n);
                 *out = NULL;
@@ -504,7 +504,7 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
         }
         corm_index_info_t* info = &(*out)[n++];
         const char*        idx_name = (const char*)sqlite3_column_text(stmt, 0);
-        info->name = idx_name ? strdup(idx_name) : NULL;
+        info->name = idx_name ? corm_strdup(idx_name) : NULL;
         info->unique = sqlite3_column_int(stmt, 1);
         info->column = NULL;
     }
@@ -528,7 +528,7 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
         sqlite3_free(idx_sql);
         if (sqlite3_step(stmt) == SQLITE_ROW) {
             const char* col = (const char*)sqlite3_column_text(stmt, 0);
-            (*out)[i].column = col ? strdup(col) : NULL;
+            (*out)[i].column = col ? corm_strdup(col) : NULL;
         }
         sqlite3_finalize(stmt);
     }

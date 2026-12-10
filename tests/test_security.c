@@ -483,6 +483,110 @@ test_sec19_blob_oom_no_invalid_free(void)
     printf("PASS\n");
 }
 
+#define SEC21_MAGIC 0x5EC21A110CULL
+static int g_sec21_live = 0;
+static int g_sec21_bad_free = 0;
+
+typedef struct {
+    uint64_t magic;
+    size_t   pad;
+} sec21_hdr_t;
+
+static void*
+sec21_malloc(size_t sz)
+{
+    sec21_hdr_t* h = (sec21_hdr_t*)malloc(sizeof(sec21_hdr_t) + (sz ? sz : 1));
+    if (!h) {
+        return NULL;
+    }
+    h->magic = SEC21_MAGIC;
+    h->pad = sz;
+    g_sec21_live++;
+    return (void*)(h + 1);
+}
+
+static char*
+sec21_strdup(const char* s)
+{
+    if (!s) {
+        return NULL;
+    }
+    size_t len = strlen(s);
+    char*  p = (char*)sec21_malloc(len + 1);
+    if (p) {
+        memcpy(p, s, len + 1);
+    }
+    return p;
+}
+
+static void*
+sec21_realloc(void* ptr, size_t sz)
+{
+    if (!ptr) {
+        return sec21_malloc(sz);
+    }
+    sec21_hdr_t* h = ((sec21_hdr_t*)ptr) - 1;
+    if (h->magic != SEC21_MAGIC) {
+        g_sec21_bad_free++;
+        return NULL;
+    }
+    sec21_hdr_t* nh = (sec21_hdr_t*)realloc(h, sizeof(sec21_hdr_t) + (sz ? sz : 1));
+    if (!nh) {
+        return NULL;
+    }
+    nh->pad = sz;
+    return (void*)(nh + 1);
+}
+
+static void
+sec21_free(void* ptr)
+{
+    if (!ptr) {
+        return;
+    }
+    sec21_hdr_t* h = ((sec21_hdr_t*)ptr) - 1;
+    if (h->magic != SEC21_MAGIC) {
+        g_sec21_bad_free++;
+        return;
+    }
+    h->magic = 0;
+    g_sec21_live--;
+    free(h);
+}
+
+static void
+test_sec21_describe_allocator_consistency(void)
+{
+    printf("  TEST: [SEC-21] describe_table/indexes allocator consistency ... ");
+    g_sec21_live = 0;
+    g_sec21_bad_free = 0;
+    corm_set_allocator(sec21_malloc, sec21_realloc, sec21_free, sec21_strdup);
+
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE t21 (id INTEGER PRIMARY KEY, name TEXT DEFAULT 'x')") ==
+           CORM_OK);
+    assert(corm_exec(db, "CREATE INDEX idx_t21_name ON t21(name)") == CORM_OK);
+
+    corm_column_info_t* cols = NULL;
+    int                 col_count = 0;
+    assert(db->backend->describe_table(db, "t21", &cols, &col_count) == CORM_OK);
+    assert(col_count == 2);
+    corm_column_info_free(cols, col_count);
+
+    corm_index_info_t* idxs = NULL;
+    int                idx_count = 0;
+    assert(db->backend->describe_indexes(db, "t21", &idxs, &idx_count) == CORM_OK);
+    assert(idx_count == 1);
+    corm_index_info_free(idxs, idx_count);
+
+    corm_close(db);
+    corm_set_allocator(NULL, NULL, NULL, NULL);
+    assert(g_sec21_bad_free == 0);
+    assert(g_sec21_live == 0);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -501,6 +605,7 @@ main(void)
     test_sec14_mongo_like_redos();
     test_sec15_sha256_cache_key_and_bounds();
     test_sec19_blob_oom_no_invalid_free();
+    test_sec21_describe_allocator_consistency();
 
     printf("All security tests passed!\n");
     return 0;

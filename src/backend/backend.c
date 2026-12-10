@@ -1,3 +1,4 @@
+#include "../internal/corm_internal.h"
 #include "corm_pub.h"
 #include <pthread.h>
 #include <stdlib.h>
@@ -54,11 +55,11 @@ corm_column_info_free(corm_column_info_t* cols, int count)
         return;
     }
     for (int i = 0; i < count; i++) {
-        free(cols[i].name);
-        free(cols[i].type_name);
-        free(cols[i].default_value);
+        corm_free(cols[i].name);
+        corm_free(cols[i].type_name);
+        corm_free(cols[i].default_value);
     }
-    free(cols);
+    corm_free(cols);
 }
 
 void
@@ -68,8 +69,8 @@ corm_index_info_free(corm_index_info_t* info, int count)
         return;
     }
     for (int i = 0; i < count; i++) {
-        free(info[i].name);
-        free(info[i].column);
+        corm_free(info[i].name);
+        corm_free(info[i].column);
     }
-    free(info);
+    corm_free(info);
 }
