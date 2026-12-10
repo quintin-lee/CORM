@@ -323,6 +323,7 @@ test_redis_tls(void)
 int
 main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     const char* uri = getenv("REDIS_URI");
     if (!uri || !uri[0]) {
         uri = "redis://127.0.0.1:6379/0";

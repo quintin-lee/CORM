@@ -256,43 +256,6 @@ jobs:
           done
           echo "TLS services ready."
 
-      - name: Configure CMake (with MySQL, PostgreSQL, MongoDB & Redis)
-        run: >
-          cmake -B build
-          -DCMAKE_C_COMPILER=clang
-          -DCMAKE_BUILD_TYPE=Debug
-          -DCORM_WITH_SQLITE3=ON
-          -DCORM_WITH_MYSQL=ON
-          -DCORM_WITH_POSTGRES=ON
-          -DCORM_WITH_MONGODB=ON
-          -DCORM_WITH_REDIS=ON
-          -DCORM_BUILD_TESTS=ON
-
-      - name: Build
-        run: cmake --build build --parallel $(nproc)
-
-      - name: Run integration tests
-        env:
-          MYSQL_ROOT_PASSWORD: testpassword
-          POSTGRES_PASSWORD: testpassword
-          MONGODB_URI: mongodb://127.0.0.1:27017/corm_test
-          REDIS_URI: redis://127.0.0.1:6379/0
-          MYSQL_TLS_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/ca.crt
-          MYSQL_TLS_BAD_CA_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/wrong-ca.crt
-          MYSQL_TLS_PLAINTEXT_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=disabled
-          POSTGRES_TLS_DSN: postgres://postgres:testpassword@127.0.0.1:5433/postgres?sslmode=verify-full&sslrootcert=/tmp/corm-tls/ca.crt
-          POSTGRES_TLS_BAD_CA_DSN: postgres://postgres:testpassword@127.0.0.1:5433/postgres?sslmode=verify-full&sslrootcert=/tmp/corm-tls/wrong-ca.crt
-          REDIS_TLS_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/ca.crt
-          REDIS_TLS_BAD_CA_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/wrong-ca.crt
-        run: |
-          for bin in test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration; do
-            if [ ! -f "./build/$bin" ]; then
-              echo "$bin binary not built"
-              exit 1
-            fi
-            "./build/$bin"
-          done
-
       - name: Configure & build integration tests (ASan + UBSan)
         run: >
           cmake -B build-san
@@ -328,6 +291,43 @@ jobs:
         run: |
           for bin in test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration; do
             "./build-san/$bin"
+          done
+
+      - name: Configure CMake (with MySQL, PostgreSQL, MongoDB & Redis)
+        run: >
+          cmake -B build
+          -DCMAKE_C_COMPILER=clang
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCORM_WITH_SQLITE3=ON
+          -DCORM_WITH_MYSQL=ON
+          -DCORM_WITH_POSTGRES=ON
+          -DCORM_WITH_MONGODB=ON
+          -DCORM_WITH_REDIS=ON
+          -DCORM_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel $(nproc)
+
+      - name: Run integration tests
+        env:
+          MYSQL_ROOT_PASSWORD: testpassword
+          POSTGRES_PASSWORD: testpassword
+          MONGODB_URI: mongodb://127.0.0.1:27017/corm_test
+          REDIS_URI: redis://127.0.0.1:6379/0
+          MYSQL_TLS_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/ca.crt
+          MYSQL_TLS_BAD_CA_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/wrong-ca.crt
+          MYSQL_TLS_PLAINTEXT_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=disabled
+          POSTGRES_TLS_DSN: postgres://postgres:testpassword@127.0.0.1:5433/postgres?sslmode=verify-full&sslrootcert=/tmp/corm-tls/ca.crt
+          POSTGRES_TLS_BAD_CA_DSN: postgres://postgres:testpassword@127.0.0.1:5433/postgres?sslmode=verify-full&sslrootcert=/tmp/corm-tls/wrong-ca.crt
+          REDIS_TLS_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/ca.crt
+          REDIS_TLS_BAD_CA_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/wrong-ca.crt
+        run: |
+          for bin in test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration; do
+            if [ ! -f "./build/$bin" ]; then
+              echo "$bin binary not built"
+              exit 1
+            fi
+            "./build/$bin"
           done
 
       - name: Cleanup TLS services

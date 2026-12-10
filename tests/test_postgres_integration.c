@@ -503,6 +503,7 @@ test_pg_tls(void)
 int
 main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     int passed = 0;
     int total = 0;
 

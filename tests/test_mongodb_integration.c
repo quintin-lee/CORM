@@ -309,6 +309,7 @@ test_mongo_pool_concurrency(const char* uri)
 int
 main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     run_mongo_core_suite();
     const char* uri = getenv("MONGODB_URI");
     if (!uri || !uri[0]) {
