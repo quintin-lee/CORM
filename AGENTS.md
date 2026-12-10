@@ -1,0 +1,115 @@
+# CORM — Agent Guidelines
+
+本文件为在 CORM 项目上工作的代理提供简明规范要求。详细内容见 `docs/CONTRIBUTING.md`、`.clang-format`、`.clang-tidy`。
+
+## 1. 编译与构建
+
+- **C 标准**: C11 (`CMAKE_C_STANDARD 11`, `CMAKE_C_STANDARD_REQUIRED ON`)
+- **构建系统**: CMake 3.10+
+- **基础构建**:
+  ```bash
+  mkdir build && cd build
+  cmake .. -DCMAKE_BUILD_TYPE=Release -DCORM_BUILD_TESTS=ON
+  make -j$(nproc)
+  ctest --output-on-failure
+  ```
+- ** sanitizer 构建**（不可组合 ASan+TSan/UBSan+TSan）:
+  ```bash
+  cmake .. -DCORM_ENABLE_ASAN=ON   # AddressSanitizer
+  cmake .. -DCORM_ENABLE_UBSAN=ON  # UndefinedBehaviorSanitizer
+  cmake .. -DCORM_ENABLE_TSAN=ON   # ThreadSanitizer
+  ```
+- **后端选项**: `CORM_WITH_SQLITE3`/`CORM_WITH_MYSQL`/`CORM_WITH_POSTGRES`/`CORM_WITH_MONGODB`/`CORM_WITH_REDIS` (默认 ON，MONGODB 缺失依赖时为 stub)
+
+## 2. 代码格式 (clang-format)
+
+- 配置文件: `.clang-format` (BasedOnStyle: LLVM)
+- 关键规则:
+  - 缩进: 4 空格，不用 Tab
+  - 列限制: 100 列
+  - 大括号: Linux 风格 (`BreakBeforeBraces: Linux`)
+  - 指针对齐: 左对齐 (`PointerAlignment: Left`)
+  - 连续声明对齐: 开启
+  - 短块/短 if/短循环: 不允许单行
+- 提交前检查:
+  ```bash
+  clang-format --dry-run -Werror <file>
+  clang-format -i <file>        # 应用格式化
+  ```
+- CI 会自动检查格式，格式不通过会失败。
+
+## 3. 静态分析 (clang-tidy)
+
+- 配置文件: `.clang-tidy`
+- 启用的检查组: `clang-diagnostic-*`, `clang-analyzer-*`, `bugprone-*`, `performance-*`, `readability-*`, `modernize-*`
+- 部分规则被禁用（见 `.clang-tidy` 详细列表）
+- `WarningsAsErrors`: `clang-diagnostic-*`, `clang-analyzer-*`
+- 启用方式: `cmake -DCORM_ENABLE_CLANG_TIDY=ON`，然后 `make check-tidy`
+
+## 4. 代码风格要点
+
+- 错误处理: 优先使用 `goto cleanup` 模式，确保初始化函数在错误路径释放所有资源（跟踪 `lock_init`/`reg_init`/`cache_created` 等标志）
+- 避免重复声明: 头文件中同一函数只声明一次
+- 长函数拆分: 提取聚焦的辅助函数，避免超长 `switch` 或嵌套循环
+- 锁包装: 单参数 `corm_locked_*` 包装函数优先使用 `CORM_LOCKED_ERR_FUNC1` / `CORM_LOCKED_VAL_FUNC1` 宏
+- 实验性代码: `src/memory/`（arena/slab/pool_alloc）不属于 `libcorm` 目标，头文件需标记 `@experimental`，不得用于生产代码
+- RAII: 使用 `CORM_AUTO_DB` / `CORM_AUTO_TX` / `CORM_AUTO_RESULT` 宏自动清理资源
+- 敏感内存: 使用 `corm_secure_zero()` 清理包含密码/DSN 的内存，防止编译器优化掉清零操作
+
+## 5. 分支与提交
+
+- 分支命名: `feat/my-feature` / `fix/xxx` / `docs/xxx`
+- 提交信息: 使用 conventional commit 前缀 (`fix:`, `refactor:`, `docs:`, `feat:`)
+- 每个 PR 应包含测试（如新增或修改行为）
+- 小而聚焦的 PR 优先于大单体 PR
+
+## 6. 测试
+
+- 测试框架: CTest (28 个测试套件)
+- 运行: `ctest --output-on-failure` (在 `build/` 目录下)
+- 集成测试需要 MySQL/PostgreSQL/MongoDB/Redis 服务（CI 中通过服务容器提供）
+- Fuzzer: `fuzzers/fuzz_builder.c`, `fuzzers/fuzz_dialect.c`
+
+## 7. 公共头文件 C++ 兼容性
+
+- 所有 `include/corm/*.h` 必须能用 `g++ -fsyntax-only -xc++` 编译通过（CI 检查）
+- 使用 `extern "C"` 保护 C++ 兼容
+
+## 8. 目录结构（关键）
+
+```
+include/corm/       # 公共头文件（模块化）
+src/                # 核心实现
+src/backend/        # 数据库驱动（sqlite3/mysql/postgres/mongodb）
+src/internal/       # 内部实现（pool/stmt_cache/hash/async）
+src/memory/         # 实验性分配器（不在 libcorm 中）
+tests/              # CTest 测试套件
+benchmark/          # 性能基准
+fuzzers/            # LLVM 模糊测试
+tools/corm-gen/     # 代码生成器 CLI
+docs/               # 架构、驱动指南、RFC
+```
+
+## 9. 常用命令速查
+
+```bash
+# 格式化检查
+clang-format --dry-run -Werror src/corm.c
+
+# 应用格式化
+clang-format -i src/corm.c
+
+# 构建并测试
+cmake -B build -DCMAKE_BUILD_TYPE=Debug -DCORM_BUILD_TESTS=ON
+cmake --build build --parallel $(nproc)
+cd build && ctest --output-on-failure
+
+# 静态分析
+cmake -B build -DCORM_ENABLE_CLANG_TIDY=ON
+cmake --build build --target check-tidy
+
+# ASan 构建测试
+cmake -B build-asan -DCMAKE_BUILD_TYPE=Debug -DCORM_ENABLE_ASAN=ON
+cmake --build build-asan
+cd build-asan && ctest --output-on-failure
+```
