@@ -79,6 +79,93 @@ test_sec05_pg_dsn_sslmode(void)
     printf("PASS\n");
 }
 
+typedef struct {
+    const uint8_t* payload;
+    size_t         len;
+} mock_payload_cache_t;
+
+static corm_err_t
+mock_cache_get_payload(void* impl, const char* key, void** out_data, size_t* out_len)
+{
+    if (strstr(key, ":ver:") != NULL) {
+        char* v = corm_strdup("1");
+        *out_data = v;
+        *out_len = 1;
+        return CORM_OK;
+    }
+    mock_payload_cache_t* m = (mock_payload_cache_t*)impl;
+    void*                 cp = corm_malloc(m->len > 0 ? m->len : 1);
+    memcpy(cp, m->payload, m->len);
+    *out_data = cp;
+    *out_len = m->len;
+    return CORM_OK;
+}
+
+static corm_err_t
+mock_cache_set_noop(void* impl, const char* key, const void* data, size_t len, int64_t ttl_ms)
+{
+    (void)impl;
+    (void)key;
+    (void)data;
+    (void)len;
+    (void)ttl_ms;
+    return CORM_OK;
+}
+
+static const corm_cache_ops_t g_mock_payload_ops = {
+    .get = mock_cache_get_payload,
+    .set = mock_cache_set_noop,
+};
+
+static void
+test_sec06_cache_decode_oom_dos(void)
+{
+    printf("  TEST: [SEC-06] cache result_decode OOM DoS rejection ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    static corm_field_t f[] = {
+        {.name = "id",
+         .type = CORM_INT,
+         .offset = 0,
+         .size = sizeof(int),
+         .flags = CORM_FLAG_PRIMARY},
+    };
+    static corm_model_t m = {
+        .table_name = "sec06_tbl",
+        .struct_size = sizeof(int),
+        .fields = f,
+        .field_count = 1,
+        .primary_key = &f[0],
+    };
+
+    /* 16-byte crafted header: magic="CRMC", ver=1, cols=4096, rows=1000000 */
+    const uint8_t dos_hdr[16] = {
+        'C', 'R', 'M', 'C', 1, 0, 0, 0, 0x00, 0x10, 0x00, 0x00, 0x40, 0x42, 0x0F, 0x00};
+    mock_payload_cache_t impl = {.payload = dos_hdr, .len = sizeof(dos_hdr)};
+    corm_cache_t         mc = {.name = "mock", .ops = &g_mock_payload_ops, .impl = &impl};
+    corm_cache_config_t  cfg = {.default_ttl_ms = 60000, .key_prefix = "sec06", .fail_open = false};
+    assert(corm_attach_cache(db, &mc, cfg) == CORM_OK);
+
+    corm_query_t*  q = corm_query_new(db, &m);
+    corm_result_t* res = NULL;
+    assert(corm_find(q, &res) == CORM_ERR_BOUNDS);
+    assert(res == NULL);
+
+    /* Crafted header claiming cols=1, rows=100 with only 16 bytes */
+    const uint8_t small_trunc[16] = {
+        'C', 'R', 'M', 'C', 1, 0, 0, 0, 0x01, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00};
+    impl.payload = small_trunc;
+    impl.len = sizeof(small_trunc);
+    assert(corm_find(q, &res) == CORM_ERR_BOUNDS);
+    assert(res == NULL);
+
+    corm_query_free(q);
+    corm_detach_cache(db);
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -88,6 +175,7 @@ main(void)
     test_sec03_mysql_escape_ident();
     test_sec04_redis_tls_flag();
     test_sec05_pg_dsn_sslmode();
+    test_sec06_cache_decode_oom_dos();
 
     printf("All security tests passed!\n");
     return 0;

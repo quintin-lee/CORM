@@ -58,7 +58,7 @@ corm_result_new(int column_count, int row_count)
             return NULL;
         }
         for (int i = 0; i < row_count; i++) {
-            r->rows[i] = r->_data_block + i * column_count;
+            r->rows[i] = r->_data_block + (size_t)i * (size_t)column_count;
         }
     }
 
@@ -116,7 +116,8 @@ corm_result_release(corm_result_t* r)
             char* block_start = (char*)r->_data_block;
             char* row_ptr = (char*)r->rows[i];
             if (block_start == NULL || row_ptr < block_start ||
-                row_ptr >= block_start + r->row_count * r->column_count * sizeof(corm_value_t)) {
+                row_ptr >= block_start + (size_t)r->row_count * (size_t)r->column_count *
+                                             sizeof(corm_value_t)) {
                 /* Individually allocated row — free it */
                 corm_free(r->rows[i]);
             }

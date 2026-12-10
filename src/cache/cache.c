@@ -591,7 +591,7 @@ typedef struct {
 static bool
 br_u8(byte_reader_t* br, uint8_t* out)
 {
-    if (br->pos + 1 > br->len) {
+    if (1 > br->len - br->pos) {
         return false;
     }
     *out = br->buf[br->pos++];
@@ -601,7 +601,7 @@ br_u8(byte_reader_t* br, uint8_t* out)
 static bool
 br_u32(byte_reader_t* br, uint32_t* out)
 {
-    if (br->pos + 4 > br->len) {
+    if (4 > br->len - br->pos) {
         return false;
     }
     const uint8_t* p = br->buf + br->pos;
@@ -613,7 +613,7 @@ br_u32(byte_reader_t* br, uint32_t* out)
 static bool
 br_u64(byte_reader_t* br, uint64_t* out)
 {
-    if (br->pos + 8 > br->len) {
+    if (8 > br->len - br->pos) {
         return false;
     }
     const uint8_t* p = br->buf + br->pos;
@@ -727,6 +727,13 @@ result_decode(const uint8_t* data, size_t len, corm_result_t** out)
         return CORM_ERR_BOUNDS;
     }
 
+    /* Prevent OOM DoS: cap total cells and verify remaining payload can hold at least
+     * 1 byte (is_null) per cell plus column headers before allocating result buffers. */
+    uint64_t cells = (uint64_t)cols * (uint64_t)rows;
+    if (cells > 16777216ULL || cells > (uint64_t)(br.len - br.pos)) {
+        return CORM_ERR_BOUNDS;
+    }
+
     corm_result_t* res = corm_result_new((int)cols, (int)rows);
     if (!res) {
         return CORM_ERR_NOMEM;
@@ -734,7 +741,7 @@ result_decode(const uint8_t* data, size_t len, corm_result_t** out)
 
     for (uint32_t c = 0; c < cols; c++) {
         uint32_t clen = 0, ctype = 0;
-        if (!br_u32(&br, &clen) || clen > 1024 || br.pos + clen > br.len) {
+        if (!br_u32(&br, &clen) || clen > 1024 || (size_t)clen > br.len - br.pos) {
             corm_result_release(res);
             return CORM_ERR_BOUNDS;
         }
@@ -805,7 +812,7 @@ result_decode(const uint8_t* data, size_t len, corm_result_t** out)
             }
             case CORM_BLOB: {
                 uint32_t blen = 0;
-                if (!br_u32(&br, &blen) || br.pos + blen > br.len) {
+                if (!br_u32(&br, &blen) || (size_t)blen > br.len - br.pos) {
                     corm_result_release(res);
                     return CORM_ERR_BOUNDS;
                 }
@@ -823,7 +830,7 @@ result_decode(const uint8_t* data, size_t len, corm_result_t** out)
             }
             default: {
                 uint32_t slen = 0;
-                if (!br_u32(&br, &slen) || br.pos + slen > br.len) {
+                if (!br_u32(&br, &slen) || (size_t)slen > br.len - br.pos) {
                     corm_result_release(res);
                     return CORM_ERR_BOUNDS;
                 }
