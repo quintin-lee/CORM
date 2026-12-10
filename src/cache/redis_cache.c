@@ -30,25 +30,15 @@ corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
     corm_err_t rc = CORM_OK;
     char       buf[1024];
     if (strlen(s) >= sizeof(buf)) {
+        corm_secure_zero(out, sizeof(*out));
         return CORM_ERR_BOUNDS;
     }
     snprintf(buf, sizeof(buf), "%s", s);
 
-    /* Separate /db suffix */
-    char* slash = strchr(buf, '/');
-    if (slash) {
-        *slash = '\0';
-        if (slash[1] != '\0') {
-            out->db_index = atoi(slash + 1);
-            if (out->db_index < 0) {
-                out->db_index = 0;
-            }
-        }
-    }
-
-    /* Separate [user:pass@]host[:port]; strrchr handles '@' inside passwords */
+    /* Separate [user:pass@] before authority boundary ('/' or '?') */
+    char* auth_end = corm_find_authority_end(buf);
     char* host_part = buf;
-    char* at = strrchr(buf, '@');
+    char* at = corm_find_last_at_before(buf, auth_end);
     if (at) {
         *at = '\0';
         host_part = at + 1;
@@ -74,6 +64,24 @@ corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
         }
     }
 
+    /* Strip optional ?query before parsing /db */
+    char* qmark = strchr(host_part, '?');
+    if (qmark) {
+        *qmark = '\0';
+    }
+
+    /* Separate /db suffix */
+    char* slash = strchr(host_part, '/');
+    if (slash) {
+        *slash = '\0';
+        if (slash[1] != '\0') {
+            out->db_index = atoi(slash + 1);
+            if (out->db_index < 0) {
+                out->db_index = 0;
+            }
+        }
+    }
+
     if (host_part[0]) {
         char* pcolon = strrchr(host_part, ':');
         if (pcolon) {
@@ -94,6 +102,9 @@ corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
 
 cleanup:
     corm_secure_zero(buf, sizeof(buf));
+    if (rc != CORM_OK) {
+        corm_secure_zero(out, sizeof(*out));
+    }
     return rc;
 }
 

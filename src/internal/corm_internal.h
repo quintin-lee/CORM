@@ -276,6 +276,17 @@ void       corm_query_free_structured_fields(corm_query_t* q);
 corm_err_t corm_mysql_escape_ident(const char* name, char* out, size_t out_sz);
 corm_err_t corm_mysql_check_param_count(unsigned long expected, int param_count);
 
+typedef struct corm_mysql_dsn {
+    char user[256];
+    char pass[256];
+    char host[256];
+    int  port;
+    char dbname[256];
+} corm_mysql_dsn_t;
+
+corm_err_t
+corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size_t err_buf_sz);
+
 typedef struct corm_redis_dsn {
     char host[256];
     int  port;
@@ -410,6 +421,22 @@ corm_secure_zero(void* ptr, size_t len)
     while (len--) {
         *p++ = 0;
     }
+}
+
+/** Return the earliest '/' or '?' delimiter (or NULL if neither exists), so
+ *  authority '@' scanning stops before both path and query components. */
+static inline char*
+corm_find_authority_end(char* s)
+{
+    if (!s) {
+        return NULL;
+    }
+    char* slash = strchr(s, '/');
+    char* qmark = strchr(s, '?');
+    if (slash && qmark) {
+        return slash < qmark ? slash : qmark;
+    }
+    return slash ? slash : qmark;
 }
 
 /** Find the last '@' strictly before limit (or end of string if limit is NULL). */

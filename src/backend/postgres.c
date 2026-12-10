@@ -101,8 +101,8 @@ corm_pg_build_conninfo(
     }
 
     const char* s = buf;
-    char*       slash0 = strchr(buf, '/');
-    char*       at = corm_find_last_at_before(buf, slash0);
+    char*       auth_end = corm_find_authority_end(buf);
+    char*       at = corm_find_last_at_before(buf, auth_end);
     if (at) {
         *at = '\0';
         char* colon = strchr(buf, ':');
@@ -248,6 +248,9 @@ cleanup:
     corm_secure_zero(buf, sizeof(buf));
     corm_secure_zero(pass, sizeof(pass));
     corm_secure_zero(user, sizeof(user));
+    if (rc != CORM_OK) {
+        corm_secure_zero(conninfo, conninfo_sz);
+    }
     return rc;
 }
 

@@ -1716,6 +1716,64 @@ test_sec49_mongo_identifier_validation(void)
     printf("PASS\n");
 }
 
+static void
+test_sec50_dsn_authority_and_zeroing(void)
+{
+    printf("  TEST: [SEC-50] DSN authority '@' boundary & error zeroing ... ");
+
+    /* '@' in query must NOT become userinfo in Redis or MySQL */
+    corm_redis_dsn_t rdsn;
+    assert(corm_redis_parse_dsn("redis://cache.local:6379?tag=evil@hijack", &rdsn) == CORM_OK);
+    assert(strcmp(rdsn.host, "cache.local") == 0);
+    assert(rdsn.user[0] == '\0' && rdsn.pass[0] == '\0');
+    assert(rdsn.port == 6379);
+
+    assert(corm_redis_parse_dsn("redis://user:p@ss@w0rd@cache.local:6380/3?k=a@b", &rdsn) ==
+           CORM_OK);
+    assert(strcmp(rdsn.user, "user") == 0);
+    assert(strcmp(rdsn.pass, "p@ss@w0rd") == 0);
+    assert(strcmp(rdsn.host, "cache.local") == 0);
+    assert(rdsn.port == 6380 && rdsn.db_index == 3);
+
+    corm_mysql_dsn_t mdsn;
+    char             err[128];
+    assert(corm_mysql_parse_dsn(
+               "mysql.local:3307/appdb?tag=evil@hijack", &mdsn, err, sizeof(err)) == CORM_OK);
+    assert(strcmp(mdsn.host, "mysql.local") == 0);
+    assert(mdsn.port == 3307);
+    assert(strcmp(mdsn.dbname, "appdb") == 0);
+    assert(strcmp(mdsn.user, "root") == 0 && mdsn.pass[0] == '\0');
+
+    assert(corm_mysql_parse_dsn("u:p@ss@mysql.local:3306/appdb?x=a@b", &mdsn, err, sizeof(err)) ==
+           CORM_OK);
+    assert(strcmp(mdsn.user, "u") == 0);
+    assert(strcmp(mdsn.pass, "p@ss") == 0);
+    assert(strcmp(mdsn.host, "mysql.local") == 0);
+    assert(strcmp(mdsn.dbname, "appdb") == 0);
+
+    /* PostgreSQL conninfo must be scrubbed clean on error */
+    char conninfo[512];
+    memset(conninfo, 'A', sizeof(conninfo));
+    assert(corm_pg_build_conninfo("u:supersecret@pg.local:5432/mydb?badparam=1",
+                                  conninfo,
+                                  sizeof(conninfo),
+                                  err,
+                                  sizeof(err)) == CORM_ERR_TYPE);
+    for (size_t i = 0; i < sizeof(conninfo); i++) {
+        assert(conninfo[i] == '\0');
+    }
+
+    /* Redis output struct scrubbed on error (oversized password) */
+    char huge_dsn[1200];
+    snprintf(huge_dsn, sizeof(huge_dsn), "redis://u:");
+    memset(huge_dsn + 10, 'x', 200);
+    snprintf(huge_dsn + 210, sizeof(huge_dsn) - 210, "@redis.local:6379/0");
+    assert(corm_redis_parse_dsn(huge_dsn, &rdsn) == CORM_ERR_BOUNDS);
+    assert(rdsn.user[0] == '\0' && rdsn.host[0] == '\0');
+
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1754,6 +1812,7 @@ main(void)
     test_sec47_clause_validation();
     test_sec48_ddl_default_and_fk_validation();
     test_sec49_mongo_identifier_validation();
+    test_sec50_dsn_authority_and_zeroing();
 
     printf("All security tests passed!\n");
     return 0;
