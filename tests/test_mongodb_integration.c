@@ -121,7 +121,14 @@ main(void)
     corm_query_where_expr(q, corm_expr_eq(corm_expr_column("code"), corm_expr_text("C-002")));
     corm_query_set(q, "score", (corm_value_t){.type = CORM_DOUBLE, .v.f = 25.5});
     int affected = 0;
-    assert(corm_update(q, &affected) == CORM_OK);
+    err = corm_update(q, &affected);
+    if (err != CORM_OK) {
+        fprintf(stderr,
+                "MongoDB update failed (%s): %s\n",
+                corm_err_string(err),
+                corm_get_error(db)->message);
+    }
+    assert(err == CORM_OK);
     assert(affected == 1);
     corm_query_free(q);
 
@@ -139,7 +146,14 @@ main(void)
     /* Soft delete C-001 */
     q = corm_query_new(db, &mongo_item_model);
     corm_query_where_expr(q, corm_expr_eq(corm_expr_column("code"), corm_expr_text("C-001")));
-    assert(corm_delete(q, &affected) == CORM_OK && affected == 1);
+    err = corm_delete(q, &affected);
+    if (err != CORM_OK) {
+        fprintf(stderr,
+                "MongoDB soft delete failed (%s): %s\n",
+                corm_err_string(err),
+                corm_get_error(db)->message);
+    }
+    assert(err == CORM_OK && affected == 1);
     corm_query_free(q);
 
     q = corm_query_new(db, &mongo_item_model);
@@ -151,7 +165,14 @@ main(void)
     /* Hard delete cleanup */
     q = corm_query_new(db, &mongo_item_model);
     corm_query_unscoped(q);
-    assert(corm_delete(q, &affected) == CORM_OK && affected == 4);
+    err = corm_delete(q, &affected);
+    if (err != CORM_OK) {
+        fprintf(stderr,
+                "MongoDB hard delete failed (%s): %s\n",
+                corm_err_string(err),
+                corm_get_error(db)->message);
+    }
+    assert(err == CORM_OK && affected == 4);
     corm_query_free(q);
 
     assert(corm_close(db) == CORM_OK);

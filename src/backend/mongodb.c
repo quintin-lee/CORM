@@ -1446,12 +1446,9 @@ mongo_update_query(corm_t* db, const struct corm_query* q, int* out_affected)
         bson_destroy(&filter);
         return err;
     }
-    if (!mongo_append_max_time_opt(db, &opts)) {
-        bson_destroy(&opts);
-        bson_destroy(&update);
-        bson_destroy(&filter);
-        return CORM_ERR_NOMEM;
-    }
+    /* Note: mongoc_collection_update_many does not accept maxTimeMS in opts
+     * (libmongoc forwards unknown keys into updates[0]); socketTimeoutMS in
+     * mongo_open() already bounds write operations. */
 
     mongoc_collection_t* coll =
         mongoc_client_get_collection(mc->client, mc->db_name, q->model->table_name);
@@ -1510,11 +1507,8 @@ mongo_delete_query(corm_t* db, const struct corm_query* q, int* out_affected)
         bson_destroy(&filter);
         return err;
     }
-    if (!mongo_append_max_time_opt(db, &opts)) {
-        bson_destroy(&opts);
-        bson_destroy(&filter);
-        return CORM_ERR_NOMEM;
-    }
+    /* Note: mongoc_collection_delete_many does not accept maxTimeMS in opts
+     * (socketTimeoutMS in mongo_open() already bounds write operations). */
 
     mongoc_collection_t* coll =
         mongoc_client_get_collection(mc->client, mc->db_name, q->model->table_name);
