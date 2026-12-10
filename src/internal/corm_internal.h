@@ -179,21 +179,52 @@ corm_set_err_sql(corm_t* db, const char* sql)
     db->last_error_sql = db->err_sql;
 }
 
-/** Check if a field or table identifier contains only valid characters
- * ([a-zA-Z0-9_.*]). */
+/** Check if an identifier is a simple un-qualified name ([A-Za-z_][A-Za-z0-9_]*).
+ *  Rejects '*', '.', '$', leading digits, and whitespace. */
+static inline bool
+corm_is_simple_identifier(const char* name)
+{
+    if (!name || !*name) {
+        return false;
+    }
+    unsigned char first = (unsigned char)name[0];
+    if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_')) {
+        return false;
+    }
+    for (const char* p = name + 1; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Check if a field or table identifier is a simple identifier or a single
+ *  table.column qualified identifier. Forbids '*' and multi-dot paths. */
 static inline bool
 corm_is_valid_identifier(const char* name)
 {
     if (!name || !*name) {
         return false;
     }
-    for (const char* p = name; *p; p++) {
-        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
-              *p == '_' || *p == '.' || *p == '*')) {
-            return false;
-        }
+    const char* dot = strchr(name, '.');
+    if (!dot) {
+        return corm_is_simple_identifier(name);
     }
-    return true;
+    /* Qualified: exactly one dot, non-empty simple ident on both sides */
+    if (dot == name || !dot[1] || strchr(dot + 1, '.') != NULL) {
+        return false;
+    }
+    size_t left_len = (size_t)(dot - name);
+    if (left_len >= 128) {
+        return false;
+    }
+    char left[128];
+    memcpy(left, name, left_len);
+    left[left_len] = '\0';
+    return corm_is_simple_identifier(left) && corm_is_simple_identifier(dot + 1);
 }
 
 /** Append an identifier wrapped in dialect quotes, doubling any embedded quote

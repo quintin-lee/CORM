@@ -27,7 +27,7 @@ corm_validate_model(const corm_model_t* model)
     if (!model || !model->table_name || model->field_count <= 0 || !model->fields) {
         return CORM_ERR_NULL;
     }
-    if (!corm_is_valid_identifier(model->table_name)) {
+    if (!corm_is_simple_identifier(model->table_name)) {
         return CORM_ERR_TYPE;
     }
     if (model->struct_size == 0) {
@@ -36,7 +36,7 @@ corm_validate_model(const corm_model_t* model)
 
     for (int i = 0; i < model->field_count; i++) {
         const corm_field_t* f1 = &model->fields[i];
-        if (!f1->name || !corm_is_valid_identifier(f1->name)) {
+        if (!f1->name || !corm_is_simple_identifier(f1->name)) {
             return CORM_ERR_TYPE;
         }
 

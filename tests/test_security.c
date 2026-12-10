@@ -274,6 +274,34 @@ test_sec11_quoted_ident_escaping(void)
     printf("PASS\n");
 }
 
+static void
+test_sec12_identifier_validation(void)
+{
+    printf("  TEST: [SEC-12] strict identifier validation ... ");
+    assert(corm_is_simple_identifier("users"));
+    assert(corm_is_simple_identifier("_col1"));
+    assert(!corm_is_simple_identifier("users.id"));
+    assert(!corm_is_simple_identifier("1*1"));
+    assert(!corm_is_simple_identifier("*"));
+    assert(!corm_is_simple_identifier("$ne"));
+    assert(!corm_is_simple_identifier("123col"));
+    assert(!corm_is_simple_identifier("a..b"));
+
+    assert(corm_is_valid_identifier("users"));
+    assert(corm_is_valid_identifier("users.id"));
+    assert(!corm_is_valid_identifier("*"));
+    assert(!corm_is_valid_identifier("1*1"));
+    assert(!corm_is_valid_identifier("a..b"));
+    assert(!corm_is_valid_identifier(".a"));
+    assert(!corm_is_valid_identifier("a."));
+    assert(!corm_is_valid_identifier("a.b.c"));
+    assert(!corm_is_valid_identifier("a.1b"));
+    assert(!corm_is_valid_identifier("$where"));
+    assert(corm_expr_column("1*1") == NULL);
+    assert(corm_expr_column("$ne") == NULL);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -287,6 +315,7 @@ main(void)
     test_sec07_type_confusion_guards();
     test_sec10_strbuf_overflow();
     test_sec11_quoted_ident_escaping();
+    test_sec12_identifier_validation();
 
     printf("All security tests passed!\n");
     return 0;

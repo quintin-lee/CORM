@@ -111,7 +111,7 @@ drop_index_on_table(corm_t* db, const char* table, const char* name)
     if (!db || !name) {
         return CORM_ERR_NULL;
     }
-    if (!corm_is_valid_identifier(name) || (table && !corm_is_valid_identifier(table))) {
+    if (!corm_is_simple_identifier(name) || (table && !corm_is_simple_identifier(table))) {
         return CORM_ERR_TYPE;
     }
 
@@ -323,10 +323,10 @@ corm_create_index(
     if (!db || !table || !column) {
         return CORM_ERR_NULL;
     }
-    if (!corm_is_valid_identifier(table) || !corm_is_valid_identifier(column)) {
+    if (!corm_is_simple_identifier(table) || !corm_is_simple_identifier(column)) {
         return CORM_ERR_TYPE;
     }
-    if (name && !corm_is_valid_identifier(name)) {
+    if (name && !corm_is_simple_identifier(name)) {
         return CORM_ERR_TYPE;
     }
 
@@ -364,7 +364,7 @@ corm_drop_index(corm_t* db, const char* name)
     if (!db || !name) {
         return CORM_ERR_NULL;
     }
-    if (!corm_is_valid_identifier(name)) {
+    if (!corm_is_simple_identifier(name)) {
         return CORM_ERR_TYPE;
     }
 

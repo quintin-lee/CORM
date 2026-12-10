@@ -337,6 +337,10 @@ mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out)
             return CORM_ERR_UNSUPPORTED;
         }
         const char* col = e->data.bin.left->data.col.name;
+        if (!corm_is_simple_identifier(col)) {
+            corm_set_err_msg(db, "MongoDB field name must be a simple identifier");
+            return CORM_ERR_TYPE;
+        }
 
         if (op == CORM_EXPR_OP_IN) {
             if (!e->data.bin.right || e->data.bin.right->type != CORM_EXPR_LIST) {
@@ -421,6 +425,10 @@ mongo_expr_to_bson(corm_t* db, const corm_expr_t* e, bson_t* out)
             return CORM_ERR_UNSUPPORTED;
         }
         const char* col = e->data.unop.operand->data.col.name;
+        if (!corm_is_simple_identifier(col)) {
+            corm_set_err_msg(db, "MongoDB field name must be a simple identifier");
+            return CORM_ERR_TYPE;
+        }
         if (e->data.unop.op == CORM_EXPR_UNOP_IS_NULL) {
             return bson_append_null(out, col, -1) ? CORM_OK : CORM_ERR_NOMEM;
         }
@@ -631,6 +639,9 @@ mongo_insert_record(corm_t*                  db,
     if (!mc || !mc->client || !model || !record) {
         return CORM_ERR_NULL;
     }
+    if (!corm_is_simple_identifier(model->table_name)) {
+        return CORM_ERR_TYPE;
+    }
 
     bson_t     doc;
     int64_t    gen_id = 0;
@@ -681,6 +692,9 @@ mongo_insert_batch(
     mongo_conn_t* mc = (mongo_conn_t*)db->conn;
     if (!mc || !mc->client || !model || !records || count <= 0) {
         return CORM_ERR_NULL;
+    }
+    if (!corm_is_simple_identifier(model->table_name)) {
+        return CORM_ERR_TYPE;
     }
 
     bson_t*        docs = (bson_t*)corm_calloc((size_t)count, sizeof(bson_t));
@@ -827,6 +841,19 @@ mongo_find_query(corm_t* db, const struct corm_query* q, struct corm_result** ou
     if (!mc || !mc->client || !q || !q->model || !out) {
         return CORM_ERR_NULL;
     }
+    if (!corm_is_simple_identifier(q->model->table_name)) {
+        return CORM_ERR_TYPE;
+    }
+    for (int i = 0; i < q->order_count; i++) {
+        if (!corm_is_simple_identifier(q->order_items[i].field)) {
+            return CORM_ERR_TYPE;
+        }
+    }
+    for (int i = 0; i < q->select_field_count; i++) {
+        if (!corm_is_simple_identifier(q->select_fields[i])) {
+            return CORM_ERR_TYPE;
+        }
+    }
 
     bson_t     filter;
     corm_err_t err = mongo_build_filter(db, q, &filter);
@@ -964,6 +991,14 @@ mongo_update_query(corm_t* db, const struct corm_query* q, int* out_affected)
     if (!mc || !mc->client || !q || !q->model) {
         return CORM_ERR_NULL;
     }
+    if (!corm_is_simple_identifier(q->model->table_name)) {
+        return CORM_ERR_TYPE;
+    }
+    for (int i = 0; i < q->set_count; i++) {
+        if (!corm_is_simple_identifier(q->set_items[i].field)) {
+            return CORM_ERR_TYPE;
+        }
+    }
     if (q->set_count <= 0) {
         corm_set_err_msg(
             db, "MongoDB update requires structured corm_query_set() (raw SQL SET unsupported)");
@@ -1033,6 +1068,9 @@ mongo_delete_query(corm_t* db, const struct corm_query* q, int* out_affected)
     if (!mc || !mc->client || !q || !q->model) {
         return CORM_ERR_NULL;
     }
+    if (!corm_is_simple_identifier(q->model->table_name)) {
+        return CORM_ERR_TYPE;
+    }
 
     bson_t     filter;
     corm_err_t err = mongo_build_filter(db, q, &filter);
@@ -1089,6 +1127,9 @@ mongo_aggregate_query(corm_t*                  db,
     if (!mc || !mc->client || !q || !q->model || !out_val) {
         return CORM_ERR_NULL;
     }
+    if (!corm_is_simple_identifier(q->model->table_name)) {
+        return CORM_ERR_TYPE;
+    }
     memset(out_val, 0, sizeof(*out_val));
 
     bson_t     filter;
@@ -1128,6 +1169,12 @@ mongo_aggregate_query(corm_t*                  db,
         bson_destroy(&filter);
         mongoc_collection_destroy(coll);
         return CORM_ERR_NULL;
+    }
+    if (!corm_is_simple_identifier(field) || strlen(field) + 2 > 160) {
+        bson_destroy(&opts);
+        bson_destroy(&filter);
+        mongoc_collection_destroy(coll);
+        return CORM_ERR_TYPE;
     }
 
     const char* agg_key = NULL;
