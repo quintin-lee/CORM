@@ -326,6 +326,40 @@ test_distributed_locks(void)
     printf("  TEST: explicit distributed locks & concurrency ... PASS\n");
 }
 
+static void
+test_memory_lru_eviction(void)
+{
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+
+    /* Insert hot key first, touch it later so it stays at LRU head */
+    assert(corm_cache_set(cache, "hot", "HOT", 3, 0) == CORM_OK);
+    for (int i = 0; i < 4200; i++) {
+        char k[32];
+        snprintf(k, sizeof(k), "k:%d", i);
+        assert(corm_cache_set(cache, k, "v", 1, 0) == CORM_OK);
+        if (i == 2000) {
+            void*  hot_v = NULL;
+            size_t hot_l = 0;
+            assert(corm_cache_get(cache, "hot", &hot_v, &hot_l) == CORM_OK);
+            corm_free(hot_v);
+        }
+    }
+
+    /* Oldest cold keys must have been evicted, hot key and newest keys retained */
+    void*  v = NULL;
+    size_t vl = 0;
+    assert(corm_cache_get(cache, "k:0", &v, &vl) == CORM_ERR_NOTFOUND);
+    assert(corm_cache_get(cache, "hot", &v, &vl) == CORM_OK);
+    assert(vl == 3 && memcmp(v, "HOT", 3) == 0);
+    corm_free(v);
+    assert(corm_cache_get(cache, "k:4199", &v, &vl) == CORM_OK);
+    corm_free(v);
+
+    corm_cache_close(cache);
+    printf("  TEST: memory cache bounded LRU eviction ... PASS\n");
+}
+
 int
 main(void)
 {
@@ -333,6 +367,7 @@ main(void)
     test_memory_kv_and_ttl();
     test_query_caching_and_invalidation();
     test_distributed_locks();
+    test_memory_lru_eviction();
     printf("\nAll cache & lock tests passed!\n");
     return 0;
 }
