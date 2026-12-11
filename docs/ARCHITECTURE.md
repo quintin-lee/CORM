@@ -65,7 +65,7 @@ corm/
 │   ├── bench_transaction.c     # Transaction benchmark
 │   └── bench_pool.c            # Connection pool throughput
 ├── fuzzers/                    # LLVM fuzzer targets (fuzz_builder, fuzz_dialect)
-├── tests/                      # 28 CTest suites + benchmarks & integration binaries
+├── tests/                      # 29 CTest suites + benchmarks & integration binaries
 ├── examples/                   # Usage examples
 └── docs/                       # Architecture & design specifications
 ```
@@ -318,6 +318,8 @@ The connection pool manages reuse of database connections with high-performance 
 - **Public API**: `corm_pool_create()`, `corm_pool_acquire()`, `corm_pool_release()`, `corm_pool_destroy()`
 - **Max connections**: Guarded by `max_open_conns` in `corm_config_t`. Reaching the limit causes `acquire` to wait or timed-wait on a condition variable.
 - **Idle management**: `max_idle_conns` controls how many connections remain open after release. Excess idle connections are closed.
+  A value of `0` means "unlimited idle connections"; use a positive value to cap
+  the number of connections kept open after release.
 - **Idle timeout reclamation**: `idle_timeout_ms` — idle connections older than this threshold are reclaimed automatically upon acquire or periodic pool sweeps.
 - **Lifetime limit**: `conn_max_lifetime_ms` — connections older than this are closed and replaced on next acquire.
 - **Lock Granularity Optimization**: All slow network and disk I/O operations (`corm_ping`, connection creation, and retry sleeps) are executed *outside* the pool mutex. Slots are atomically reserved/released under lock, ensuring ultra-low lock contention.
@@ -466,11 +468,11 @@ Hex error codes replace negative integers: `0xXYZZ` where XX = category, ZZ = su
 
 `corm_error_t` struct carries `code`, `message`, `sql`, `backend`, `os_errno`. `corm_get_error(db)` returns a pointer to the most recent error.
 
-### 22. ABI Version (`include/corm/corm.h`)
+### 22. ABI Version (`include/corm/types.h`)
 
 Runtime ABI safety for shared-library usage:
 
-- `CORM_ABI_VERSION 1` — version constant in `types.h`
+- `CORM_ABI_VERSION 2` — version constant in `include/corm/types.h`
 - `corm_abi_version(db)` — returns the ABI version the library was compiled with
 - `corm_check_abi(db)` — returns 0 if runtime matches, non-zero if mismatch
 - `struct corm` has `uint32_t abi_version` as first field, set on open

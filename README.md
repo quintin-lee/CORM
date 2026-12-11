@@ -94,7 +94,7 @@ corm/
 │   ├── bench_transaction.c     # Transactions: BEGIN/COMMIT loop
 │   └── bench_pool.c            # Connection pool throughput
 ├── fuzzers/                    # LLVM fuzzer targets (fuzz_builder, fuzz_dialect)
-├── tests/                      # 28 CTest suites + live-DB integration test binaries
+├── tests/                      # 29 CTest suites + live-DB integration test binaries
 ├── examples/                   # Usage examples (basic.c, sqlite_full.c, mysql_example.c, postgres_example.c)
 └── docs/                       # Architecture, Driver Guide, RFCs & design specifications
     ├── ARCHITECTURE.md         # Internal architecture & design details
@@ -508,7 +508,7 @@ The health checker thread runs at `conn_max_lifetime_ms / 4` intervals (min 1s),
 ```c
 typedef struct {
     int max_open_conns;        /* Max connections (0 = unlimited)           */
-    int max_idle_conns;        /* Max idle connections (default: 2)        */
+    int max_idle_conns;        /* Max idle connections (default: 2; 0 = unlimited) */
     int conn_max_lifetime_ms;  /* Connection lifetime (0 = no limit)       */
     int idle_timeout_ms;       /* Idle connection timeout (0 = no limit)   */
     int timeout_ms;            /* Connection acquire timeout (default: 30000ms) */
@@ -705,7 +705,7 @@ cd build
 ctest --output-on-failure
 ```
 
-28 CTest suites (plus 6 integration test binaries that are built when their backend libraries are available but are not registered with `ctest`):
+29 CTest suites (plus 6 integration test binaries that are built when their backend libraries are available but are not registered with `ctest`):
 
 | Suite | Type | Purpose |
 |---|---|---|

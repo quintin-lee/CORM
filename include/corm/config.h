@@ -35,7 +35,8 @@ typedef void (*corm_logger_fn)(corm_log_level_t level,
 /** Connection pool configuration for corm_open_with_config(). */
 typedef struct {
     int  max_open_conns;       /**< Maximum simultaneous connections (0 = unlimited) */
-    int  max_idle_conns;       /**< Maximum idle connections in pool (default: 2) */
+    int  max_idle_conns;       /**< Maximum idle connections in pool (default: 2;
+                                    0 = unlimited) */
     int  conn_max_lifetime_ms; /**< Max lifetime of a connection in ms (0 =
                                 forever) */
     int  idle_timeout_ms;      /**< Max idle time before connection is reclaimed (0 =
