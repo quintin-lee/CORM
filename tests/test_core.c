@@ -214,6 +214,26 @@ test_custom_allocator_backend(void)
 }
 
 static void
+test_close_ptr_idempotent(void)
+{
+    TEST("corm_close_ptr closes once and nulls the pointer");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(db != NULL);
+
+    assert(corm_close_ptr(&db) == CORM_OK);
+    assert(db == NULL);
+
+    /* 已为 NULL 时重复调用必须是安全的空操作 */
+    assert(corm_close_ptr(&db) == CORM_OK);
+    assert(db == NULL);
+
+    /* NULL 指针参数同样安全 */
+    assert(corm_close_ptr(NULL) == CORM_OK);
+    PASS();
+}
+
+static void
 test_tx_nested_transaction(void)
 {
     TEST("corm_tx_t nested transaction commit");
@@ -658,6 +678,7 @@ main(void)
     test_transaction_helper();
     test_custom_allocator();
     test_custom_allocator_backend();
+    test_close_ptr_idempotent();
     test_tx_nested_transaction();
     test_tx_nested_rollback();
     test_tx_nested_savepoint();

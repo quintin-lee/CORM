@@ -37,8 +37,15 @@ extern corm_err_t corm_open(const char* dsn, corm_t** out);
 /** Open a connection with custom config (pool limits, timeouts, logging). */
 extern corm_err_t corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out);
 
-/** Close a database connection and free all resources. */
+/** Close a database connection and free all resources.
+ *  The handle becomes invalid after this call: call it exactly once.
+ *  Concurrent or repeated calls on the same non-NULL handle are undefined
+ *  behavior. Use corm_close_ptr() when the pointer may be closed twice. */
 extern corm_err_t corm_close(corm_t* db);
+
+/** Close a database connection and set @p dbp to NULL on success.
+ *  Passing NULL or a pointer to NULL is a safe no-op. */
+extern corm_err_t corm_close_ptr(corm_t** dbp);
 
 /** Ping the database to verify connectivity. */
 extern corm_err_t corm_ping(corm_t* db);
@@ -298,14 +305,11 @@ extern corm_err_t corm_check_abi(const corm_t* db);
 
 /* ── RAII Scope-Guard Macros ── */
 
-/** RAII scope guard cleanup function for corm_t pointers (corm_close). */
+/** RAII scope guard cleanup function for corm_t pointers (corm_close_ptr). */
 static inline void
 corm_auto_db_cleanup(corm_t** dbp)
 {
-    if (dbp && *dbp) {
-        corm_close(*dbp);
-        *dbp = NULL;
-    }
+    (void)corm_close_ptr(dbp);
 }
 
 #if defined(__GNUC__) || defined(__clang__)

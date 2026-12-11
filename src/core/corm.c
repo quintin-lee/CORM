@@ -698,6 +698,10 @@ corm_close(corm_t* db)
    * closing is set under the same lock so a concurrent submit cannot
    * slip in between this check and teardown. */
     pthread_mutex_lock(&db->backend_lock);
+    if (db->closing) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_CLOSED;
+    }
     if (db->async_inflight > 0) {
         corm_set_error(
             db, CORM_ERR_BUSY, "Cannot close: %d async operation(s) in flight", db->async_inflight);
@@ -728,6 +732,19 @@ corm_close(corm_t* db)
     pthread_mutex_destroy(&db->backend_lock);
     corm_free(db);
     return CORM_OK;
+}
+
+corm_err_t
+corm_close_ptr(corm_t** dbp)
+{
+    if (!dbp || !*dbp) {
+        return CORM_OK;
+    }
+    corm_err_t err = corm_close(*dbp);
+    if (err == CORM_OK) {
+        *dbp = NULL;
+    }
+    return err;
 }
 
 corm_err_t
