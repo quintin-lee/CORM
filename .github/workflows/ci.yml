@@ -140,6 +140,9 @@ jobs:
           exclude-regex: '(build/|\.codegraph/)'
           fallback-style: 'LLVM'
 
+      - name: Style layout & size check
+        run: python3 scripts/check_style_layout.py
+
   integration-tests:
     name: Integration tests (MySQL, PostgreSQL, MongoDB & Redis)
     needs: build-and-test

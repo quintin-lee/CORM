@@ -151,16 +151,33 @@ chore: bump version to 0.1.0
 
 | Rule | Convention |
 |---|---|
-| Indentation | 2 spaces |
-| Line length | 80 chars max |
-| Brace style | Attached (opening brace on same line) |
-| Pointer alignment | Right (`int *x`, not `int* x` or `int * x`) |
+| Indentation | 4 spaces (no tabs) |
+| Line length | 100 chars max |
+| Brace style | Linux (`BreakBeforeBraces: Linux`) |
+| Pointer alignment | Left (`int* x`, not `int *x`) |
 | Naming | `snake_case` for functions/vars, `UPPER_CASE` for macros |
 | Struct types | `name_t` suffix (e.g., `corm_query_t`) |
 | Enums | Same as struct types: `corm_err_t` |
 | Constants | `CORM_` prefix (e.g., `CORM_OK`, `CORM_ERR_NOMEM`) |
 
 The authoritative formatting source is `.clang-format` (BasedOnStyle: LLVM). Run `clang-format` on your changes before committing.
+
+### File Layout & Size Limits
+
+Each `.c` file must follow a top-down section order:
+1. File header comment & feature-test macros (e.g., `_POSIX_C_SOURCE`)
+2. `#include` directives (including `#ifdef CORM_HAVE_*` conditional driver headers; never after functions)
+3. File-scope macros & constants (`#define`)
+4. File-scope types (`enum`, `struct`, `typedef`)
+5. File-scope globals / `static` / `_Thread_local` variables
+6. Forward `static` declarations (if needed)
+7. `static` helper functions
+8. Public API implementations (exception: read-only vtables such as `corm_backend_t` / `corm_cache_ops_t` may sit at EOF)
+
+Size & complexity limits:
+- `.c` file size: target <= 800 lines, hard limit 1200 lines
+- Function length: target <= 80 lines, hard limit 120 lines, max nesting <= 5 levels
+- Check layout & limits with: `python3 scripts/check_style_layout.py`
 
 ### C99 Compliance
 

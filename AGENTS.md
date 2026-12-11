@@ -60,6 +60,19 @@
 - 实验性代码: `src/memory/`（arena/slab/pool_alloc）不属于 `libcorm` 目标，头文件需标记 `@experimental`，不得用于生产代码
 - RAII: 使用 `CORM_AUTO_DB` / `CORM_AUTO_TX` / `CORM_AUTO_RESULT` 宏自动清理资源
 - 敏感内存: 使用 `corm_secure_zero()` 清理包含密码/DSN 的内存，防止编译器优化掉清零操作
+- 文件分区顺序（`.c` 源文件自上而下）:
+  1. 文件头注释与特性测试宏（如 `_POSIX_C_SOURCE`）
+  2. `#include` 区（全部头文件，含 `#ifdef CORM_HAVE_*` 条件第三方库头文件，禁止写在函数之后）
+  3. 文件级常量与宏（`#define`）
+  4. 文件级类型定义（`enum`、`struct`、`typedef`）
+  5. 文件级全局 / `static` / `_Thread_local` 变量定义
+  6. 必要的 `static` 前向声明
+  7. `static` 内部辅助函数
+  8. 对外公共 API 实现（允许文件末尾保留只读 vtable，如 `static [const] corm_backend_t` / `corm_cache_ops_t`）
+- 体积与复杂度阈值:
+  - 单个 `.c` 源文件：建议 <= 800 行，硬上限 1200 行
+  - 单个函数体：建议 <= 80 行，硬上限 120 行；最大嵌套深度 <= 5 层
+  - 布局与体积门禁检查：`python3 scripts/check_style_layout.py`
 
 ## 5. 分支与提交
 
