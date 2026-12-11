@@ -94,8 +94,8 @@ emit_metrics(int client_fd)
 
     char body[2048];
     int  n = snprintf(body,
-                     sizeof(body),
-                     "# HELP corm_connections_total Total pooled connections opened\n"
+                      sizeof(body),
+                      "# HELP corm_connections_total Total pooled connections opened\n"
                       "# TYPE corm_connections_total counter\n"
                       "corm_connections_total %" PRIu64 "\n"
                       "# HELP corm_connections_active Connections currently checked out\n"
@@ -119,24 +119,24 @@ emit_metrics(int client_fd)
                       "# HELP corm_sql_duration_us_avg_us Average SQL execution duration (us)\n"
                       "# TYPE corm_sql_duration_us_avg_us gauge\n"
                       "corm_sql_duration_us_avg_us %.2f\n",
-                     total,
-                     active,
-                     idle,
-                     waiters,
-                     queries,
-                     errors,
-                     dur_sum,
-                     avg_us);
+                      total,
+                      active,
+                      idle,
+                      waiters,
+                      queries,
+                      errors,
+                      dur_sum,
+                      avg_us);
 
     char header[256];
     int  h = snprintf(header,
-                     sizeof(header),
-                     "HTTP/1.1 200 OK\r\n"
+                      sizeof(header),
+                      "HTTP/1.1 200 OK\r\n"
                       "Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n"
                       "Content-Length: %d\r\n"
                       "Connection: close\r\n"
                       "\r\n",
-                     n);
+                      n);
 
     write(client_fd, header, h);
     write(client_fd, body, n);

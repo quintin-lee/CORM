@@ -2825,14 +2825,14 @@ test_prod11_err_mapping_and_isolation(void)
    * rejects in-tx */
     corm_backend_t* orig_pg = corm_get_backend(CORM_BACKEND_POSTGRES);
     corm_backend_t  mock_pg = {
-         .name = "mock_pg",
-         .type = CORM_BACKEND_POSTGRES,
-         .open = prod11_mock_open,
-         .close = prod11_mock_close,
-         .begin = prod11_mock_begin,
-         .commit = prod11_mock_tx_end,
-         .rollback = prod11_mock_tx_end,
-         .exec = prod11_mock_exec,
+        .name = "mock_pg",
+        .type = CORM_BACKEND_POSTGRES,
+        .open = prod11_mock_open,
+        .close = prod11_mock_close,
+        .begin = prod11_mock_begin,
+        .commit = prod11_mock_tx_end,
+        .rollback = prod11_mock_tx_end,
+        .exec = prod11_mock_exec,
     };
     assert(corm_register_backend(CORM_BACKEND_POSTGRES, &mock_pg) == CORM_OK);
     g_prod11_sql_count = 0;

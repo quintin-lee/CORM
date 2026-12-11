@@ -1453,7 +1453,7 @@ kw_at_boundary(const char* s, const char* kw)
             (p == s || !((p[-1] >= 'a' && p[-1] <= 'z') || (p[-1] >= 'A' && p[-1] <= 'Z') ||
                          (p[-1] >= '0' && p[-1] <= '9') || p[-1] == '_'));
         const char* right = p + kwlen;
-        bool        right_ok = (*right == '\0' ||
+        bool right_ok = (*right == '\0' ||
                          !((*right >= 'a' && *right <= 'z') || (*right >= 'A' && *right <= 'Z') ||
                            (*right >= '0' && *right <= '9') || *right == '_'));
         if (left_ok && right_ok) {

@@ -415,8 +415,8 @@ test_prod20_pool_monotonic_waiters_tail_evict_and_long_dsn(void)
     /* 1. DSN > 512 bytes must be stored dynamically without CORM_ERR_BOUNDS */
     char long_dsn[640];
     int  pos = snprintf(long_dsn,
-                       sizeof(long_dsn),
-                       "sqlite3://file:/tmp/corm_prod20_long.db?cache=shared&mode=memory");
+                        sizeof(long_dsn),
+                        "sqlite3://file:/tmp/corm_prod20_long.db?cache=shared&mode=memory");
     assert(pos > 0);
     while ((size_t)pos + 16 < sizeof(long_dsn) && pos < 600) {
         int n = snprintf(long_dsn + pos, sizeof(long_dsn) - (size_t)pos, "&pad=1234567890");

@@ -532,7 +532,7 @@ corm_find(corm_query_t* q, corm_result_t** out)
          (q->having.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->having))) ||
          (q->select_cols.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->select_cols))));
     bool     use_cache = (q->db->cache != NULL && q->model != NULL && !q->no_cache &&
-                      !has_join_or_subq && q->db->tx_depth == 0 && q->preload_rel[0] == '\0');
+                          !has_join_or_subq && q->db->tx_depth == 0 && q->preload_rel[0] == '\0');
     uint64_t start_tx_seq = q->db->tx_seq;
     pthread_mutex_unlock(&q->db->backend_lock);
     char ver_snapshot[32] = "";

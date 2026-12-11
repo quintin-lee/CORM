@@ -422,7 +422,7 @@ corm_field_set_value(void* record, corm_field_t* field, corm_value_t* val)
     case CORM_JSON:
     case CORM_JSONB: {
         bool  is_str = (val->type == CORM_STRING || val->type == CORM_TEXT ||
-                       val->type == CORM_JSON || val->type == CORM_JSONB);
+                        val->type == CORM_JSON || val->type == CORM_JSONB);
         char* old = *(char**)ptr;
         *(char**)ptr = (is_str && val->v.s) ? corm_strdup(val->v.s) : NULL;
         corm_free(old);

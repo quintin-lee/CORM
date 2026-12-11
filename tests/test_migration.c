@@ -317,13 +317,13 @@ test_composite_primary_key(void)
 
     corm_field_t* pk_fields[] = {&user_role_fields[0], &user_role_fields[1]};
     corm_model_t  user_role_model = {
-         .table_name = "user_roles",
-         .struct_size = sizeof(UserRoleModel),
-         .fields = user_role_fields,
-         .field_count = 3,
-         .primary_key = NULL,
-         .primary_keys = pk_fields,
-         .primary_key_count = 2,
+        .table_name = "user_roles",
+        .struct_size = sizeof(UserRoleModel),
+        .fields = user_role_fields,
+        .field_count = 3,
+        .primary_key = NULL,
+        .primary_keys = pk_fields,
+        .primary_key_count = 2,
     };
 
     corm_model_t* models[] = {&user_role_model};
