@@ -638,14 +638,17 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
 
     db->backend = corm_get_backend(backend_type);
     if (!db->backend) {
-        corm_set_err_msg(db, "Backend '%s' not found", corm_backend_type_name(backend_type));
-        err = CORM_ERR_NOTFOUND;
+        corm_set_err_msg(
+            db, "Backend '%s' is not registered", corm_backend_type_name(backend_type));
+        err = CORM_ERR_NOBACKEND;
         goto cleanup;
     }
 
     corm_init_locked_backend_ops(db);
 
     if (!db->backend->open) {
+        corm_set_err_msg(
+            db, "Backend '%s' was not compiled in", corm_backend_type_name(backend_type));
         err = CORM_ERR_NOBACKEND;
         goto cleanup;
     }

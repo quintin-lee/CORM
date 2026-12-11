@@ -16,9 +16,12 @@ All notable changes to CORM will be documented in this file.
 - **CI**: Added blocking `check-tidy-src` gate, `scripts/check_style_layout.py` file layout/size check, `cmake --install` external consumer smoke test (`find_package` + `pkg-config --static`), `test_redis_fencing` & `test_mongodb_tls_txn` integration runs, and `macos-build` job
 
 ### Changed
+- **DSN parsing is strict (`corm_dsn_parse`, `corm_open`)**: Schemes are matched case-insensitively (RFC 3986; `mongodb://` must stay lowercase for libmongoc). An unsupported `scheme://` (e.g. a typo such as `mysq://`), an empty DSN, nothing after a known scheme (`sqlite3://`), or whitespace around a URI-style DSN now fails with the new `CORM_ERR_DSN` (`0x0204`) instead of silently opening a local SQLite file. Plain paths, `:memory:` and SQLite `file:` URIs are unchanged
+- **Backend availability error code**: `corm_open` returns `CORM_ERR_NOBACKEND` both when a backend is not registered and when only its stub is registered (previously `CORM_ERR_NOTFOUND` for the former)
 - **Code layout & modularization**: Standardized top-down `.c` declaration ordering (`AGENTS.md`, `CONTRIBUTING.md`), split large modules (`corm_tx.c`, `corm_error.c`, `query_validate.c`, `query_preload.c`, `cache_mem.c`, `cache_codec.c`, `mysql_dsn.c`, `mysql_query.c`, `mysql_ddl.c`, `postgres_dsn.c`, `mongodb_crud.c`, `mongodb_admin.c`, `tools/corm-gen/{sql_parser.c,codegen.c}`), and enforced `<= 1200` lines/file and `<= 120` lines/function with `readability-function-size.LineThreshold: 120` in `.clang-tidy` (zero baseline debt)
 
 ### Fixed
+- **Failed `corm_open` leaked and lost its error**: the handle was freed without releasing `err_msg`/`err_sql` (one leak per failed open, e.g. pool reconnect loops) and the reason was unreachable. The new `corm_open_error()` returns the thread-local reason for the last failed open
 - **SQL sanitization**: Rewrote `corm_sanitize_sql()` using dynamic `corm_strbuf_t` sizing, fixing buffer overflow risk on unterminated `$tag$` dollar-quotes, `$1`/`$2` placeholder truncation, and GCC `-Wparentheses` warning
 - **Static analysis & compiler warnings**: Removed dead store in `src/internal/pool.c`, unused variable in `tests/test_soak.c`, and added defensive `entry` NULL check in `mysql.c` for Clang analyzer
 - **Internal header boundary**: Restricted `src/` include directory on `corm` from `PUBLIC` to `PRIVATE` (internal tests opt in individually)

@@ -621,6 +621,30 @@ test_dsn_parse_rejects_invalid(void)
     PASS();
 }
 
+/* ── Stub backend (driver not compiled in) → CORM_ERR_NOBACKEND + reason ── */
+static void
+test_open_stub_backend_reports_nobackend(void)
+{
+    TEST("corm_open on a stub backend returns CORM_ERR_NOBACKEND");
+    corm_backend_t* orig = corm_get_backend(CORM_BACKEND_ORACLE);
+    corm_backend_t  stub;
+    memset(&stub, 0, sizeof(stub));
+    stub.type = CORM_BACKEND_ORACLE;
+    stub.name = "oracle-stub";
+    assert(corm_register_backend(CORM_BACKEND_ORACLE, &stub) == CORM_OK);
+
+    corm_t* db = NULL;
+    assert(corm_open("oracle://u:p@127.0.0.1:1521/FREEPDB1", &db) == CORM_ERR_NOBACKEND);
+    assert(db == NULL);
+    const char* why = corm_open_error();
+    assert(why && strstr(why, "oracle") != NULL && strstr(why, "compiled") != NULL);
+
+    if (orig) {
+        assert(corm_register_backend(CORM_BACKEND_ORACLE, orig) == CORM_OK);
+    }
+    PASS();
+}
+
 int
 main(void)
 {
@@ -647,6 +671,7 @@ main(void)
     test_open_failure_reports_reason();
     test_dsn_parse_schemes();
     test_dsn_parse_rejects_invalid();
+    test_open_stub_backend_reports_nobackend();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

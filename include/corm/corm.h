@@ -191,8 +191,25 @@ extern corm_backend_t* corm_get_backend(corm_backend_type_t type);
 /** Register a model on the connection for auto-migration and lookup. */
 extern corm_err_t corm_register_model(corm_t* db, corm_model_t* model);
 
-/** Parse a DSN string into backend type and body.
- *  Returns CORM_OK and sets @p out_type + @p out_body. */
+/** Parse a DSN string into backend type and body (no I/O, no allocation).
+ *
+ *  Recognised schemes (matched case-insensitively, except mongodb which
+ *  libmongoc requires in lowercase):
+ *  | scheme                             | backend  | @p out_body          |
+ *  |------------------------------------|----------|----------------------|
+ *  | `sqlite3://`, `sqlite://`          | SQLite   | text after scheme    |
+ *  | `mysql://`                         | MySQL    | text after scheme    |
+ *  | `postgres://`, `postgresql://`     | Postgres | text after scheme    |
+ *  | `mongodb://`, `mongodb+srv://`     | MongoDB  | the full URI         |
+ *  | `oracle://`, `oci://`              | Oracle   | text after scheme    |
+ *  Input without `scheme://` (a path, `:memory:`) and SQLite `file:` URIs
+ *  route to SQLite with @p out_body == @p dsn.
+ *
+ *  @p out_body points into @p dsn (not a copy).
+ *  @return CORM_OK; CORM_ERR_NULL for NULL arguments; CORM_ERR_DSN for an
+ *          empty DSN, an unsupported `scheme://`, nothing after a known
+ *          scheme, or whitespace around a URI-style DSN. corm_open() reports
+ *          the specific reason through corm_open_error(). */
 extern corm_err_t
 corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_body);
 
