@@ -3,6 +3,7 @@
 #include "internal/corm_internal.h"
 #include "internal/pool.h"
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <time.h>
 
@@ -257,7 +258,7 @@ test_pool_destroy_waiter_drain(void)
 }
 
 static void
-sec55_dummy_logger(corm_log_level_t lvl, const char* sql, unsigned long us, void* ud)
+sec55_dummy_logger(corm_log_level_t lvl, const char* sql, uint64_t us, void* ud)
 {
     (void)lvl;
     (void)sql;

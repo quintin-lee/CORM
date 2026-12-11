@@ -317,7 +317,7 @@ mongo_open(corm_t* db, const char* dsn)
                  sizeof(mc->lock_owner),
                  "corm-%ld-%" PRIu64 "-%" PRIu64,
                  (long)getpid(),
-                 (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L),
+                 (uint64_t)ts.tv_sec * UINT64_C(1000) + (uint64_t)(ts.tv_nsec / 1000000L),
                  seq);
     }
     mongoc_uri_destroy(uri);

@@ -239,7 +239,7 @@ corm_mongo_advisory_unlock(corm_t* db, int64_t lock_id)
 }
 
 corm_err_t
-corm_corm_mongo_create_index(
+corm_mongo_create_index(
     corm_t* db, const char* table, const char* column, const char* name, unsigned int flags)
 {
     mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
