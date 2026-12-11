@@ -1,0 +1,36 @@
+# valgrind.supp — suppressions for known-benign patterns in CORM tests.
+#
+# Rationale:
+#   - SQLite3 (system lib, not instrumentable) reports internal caches at exit.
+#   - pthread_create/join and glibc arenas allocate and intentionally leak.
+# Keep this list minimal: any new suppression here should be a deliberate,
+# commented decision — broad suppressions hide real regressions.
+
+# glibc thread-local arenas / pthread bookkeeping
+{ glibc-malloc-arena }
+any
+...
+obj:/usr/lib*libc-*.so*
+
+{ pthread-create-join }
+...
+fun:pthread_create
+obj:/usr/lib*libpthread*.so*
+...
+
+{ pthread-attr }
+...
+fun:pthread_attr_*
+obj:/usr/lib*libpthread*.so*
+...
+
+# SQLite internal page cache & B-tree init statics (leaks at process exit,
+# owned by the driver — not CORM code).
+{ sqlite3-internal }
+...
+obj:*libsqlite3.so*
+
+# GCC / glibc startup (static TLS, stdio buffers)
+{ gcc-static-tls }
+...
+obj:/usr/lib*libgcc*.so*

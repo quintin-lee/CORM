@@ -144,6 +144,61 @@ jobs:
         working-directory: build
         run: find . -name '*.log' -newer CMakeCache.txt -exec echo === {} === \; -exec cat {} \;
 
+  valgrind:
+    name: Valgrind (memory errors & definite/possible leaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CC: gcc
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq valgrind libsqlite3-dev pkg-config
+
+      # Plain gcc Debug build — Valgrind and ASan are both memory checkers
+      # and cannot be combined; Debug keeps symbols readable in reports.
+      # Valgrind also covers the gcc-Release lane (no sanitizer) and catches
+      # uninitialized reads that ASan does not.
+      - name: Configure CMake (Debug, no sanitizers)
+        run: >
+          cmake -B build-valgrind
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCORM_WITH_SQLITE3=ON
+          -DCORM_WITH_MYSQL=OFF
+          -DCORM_WITH_POSTGRES=OFF
+          -DCORM_WITH_MONGODB=OFF
+          -DCORM_WITH_ORACLE=OFF
+          -DCORM_WITH_REDIS=OFF
+          -DCORM_BUILD_TESTS=ON
+          -DCORM_BUILD_EXAMPLES=OFF
+
+      - name: Build
+        run: cmake --build build-valgrind --target test_core test_pool test_arena test_soak --parallel $(nproc)
+
+      - name: Run Valgrind
+        run: |
+          set -euo pipefail
+          VG_BASE="valgrind --leak-check=full --show-leak-kinds=definite,possible --errors-for-leak-kinds=definite,possible --track-origins=yes --num-callers=30 --suppressions=valgrind.supp --error-exitcode=42"
+          run_vg() {
+            local bin="$1"; shift
+            echo "=== valgrind ${bin} ($*) ==="
+            if ! $VG_BASE --log-file="valgrind_${bin}.log" "./build-valgrind/${bin}" "$@"; then
+              echo "--- valgrind log (tail) ---"
+              tail -n 80 "valgrind_${bin}.log" || true
+              exit 1
+            fi
+            grep -E "ERROR SUMMARY|definitely lost|possibly lost" "valgrind_${bin}.log" || true
+          }
+          run_vg test_core
+          run_vg test_pool
+          run_vg test_arena
+          # Short file-DSN soak (no CORM_SOAK_DSN -> temp SQLite file); ops=50/worker bounds it.
+          run_vg test_soak </dev/null
+
   clang-tidy:
     name: Static analysis (clang-tidy)
     runs-on: ubuntu-latest
@@ -432,12 +487,12 @@ jobs:
           -DCORM_ENABLE_ASAN=ON
           -DCORM_ENABLE_UBSAN=ON &&
           cmake --build build-san
-          --target test_mysql_integration test_postgres_integration test_pgbouncer_integration test_mongodb_integration test_redis_integration test_redis_fencing test_mongodb_tls_txn test_soak
+          --target test_mysql_integration test_postgres_integration test_pgbouncer_integration test_mongodb_integration test_redis_integration test_redis_fencing test_mongodb_tls_txn test_arena test_soak
           --parallel $(nproc)
 
-      - name: Run integration tests (ASan + UBSan)
+      - name: Run integration tests (ASan + UBSan, LSan off for driver noise)
         env:
-          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          ASAN_OPTIONS: detect_leaks=0:strict_init_order=1:check_initialization_order=1:detect_stack_use_after_return=1:halt_on_error=1:print_stacktrace=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
           MYSQL_ROOT_PASSWORD: testpassword
           POSTGRES_PASSWORD: testpassword
@@ -467,6 +522,21 @@ jobs:
             "mongodb://127.0.0.1:27017/corm_test"; do
             CORM_SOAK_DSN="$dsn" CORM_SOAK_DURATION_SEC=5 CORM_SOAK_OPS=0 ./build-san/test_soak
           done
+
+      - name: Run LSan checks (leak detection on leak-free paths)
+        env:
+          ASAN_OPTIONS: detect_leaks=1:strict_init_order=1:check_initialization_order=1:detect_stack_use_after_return=1:halt_on_error=1:print_stacktrace=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          # LSan enabled only where third-party driver init-time statics
+          # are not in play: arena memory allocator + SQLite pool soak.
+          # NOTE: use the default temp-file SQLite DSN (do NOT set
+          # CORM_SOAK_DSN). A pooled in-memory DB gives each connection a
+          # separate empty database, so the setup-created table is absent on
+          # other connections and ops spuriously fail.
+          ./build-san/test_arena
+          CORM_SOAK_DURATION_SEC=5 CORM_SOAK_OPS=0 \
+            CORM_SOAK_MAX_RSS_DELTA_KB=1024 ./build-san/test_soak
 
       - name: Configure CMake (with MySQL, PostgreSQL, MongoDB & Redis)
         run: >
