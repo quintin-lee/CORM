@@ -242,6 +242,8 @@ set(CORM_SOURCES
     src/backend/postgres.c
     src/backend/postgres_dsn.c
     src/backend/mongodb.c
+    src/backend/mongodb_crud.c
+    src/backend/mongodb_admin.c
     src/cache/cache.c
     src/cache/cache_mem.c
     src/cache/cache_codec.c

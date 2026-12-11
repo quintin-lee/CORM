@@ -1,8 +1,5 @@
 {
-  "large_file": {
-    "src/backend/mongodb.c": 2405,
-    "tools/corm-gen/corm_gen.c": 1516
-  },
+  "large_file": {},
   "late_global": {},
   "late_include": {},
   "late_macro": {},
