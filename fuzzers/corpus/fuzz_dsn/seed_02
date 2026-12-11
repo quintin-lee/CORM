@@ -1,0 +1,1 @@
+postgres://postgres:secret@localhost:5432/corm_db?sslmode=require&connect_timeout=5

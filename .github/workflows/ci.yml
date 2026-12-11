@@ -135,12 +135,11 @@ jobs:
             -DCORM_BUILD_EXAMPLES=OFF \
             -DCORM_ENABLE_BENCHMARKS=ON
           cmake --build build-fuzz --target fuzz_builder fuzz_dialect fuzz_validate fuzz_cache_codec fuzz_dsn --parallel $(nproc)
-          ./build-fuzz/fuzz_dialect -max_total_time=5 -rss_limit_mb=2048
-          ./build-fuzz/fuzz_builder -max_total_time=5 -rss_limit_mb=2048
-          ./build-fuzz/fuzz_validate -max_total_time=5 -rss_limit_mb=2048
-          ./build-fuzz/fuzz_cache_codec -max_total_time=5 -rss_limit_mb=2048
-          ./build-fuzz/fuzz_dsn -max_total_time=5 -rss_limit_mb=2048
-          rm -rf build-fuzz
+          for f in fuzz_dialect fuzz_builder fuzz_validate fuzz_cache_codec fuzz_dsn; do
+            mkdir -p "/tmp/fuzz-work/$f"
+            "./build-fuzz/$f" "/tmp/fuzz-work/$f" "fuzzers/corpus/$f" -max_total_time=5 -rss_limit_mb=2048
+          done
+          rm -rf build-fuzz /tmp/fuzz-work
 
       - name: Sanitizer output
         if: failure()
@@ -677,8 +676,8 @@ jobs:
               --filter 'src/' --filter 'tools/corm-gen/' \
               -j 1 "${EXTRA_ARGS[@]}" \
               --txt-summary \
-              --fail-under-line 75 \
-              --fail-under-function 94 | tee /tmp/corm-cov-summary.txt
+              --fail-under-line 78 \
+              --fail-under-function 96 | tee /tmp/corm-cov-summary.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/corm-cov-summary.txt

@@ -1,0 +1,1 @@
+oracle://app:pw@[::1]:1522/ORCL?protocol=tcps&wallet_dir=/opt/wallet&ssl_server_dn_match=true

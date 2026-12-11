@@ -1,0 +1,1 @@
+orders o INNER JOIN items i ON i.order_id = o.id

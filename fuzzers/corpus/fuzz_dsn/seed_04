@@ -1,0 +1,1 @@
+oracle://system:Oracle123@127.0.0.1:1521/FREEPDB1?stmt_cache_size=32&connect_timeout=10

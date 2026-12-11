@@ -1,0 +1,1 @@
+COUNT(*) > ? AND SUM(amount) <= ?

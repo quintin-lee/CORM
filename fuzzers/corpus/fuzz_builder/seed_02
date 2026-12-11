@@ -1,0 +1,1 @@
+users u LEFT JOIN orders o ON o.user_id = u.id
