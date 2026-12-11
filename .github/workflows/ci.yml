@@ -302,7 +302,7 @@ jobs:
 
           docker run -d --name corm-mongo-tls -p 127.0.0.1:27018:27018 \
             -v /tmp/corm-tls:/tls:ro --entrypoint bash mongo:7 \
-            -c 'mkdir -p /etc/mongo-tls && cp /tls/ca.crt /tls/mongodb.pem /tls/mongo.keyfile /etc/mongo-tls/ && chown -R mongodb:mongodb /etc/mongo-tls && chmod 600 /etc/mongo-tls/mongodb.pem /etc/mongo-tls/mongo.keyfile && exec mongod --port 27018 --bind_ip_all --replSet rs0 --tlsMode requireTLS --tlsCertificateKeyFile /etc/mongo-tls/mongodb.pem --tlsCAFile /etc/mongo-tls/ca.crt --auth --keyFile /etc/mongo-tls/mongo.keyfile'
+            -c 'mkdir -p /etc/mongo-tls && cp /tls/ca.crt /tls/mongodb.pem /tls/mongo.keyfile /etc/mongo-tls/ && chown -R mongodb:mongodb /etc/mongo-tls && chmod 600 /etc/mongo-tls/mongodb.pem /etc/mongo-tls/mongo.keyfile && exec mongod --port 27018 --bind_ip_all --replSet rs0 --tlsMode requireTLS --tlsCertificateKeyFile /etc/mongo-tls/mongodb.pem --tlsCAFile /etc/mongo-tls/ca.crt --tlsAllowConnectionsWithoutCertificates --auth --keyFile /etc/mongo-tls/mongo.keyfile'
 
           echo "Waiting for TLS MySQL..."
           for i in $(seq 1 90); do
