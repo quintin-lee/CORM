@@ -1,8 +1,6 @@
 {
   "large_file": {
     "src/backend/mongodb.c": 2405,
-    "src/backend/mysql.c": 2090,
-    "src/backend/postgres.c": 1559,
     "tools/corm-gen/corm_gen.c": 1516
   },
   "late_global": {},

@@ -236,7 +236,11 @@ set(CORM_SOURCES
     src/backend/backend.c
     src/backend/sqlite3.c
     src/backend/mysql.c
+    src/backend/mysql_dsn.c
+    src/backend/mysql_query.c
+    src/backend/mysql_ddl.c
     src/backend/postgres.c
+    src/backend/postgres_dsn.c
     src/backend/mongodb.c
     src/cache/cache.c
     src/cache/cache_mem.c
