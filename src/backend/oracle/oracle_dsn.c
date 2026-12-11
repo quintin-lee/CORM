@@ -38,6 +38,24 @@ oracle_set_err(char* err_buf, size_t err_buf_sz, corm_err_t code, const char* ms
     return code;
 }
 
+/* Bounded copy of a decoded DSN value into a fixed-size field; fails with
+ * CORM_ERR_BOUNDS and @p too_long_msg instead of truncating. */
+static corm_err_t
+oracle_copy_field(char*       dst,
+                  size_t      dst_sz,
+                  const char* src,
+                  const char* too_long_msg,
+                  char*       err_buf,
+                  size_t      err_buf_sz)
+{
+    size_t n = strlen(src);
+    if (n >= dst_sz) {
+        return oracle_set_err(err_buf, err_buf_sz, CORM_ERR_BOUNDS, too_long_msg);
+    }
+    memcpy(dst, src, n + 1);
+    return CORM_OK;
+}
+
 static corm_err_t
 oracle_parse_authority(
     char* buf, corm_oracle_dsn_t* out, const char** out_rest, char* err_buf, size_t err_buf_sz)
@@ -149,43 +167,45 @@ oracle_parse_query_kv(
         return oracle_set_err(err_buf, err_buf_sz, derr, "Malformed Oracle DSN query parameter");
     }
     if (strcmp(key, "sid") == 0) {
-        if (strlen(dec) >= sizeof(out->sid)) {
-            return oracle_set_err(err_buf, err_buf_sz, CORM_ERR_BOUNDS, "Oracle DSN sid too long");
-        }
-        strcpy(out->sid, dec);
+        return oracle_copy_field(
+            out->sid, sizeof(out->sid), dec, "Oracle DSN sid too long", err_buf, err_buf_sz);
     } else if (strcmp(key, "service_name") == 0) {
-        if (strlen(dec) >= sizeof(out->service_name)) {
-            return oracle_set_err(
-                err_buf, err_buf_sz, CORM_ERR_BOUNDS, "Oracle DSN service_name too long");
-        }
-        strcpy(out->service_name, dec);
+        return oracle_copy_field(out->service_name,
+                                 sizeof(out->service_name),
+                                 dec,
+                                 "Oracle DSN service_name too long",
+                                 err_buf,
+                                 err_buf_sz);
     } else if (strcmp(key, "protocol") == 0) {
         if (corm_ascii_strcasecmp(dec, "tcp") == 0) {
-            strcpy(out->protocol, "tcp");
+            snprintf(out->protocol, sizeof(out->protocol), "%s", "tcp");
         } else if (corm_ascii_strcasecmp(dec, "tcps") == 0) {
-            strcpy(out->protocol, "tcps");
+            snprintf(out->protocol, sizeof(out->protocol), "%s", "tcps");
         } else {
             return oracle_set_err(
                 err_buf, err_buf_sz, CORM_ERR_TYPE, "Unsupported Oracle protocol (use tcp/tcps)");
         }
     } else if (strcmp(key, "wallet_dir") == 0) {
-        if (strlen(dec) >= sizeof(out->wallet_dir)) {
-            return oracle_set_err(
-                err_buf, err_buf_sz, CORM_ERR_BOUNDS, "Oracle DSN wallet_dir too long");
-        }
-        strcpy(out->wallet_dir, dec);
+        return oracle_copy_field(out->wallet_dir,
+                                 sizeof(out->wallet_dir),
+                                 dec,
+                                 "Oracle DSN wallet_dir too long",
+                                 err_buf,
+                                 err_buf_sz);
     } else if (strcmp(key, "edition") == 0) {
-        if (strlen(dec) >= sizeof(out->edition)) {
-            return oracle_set_err(
-                err_buf, err_buf_sz, CORM_ERR_BOUNDS, "Oracle DSN edition too long");
-        }
-        strcpy(out->edition, dec);
+        return oracle_copy_field(out->edition,
+                                 sizeof(out->edition),
+                                 dec,
+                                 "Oracle DSN edition too long",
+                                 err_buf,
+                                 err_buf_sz);
     } else if (strcmp(key, "encoding") == 0) {
-        if (strlen(dec) >= sizeof(out->encoding)) {
-            return oracle_set_err(
-                err_buf, err_buf_sz, CORM_ERR_BOUNDS, "Oracle DSN encoding too long");
-        }
-        strcpy(out->encoding, dec);
+        return oracle_copy_field(out->encoding,
+                                 sizeof(out->encoding),
+                                 dec,
+                                 "Oracle DSN encoding too long",
+                                 err_buf,
+                                 err_buf_sz);
     } else if (strcmp(key, "ssl_server_dn_match") == 0) {
         if (corm_ascii_strcasecmp(dec, "true") == 0 || strcmp(dec, "1") == 0 ||
             corm_ascii_strcasecmp(dec, "yes") == 0) {
@@ -261,8 +281,8 @@ corm_oracle_parse_dsn(const char* dsn, corm_oracle_dsn_t* out, char* err_buf, si
     }
     memset(out, 0, sizeof(*out));
     out->port = 1521;
-    strcpy(out->protocol, "tcp");
-    strcpy(out->encoding, "UTF-8");
+    snprintf(out->protocol, sizeof(out->protocol), "%s", "tcp");
+    snprintf(out->encoding, sizeof(out->encoding), "%s", "UTF-8");
     out->ssl_server_dn_match = true;
     out->stmt_cache_size = 20;
 
