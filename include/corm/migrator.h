@@ -1,3 +1,7 @@
+/**
+ * @file migrator.h
+ * @brief Advisory-locked versioned schema migration runner and status inspection API.
+ */
 #ifndef CORM_MIGRATOR_H
 #define CORM_MIGRATOR_H
 

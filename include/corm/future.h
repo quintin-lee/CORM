@@ -1,3 +1,7 @@
+/**
+ * @file future.h
+ * @brief Asynchronous query execution handles (corm_future_t) with wait, timeout, and cancellation.
+ */
 #ifndef CORM_FUTURE_H
 #define CORM_FUTURE_H
 

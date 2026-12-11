@@ -1,3 +1,7 @@
+/**
+ * @file cache.h
+ * @brief Pluggable read-through query cache (in-memory LRU & Redis) and distributed fencing locks.
+ */
 #ifndef CORM_CACHE_H
 #define CORM_CACHE_H
 

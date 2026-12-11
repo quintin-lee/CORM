@@ -1,3 +1,7 @@
+/**
+ * @file result.h
+ * @brief Reference-counted query result sets, row iteration, and typed column accessors.
+ */
 #ifndef CORM_RESULT_H
 #define CORM_RESULT_H
 

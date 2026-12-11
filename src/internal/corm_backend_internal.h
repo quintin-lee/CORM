@@ -1,3 +1,8 @@
+/**
+ * @file corm_backend_internal.h
+ * @brief Internal driver helpers (DSN parsers, OID/wire mappers, circuit breaker, locked vtable
+ * wrappers).
+ */
 #ifndef CORM_BACKEND_INTERNAL_H
 #define CORM_BACKEND_INTERNAL_H
 
@@ -7,6 +12,7 @@
 #include <stdint.h>
 #include <string.h>
 
+/* ── MySQL DSN, parameter & wire-type helpers (always compiled for unit tests) ── */
 typedef enum corm_mysql_ssl_mode {
     CORM_MYSQL_SSL_UNSET = 0,
     CORM_MYSQL_SSL_DISABLED,
@@ -35,6 +41,7 @@ corm_field_type_t corm_mysql_wire_type_to_corm(int field_type, unsigned int char
 corm_err_t
 corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size_t err_buf_sz);
 
+/* ── PostgreSQL OID & conninfo builder helpers (always compiled for unit tests) ── */
 corm_field_type_t corm_pg_oid_to_corm_type(unsigned int oid);
 corm_err_t        corm_pg_build_conninfo_ex(const char* dsn,
                                             int         timeout_ms,
@@ -45,6 +52,7 @@ corm_err_t        corm_pg_build_conninfo_ex(const char* dsn,
 corm_err_t        corm_pg_build_conninfo(
            const char* dsn, char* conninfo, size_t conninfo_sz, char* err_buf, size_t err_buf_sz);
 
+/* ── Redis DSN, namespaced key formatter & exponential-backoff circuit breaker ── */
 typedef struct corm_redis_dsn {
     char host[256];
     int  port;

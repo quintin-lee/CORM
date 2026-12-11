@@ -1,3 +1,7 @@
+/**
+ * @file dialect.c
+ * @brief Dialect-specific SQL placeholders, identifier quoting, autoinc, and DDL column types.
+ */
 #include "corm/corm_pub.h"
 #include "internal/corm_internal.h"
 #include <limits.h>
@@ -112,6 +116,7 @@ dialect_pg_type_name(corm_field_type_t type, size_t size, char* buf, size_t bufs
     }
 }
 
+/* Write 0-indexed dialect bind placeholder ("?" for SQLite/MySQL, "$n" for PostgreSQL). */
 void
 corm_dialect_placeholder_str(corm_backend_type_t backend, int index, char* buf, size_t bufsz)
 {
@@ -143,6 +148,7 @@ corm_dialect_placeholder_str(corm_backend_type_t backend, int index, char* buf, 
     }
 }
 
+/* Return opening/closing identifier quote character for SQL dialects (empty for MongoDB). */
 const char*
 corm_dialect_quote(corm_backend_type_t backend, const char* name)
 {
@@ -201,6 +207,7 @@ corm_dialect_type_name_str(
     buf[bufsz - 1] = '\0';
 }
 
+/* Return CREATE TABLE IF NOT EXISTS clause fragment for SQL dialects. */
 const char*
 corm_dialect_if_not_exists(corm_backend_type_t backend)
 {
@@ -208,6 +215,7 @@ corm_dialect_if_not_exists(corm_backend_type_t backend)
     return "IF NOT EXISTS";
 }
 
+/* Format finite double using POSIX decimal notation regardless of LC_NUMERIC locale. */
 bool
 corm_format_double_c(double val, char* buf, size_t buf_sz)
 {
@@ -237,6 +245,7 @@ corm_format_double_c(double val, char* buf, size_t buf_sz)
     return true;
 }
 
+/* Parse ASCII floating-point string into double under POSIX '.' decimal rules. */
 double
 corm_parse_double_c(const char* s, bool* ok)
 {

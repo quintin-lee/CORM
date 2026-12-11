@@ -1,3 +1,7 @@
+/**
+ * @file mongodb_admin.c
+ * @brief MongoDB lease-based advisory locks, index introspection/DDL, and model migration.
+ */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,6 +110,7 @@ mongo_build_lock_query(const mongo_conn_t* mc,
     return ok_build;
 }
 
+/* Acquire lease-based distributed advisory lock in `_corm_locks` (tracks held locks on conn). */
 corm_err_t
 corm_mongo_advisory_lock(corm_t* db, int64_t lock_id)
 {
@@ -182,6 +187,7 @@ corm_mongo_advisory_lock(corm_t* db, int64_t lock_id)
     }
 }
 
+/* Release an owned advisory lock document in `_corm_locks` matching `mc->lock_owner`. */
 corm_err_t
 corm_mongo_advisory_unlock(corm_t* db, int64_t lock_id)
 {
@@ -238,6 +244,7 @@ corm_mongo_advisory_unlock(corm_t* db, int64_t lock_id)
     return CORM_OK;
 }
 
+/* Create a MongoDB single-field index via `createIndexes` command (optional unique flag). */
 corm_err_t
 corm_mongo_create_index(
     corm_t* db, const char* table, const char* column, const char* name, unsigned int flags)
@@ -327,6 +334,7 @@ mongo_cmp_index_info(const void* a, const void* b)
     return strcmp(ca, cb);
 }
 
+/* List indexes on `table_name` via `listIndexes`, omitting built-in `_id_` index. */
 corm_err_t
 corm_mongo_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out, int* count)
 {
@@ -448,6 +456,7 @@ corm_mongo_describe_indexes(corm_t* db, const char* table_name, corm_index_info_
     return CORM_OK;
 }
 
+/* Drop a named index from `table` via `dropIndexes` command. */
 corm_err_t
 corm_mongo_drop_index(corm_t* db, const char* table, const char* name)
 {

@@ -1,3 +1,7 @@
+/**
+ * @file pool.h
+ * @brief Thread-safe connection pool lifecycle, acquire/release API, and pool statistics.
+ */
 #ifndef CORM_PUBLIC_POOL_H
 #define CORM_PUBLIC_POOL_H
 

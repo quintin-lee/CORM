@@ -1,3 +1,7 @@
+/**
+ * @file model.h
+ * @brief ORM model/field/relation descriptors, struct reflection macros, and value accessors.
+ */
 #ifndef CORM_MODEL_H
 #define CORM_MODEL_H
 

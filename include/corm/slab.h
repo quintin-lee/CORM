@@ -1,3 +1,7 @@
+/**
+ * @file slab.h
+ * @brief Experimental multi-size-class slab allocator (16B–8KB size classes).
+ */
 #ifndef CORM_SLAB_H
 #define CORM_SLAB_H
 

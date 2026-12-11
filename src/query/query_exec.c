@@ -1,3 +1,7 @@
+/**
+ * @file query_exec.c
+ * @brief Query execution, structured-backend dispatch, cache integration, and aggregations.
+ */
 #include "internal/corm_internal.h"
 #include <stdlib.h>
 #include <string.h>

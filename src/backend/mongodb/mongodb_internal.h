@@ -1,3 +1,7 @@
+/**
+ * @file mongodb_internal.h
+ * @brief Internal cross-TU declarations for MongoDB driver (connection state, CRUD, admin/DDL).
+ */
 #ifndef CORM_MONGODB_INTERNAL_H
 #define CORM_MONGODB_INTERNAL_H
 

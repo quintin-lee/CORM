@@ -1,3 +1,7 @@
+/**
+ * @file redis_cache.c
+ * @brief Redis (hiredis/TLS) cache provider, circuit breaker, and atomic Lua fencing locks.
+ */
 #include "corm/cache.h"
 #include "internal/corm_internal.h"
 #include <inttypes.h>

@@ -1,3 +1,7 @@
+/**
+ * @file mongodb.c
+ * @brief MongoDB libmongoc core lifecycle, session transactions, LIKE regex, and BSON filter AST.
+ */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +33,7 @@ static atomic_uint_fast64_t g_mongo_owner_seq = 1;
 
 #endif /* CORM_HAVE_MONGODB */
 
+/* Convert SQL LIKE pattern ('%' / '_') into bounded anchored regex (guards against ReDoS). */
 corm_err_t
 corm_mongo_like_to_regex(const char* pattern, corm_strbuf_t* out)
 {
@@ -82,6 +87,7 @@ corm_mongo_like_to_regex(const char* pattern, corm_strbuf_t* out)
     return CORM_OK;
 }
 
+/* Enforce MongoDB collection/field identifier rules and fail closed on duplicate `_id`. */
 corm_err_t
 corm_mongo_validate_model(const corm_model_t* model)
 {
@@ -118,6 +124,7 @@ corm_mongo_validate_model(const corm_model_t* model)
     return CORM_OK;
 }
 
+/* Fail closed on SQL-only clauses (JOIN/GROUP BY/HAVING/raw/DISTINCT) unsupported in Mongo. */
 corm_err_t
 corm_mongo_validate_filter_query(corm_t* db, const corm_query_t* q)
 {

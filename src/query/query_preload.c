@@ -1,3 +1,7 @@
+/**
+ * @file query_preload.c
+ * @brief Relation eager-loading (has_many, has_one, belongs_to) via chunked IN queries.
+ */
 #include "corm/corm_pub.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,6 +112,7 @@ preload_coerce_key(const corm_value_t* src, corm_field_type_t target_type, corm_
     return false;
 }
 
+/* Copy matching child rows into parent row's `sub` result set using key coercion. */
 static bool
 preload_copy_sub_rows(corm_result_t*        sub,
                       corm_result_t* const* chunks,
@@ -327,6 +332,7 @@ preload_count_matches(corm_result_t**     chunks,
     return CORM_OK;
 }
 
+/* Distribute fetched child-chunk rows into per-parent `result->preloaded[r]` slices. */
 static corm_err_t
 preload_distribute_rows(corm_result_t*    result,
                         int               src_key_col,
@@ -388,6 +394,7 @@ preload_distribute_rows(corm_result_t*    result,
 
 /* ── Preload Relation Execution ── */
 
+/* Execute eager loading for `q->preloads[rel_idx]` via chunked `WHERE fk IN (...)` queries. */
 corm_err_t
 corm_preload_execute_relation(corm_query_t* q, corm_result_t* result)
 {

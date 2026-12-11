@@ -1,3 +1,7 @@
+/**
+ * @file corm_error_internal.h
+ * @brief Internal error recording, credential scrubbing (corm_secure_zero), and SQL sanitizer.
+ */
 #ifndef CORM_ERROR_INTERNAL_H
 #define CORM_ERROR_INTERNAL_H
 

@@ -1,3 +1,7 @@
+/**
+ * @file corm.c
+ * @brief Core handle lifecycle (open/close/ping), DSN routing, allocators, and raw SQL execution.
+ */
 #include "corm/corm_pub.h"
 #include <pthread.h>
 #include <stdatomic.h>

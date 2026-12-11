@@ -1,3 +1,7 @@
+/**
+ * @file expr.h
+ * @brief Parameterized SQL expression tree AST constructors, predicates, and rendering helpers.
+ */
 #ifndef CORM_EXPR_H
 #define CORM_EXPR_H
 

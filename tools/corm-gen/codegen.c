@@ -1,3 +1,7 @@
+/**
+ * @file codegen.c
+ * @brief Model header (.h) and source (.c) emitter for the corm-gen CLI tool.
+ */
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -176,6 +180,7 @@ emit_sql_default_literal(FILE* fs, const col_t* c)
     emit_c_escaped_str(fs, qbuf);
 }
 
+/* Emit `<prefix><table>.h` declaring the C model struct and extern field/model symbols. */
 static void
 emit_header_file(const tbl_t* tbl, const char* hdr_path, const char* struct_name, const char* guard)
 {
@@ -255,6 +260,7 @@ emit_header_file(const tbl_t* tbl, const char* hdr_path, const char* struct_name
     fclose(fh);
 }
 
+/* Emit `<prefix><table>.c` defining the `corm_field_t[]` descriptor table and `corm_model_t`. */
 static void
 emit_source_file(const tbl_t* tbl, const char* src_path, const char* pfx, const char* struct_name)
 {
@@ -353,6 +359,7 @@ emit_source_file(const tbl_t* tbl, const char* src_path, const char* pfx, const 
     fclose(fs);
 }
 
+/* Generate both `.h` and `.c` model binding files for `tbl` in `output_dir`. */
 void
 emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
 {

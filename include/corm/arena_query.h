@@ -1,3 +1,7 @@
+/**
+ * @file arena_query.h
+ * @brief Experimental arena-backed query state wrapper for O(1) bulk cleanup.
+ */
 #ifndef CORM_ARENA_QUERY_H
 #define CORM_ARENA_QUERY_H
 

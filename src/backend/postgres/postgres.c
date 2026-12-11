@@ -1,3 +1,7 @@
+/**
+ * @file postgres.c
+ * @brief PostgreSQL libpq driver (PQprepare/PQexecParams, transactions, savepoints, DDL/locks).
+ */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>

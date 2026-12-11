@@ -1,3 +1,7 @@
+/**
+ * @file corm_internal.h
+ * @brief Umbrella internal header defining struct corm, model registry, and core/query hooks.
+ */
 #ifndef CORM_INTERNAL_H
 #define CORM_INTERNAL_H
 

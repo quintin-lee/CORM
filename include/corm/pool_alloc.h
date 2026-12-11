@@ -1,3 +1,7 @@
+/**
+ * @file pool_alloc.h
+ * @brief Experimental fixed-size object pool allocator (corm_objpool_t).
+ */
 #ifndef CORM_POOL_ALLOC_H
 #define CORM_POOL_ALLOC_H
 

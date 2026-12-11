@@ -1,3 +1,7 @@
+/**
+ * @file mysql_query.c
+ * @brief MySQL prepared statement parameter binding and result-buffer fetching.
+ */
 #include <inttypes.h>
 #include <limits.h>
 #include <stdint.h>
@@ -163,6 +167,7 @@ mysql_result_bind_spec(corm_field_type_t      type,
     }
 }
 
+/* Bind output MYSQL_BIND buffers on `entry`, reusing cached buffers when layout matches. */
 static corm_err_t
 mysql_stmt_bind_result_buffers(corm_mysql_stmt_entry_t* entry,
                                const corm_result_t*     res,
@@ -441,6 +446,7 @@ mysql_stmt_prepare_result(corm_t*         db,
 }
 
 /* Query using MySQL prepared statements (supports parameter binding) */
+/* Prepare/execute parameterized `sql` via cached MYSQL_STMT and materialize `corm_result_t`. */
 static corm_err_t
 mysql_stmt_query(corm_t*         db,
                  MYSQL*          handle,

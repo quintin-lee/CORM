@@ -1,3 +1,7 @@
+/**
+ * @file query_validate.c
+ * @brief Strict SQL query identifier, JOIN, GROUP BY, ORDER BY, and clause validation.
+ */
 #include "corm/corm_pub.h"
 #include <stdbool.h>
 #include <stddef.h>

@@ -1,8 +1,13 @@
+/**
+ * @file datetime.c
+ * @brief Strict ISO-8601 datetime parser and UTC ISO-8601 formatter.
+ */
 #include "corm/corm_pub.h"
 #include "internal/corm_internal.h"
 #include <string.h>
 #include <time.h>
 
+/* Parse exactly `count` ASCII decimal digits from `p`. */
 static bool
 dt_parse_digits(const char* p, int count, int* out)
 {
@@ -17,6 +22,8 @@ dt_parse_digits(const char* p, int count, int* out)
     return true;
 }
 
+/* Parse optional fractional seconds (.d{1,9}) and UTC/numeric timezone offset,
+ * verifying that no trailing garbage follows the timestamp. */
 static bool
 dt_parse_frac_and_tz(const char** pp, int64_t* out_offset_sec)
 {
@@ -70,6 +77,7 @@ dt_parse_frac_and_tz(const char** pp, int64_t* out_offset_sec)
     return true;
 }
 
+/* Parse strict ISO-8601 date/time with calendar/leap-year validation and overflow-checked offset. */
 int64_t
 corm_datetime_from_iso(const char* s, corm_err_t* err)
 {
@@ -154,6 +162,7 @@ corm_datetime_from_iso(const char* s, corm_err_t* err)
     return res - tz_offset_sec;
 }
 
+/* Format Unix epoch seconds into canonical UTC ISO-8601 ("YYYY-MM-DDTHH:MM:SSZ"). */
 char*
 corm_datetime_to_iso(int64_t ts, char* buf, size_t bufsz)
 {
@@ -176,6 +185,7 @@ corm_datetime_to_iso(int64_t ts, char* buf, size_t bufsz)
     return buf;
 }
 
+/* Decompose Unix epoch seconds into UTC calendar components (year 0..9999). */
 bool
 corm_datetime_to_parts(int64_t       ts,
                        unsigned int* year,

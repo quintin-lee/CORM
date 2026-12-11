@@ -1,3 +1,7 @@
+/**
+ * @file arena_result.h
+ * @brief Experimental arena-backed result set wrapper for O(1) bulk cleanup.
+ */
 #ifndef CORM_ARENA_RESULT_H
 #define CORM_ARENA_RESULT_H
 

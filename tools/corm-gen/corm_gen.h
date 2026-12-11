@@ -1,3 +1,7 @@
+/**
+ * @file corm_gen.h
+ * @brief Shared schema structures and parser/codegen declarations for the corm-gen CLI tool.
+ */
 #ifndef CORM_GEN_H
 #define CORM_GEN_H
 

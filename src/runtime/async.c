@@ -1,3 +1,7 @@
+/**
+ * @file async.c
+ * @brief Pthread-based asynchronous query execution futures with condvar wait and cancellation.
+ */
 #include "internal/async.h"
 #include <assert.h>
 #include "internal/corm_internal.h"

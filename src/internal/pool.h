@@ -1,3 +1,7 @@
+/**
+ * @file pool.h
+ * @brief Internal connection pool state, LRU idle/active lists, waiter condvar, and health thread.
+ */
 #ifndef CORM_POOL_H
 #define CORM_POOL_H
 

@@ -1,3 +1,7 @@
+/**
+ * @file model_schema.h
+ * @brief Helpers mapping CORM field types to JSON Schema and Protocol Buffers type names.
+ */
 #ifndef CORM_MODEL_SCHEMA_H
 #define CORM_MODEL_SCHEMA_H
 

@@ -1,3 +1,7 @@
+/**
+ * @file corm_util.h
+ * @brief Internal inline utilities: monotonic timers, integer/URI parsers, and identifier checks.
+ */
 #ifndef CORM_UTIL_H
 #define CORM_UTIL_H
 

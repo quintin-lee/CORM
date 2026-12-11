@@ -1,3 +1,7 @@
+/**
+ * @file stmt_cache.h
+ * @brief Internal thread-safe O(1) hash + O(1) LRU prepared statement cache interface.
+ */
 #ifndef CORM_STMT_CACHE_H
 #define CORM_STMT_CACHE_H
 

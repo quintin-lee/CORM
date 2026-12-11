@@ -1,3 +1,7 @@
+/**
+ * @file mysql_internal.h
+ * @brief Internal cross-TU declarations for MySQL driver (DSN, query execution, DDL & locking).
+ */
 #ifndef CORM_MYSQL_INTERNAL_H
 #define CORM_MYSQL_INTERNAL_H
 

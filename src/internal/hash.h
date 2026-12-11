@@ -1,3 +1,10 @@
+/**
+ * @file hash.h
+ * @brief String-keyed open-chained hash table using djb2 hashing.
+ *
+ * Ownership contract: keys are strdup'd/freed internally via CORM allocator hooks;
+ * values are borrowed opaque pointers whose lifetime is managed by the caller.
+ */
 #ifndef CROM_HASH_H
 #define CROM_HASH_H
 
@@ -12,12 +19,14 @@
 extern "C" {
 #endif
 
+/** Single hash bucket chain node (owns heap-allocated `key`, borrows `value`). */
 typedef struct corm_hash_entry {
     char*                   key;
     void*                   value;
     struct corm_hash_entry* next;
 } corm_hash_entry_t;
 
+/** Dynamically resized string-keyed hash table (rehashes at >= 75% load). */
 typedef struct {
     corm_hash_entry_t** buckets;
     size_t              size;
@@ -26,6 +35,7 @@ typedef struct {
 
 #define CORM_HASH_INIT {.buckets = NULL, .size = 0, .count = 0}
 
+/** Initialize `ht` with `initial_size` buckets (defaults to 32 when 0). */
 static inline corm_err_t
 corm_hash_init(corm_hash_t* ht, size_t initial_size)
 {
@@ -47,6 +57,7 @@ corm_hash_init(corm_hash_t* ht, size_t initial_size)
     return CORM_OK;
 }
 
+/** Compute djb2 hash modulo `bucket_count` (caller must ensure `bucket_count > 0`). */
 static inline size_t
 corm_hash_str(const char* key, size_t bucket_count)
 {
@@ -57,6 +68,7 @@ corm_hash_str(const char* key, size_t bucket_count)
     return h % bucket_count;
 }
 
+/** Reallocate bucket array to `new_size` and re-link all existing entries. */
 static inline corm_err_t
 corm_hash_rehash(corm_hash_t* ht, size_t new_size)
 {
@@ -91,6 +103,7 @@ corm_hash_rehash(corm_hash_t* ht, size_t new_size)
     return CORM_OK;
 }
 
+/** Insert or overwrite `(key, value)` (copies `key`, borrows `value`); auto-grows at 75% load. */
 static inline corm_err_t
 corm_hash_insert(corm_hash_t* ht, const char* key, void* value)
 {
@@ -130,6 +143,7 @@ corm_hash_insert(corm_hash_t* ht, const char* key, void* value)
     return CORM_OK;
 }
 
+/** Look up `key` in `ht`; returns borrowed `value` pointer or NULL if absent. */
 static inline void*
 corm_hash_find(corm_hash_t* ht, const char* key)
 {
@@ -147,6 +161,7 @@ corm_hash_find(corm_hash_t* ht, const char* key)
     return NULL;
 }
 
+/** Remove `key` and free its internal key/node storage (does NOT free `value`). */
 static inline void
 corm_hash_remove(corm_hash_t* ht, const char* key)
 {
@@ -168,6 +183,7 @@ corm_hash_remove(corm_hash_t* ht, const char* key)
     }
 }
 
+/** Free all bucket chains and the bucket array (does NOT free stored `value` pointers). */
 static inline void
 corm_hash_free(corm_hash_t* ht)
 {

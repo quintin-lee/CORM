@@ -1,3 +1,7 @@
+/**
+ * @file pool.c
+ * @brief Thread-safe connection pool with LRU idle list, waiter queue, and health reaper thread.
+ */
 #include "internal/pool.h"
 #include "internal/corm_internal.h"
 #include <errno.h>

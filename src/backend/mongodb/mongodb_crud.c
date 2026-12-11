@@ -1,3 +1,7 @@
+/**
+ * @file mongodb_crud.c
+ * @brief MongoDB CRUD operations, atomic sequence counters, and aggregation pipelines.
+ */
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
@@ -10,6 +14,7 @@ typedef int corm_mongodb_crud_tu_guard_t;
 
 #ifdef CORM_HAVE_MONGODB
 
+/* Atomically increment and allocate `delta` sequence IDs in `_corm_counters`. */
 static corm_err_t
 mongo_next_seq_n(corm_t* db, const char* table_name, int64_t delta, int64_t* out_seq)
 {
@@ -166,6 +171,7 @@ mongo_record_to_bson(corm_t*             db,
     return CORM_OK;
 }
 
+/* Insert a single model document into MongoDB, backfilling autoinc ID when applicable. */
 corm_err_t
 corm_mongo_insert_record(corm_t*                  db,
                          const struct corm_model* model,
@@ -559,6 +565,7 @@ mongo_docs_to_result(const struct corm_query* q,
     return CORM_OK;
 }
 
+/* Execute structured `q` as a MongoDB `find` cursor and materialize typed `corm_result_t`. */
 corm_err_t
 corm_mongo_find_query(corm_t* db, const struct corm_query* q, struct corm_result** out)
 {
@@ -613,6 +620,7 @@ corm_mongo_find_query(corm_t* db, const struct corm_query* q, struct corm_result
     return err;
 }
 
+/* Execute structured `q` as `update_many` ($set) honoring soft-delete filter rules. */
 corm_err_t
 corm_mongo_update_query(corm_t* db, const struct corm_query* q, int* out_affected)
 {

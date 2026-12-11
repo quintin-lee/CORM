@@ -1,3 +1,7 @@
+/**
+ * @file backend.h
+ * @brief Database backend registry, vtable SPI, dialect helpers, and index introspection types.
+ */
 #ifndef CORM_BACKEND_H
 #define CORM_BACKEND_H
 

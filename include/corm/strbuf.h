@@ -1,3 +1,7 @@
+/**
+ * @file strbuf.h
+ * @brief Overflow-checked dynamically growing NUL-terminated string buffer.
+ */
 #ifndef CROM_STRBUF_H
 #define CROM_STRBUF_H
 
@@ -14,15 +18,22 @@
 extern "C" {
 #endif
 
-/* Dynamic string buffer */
+/** Dynamic NUL-terminated string buffer backed by CORM's allocator hooks. */
 typedef struct {
-    char*  buf;
-    size_t len; /* length of string (excluding NUL) */
-    size_t cap; /* allocated capacity */
+    char*  buf; /**< Heap buffer (NULL until first append or grow). */
+    size_t len; /**< Byte length of string, excluding trailing NUL. */
+    size_t cap; /**< Total allocated capacity in bytes. */
 } corm_strbuf_t;
 
+/** Static initializer for an empty stack-allocated corm_strbuf_t. */
 #define CORM_STRBUF_INIT {.buf = NULL, .len = 0, .cap = 0}
 
+/**
+ * Initialize a string buffer to the empty state without allocating memory.
+ *
+ * @param sb Buffer to initialize (must not be NULL).
+ * @return CORM_OK on success, CORM_ERR_NULL if sb is NULL.
+ */
 static inline corm_err_t
 corm_strbuf_init(corm_strbuf_t* sb)
 {
@@ -35,6 +46,13 @@ corm_strbuf_init(corm_strbuf_t* sb)
     return CORM_OK;
 }
 
+/**
+ * Ensure capacity for at least `extra` additional bytes plus the trailing NUL.
+ *
+ * @param sb    Target buffer (must not be NULL).
+ * @param extra Minimum number of additional bytes required.
+ * @return CORM_OK on success, CORM_ERR_NULL if sb is NULL, or CORM_ERR_NOMEM on overflow/OOM.
+ */
 static inline corm_err_t
 corm_strbuf_grow(corm_strbuf_t* sb, size_t extra)
 {
@@ -73,6 +91,13 @@ corm_strbuf_grow(corm_strbuf_t* sb, size_t extra)
     return CORM_OK;
 }
 
+/**
+ * Append a NUL-terminated C string to the buffer.
+ *
+ * @param sb Target buffer (must not be NULL).
+ * @param s  String to append (must not be NULL).
+ * @return CORM_OK on success, or an error code on NULL/OOM.
+ */
 static inline corm_err_t
 corm_strbuf_append(corm_strbuf_t* sb, const char* s)
 {
@@ -90,6 +115,15 @@ corm_strbuf_append(corm_strbuf_t* sb, const char* s)
     return CORM_OK;
 }
 
+/**
+ * Append exactly `n` bytes from `s` and keep the buffer NUL-terminated.
+ * Passing `s == NULL` with `n == 0` ensures an initialized NUL terminator only.
+ *
+ * @param sb Target buffer (must not be NULL).
+ * @param s  Source bytes (may be NULL only when n == 0).
+ * @param n  Number of bytes to copy from s.
+ * @return CORM_OK on success, CORM_ERR_NULL on invalid NULL args, or CORM_ERR_NOMEM on OOM.
+ */
 static inline corm_err_t
 corm_strbuf_appendn(corm_strbuf_t* sb, const char* s, size_t n)
 {
@@ -119,6 +153,13 @@ corm_strbuf_appendn(corm_strbuf_t* sb, const char* s, size_t n)
     return CORM_OK;
 }
 
+/**
+ * Format and append printf-style output to the buffer.
+ *
+ * @param sb  Target buffer (must not be NULL).
+ * @param fmt printf format string (must not be NULL).
+ * @return CORM_OK on success, CORM_ERR_NULL/CORM_ERR_GENERIC/CORM_ERR_NOMEM on failure.
+ */
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((format(printf, 2, 3)))
 #endif
@@ -152,6 +193,11 @@ corm_strbuf_appendf(corm_strbuf_t* sb, const char* fmt, ...)
     return CORM_OK;
 }
 
+/**
+ * Reset buffer length to zero while retaining the heap allocation for reuse.
+ *
+ * @param sb Target buffer (no-op if NULL).
+ */
 static inline void
 corm_strbuf_clear(corm_strbuf_t* sb)
 {
@@ -164,6 +210,11 @@ corm_strbuf_clear(corm_strbuf_t* sb)
     }
 }
 
+/**
+ * Free any heap storage owned by `sb` and reset all fields to zero.
+ *
+ * @param sb Target buffer (no-op if NULL).
+ */
 static inline void
 corm_strbuf_free(corm_strbuf_t* sb)
 {
@@ -176,6 +227,12 @@ corm_strbuf_free(corm_strbuf_t* sb)
     sb->cap = 0;
 }
 
+/**
+ * Return a non-NULL NUL-terminated view of the buffer's current contents.
+ *
+ * @param sb Source buffer (returns "" if NULL or unallocated).
+ * @return Borrowed pointer valid until the next mutating call on sb.
+ */
 static inline const char*
 corm_strbuf_cstr(corm_strbuf_t* sb)
 {

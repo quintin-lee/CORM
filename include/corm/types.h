@@ -144,11 +144,12 @@ typedef void* (*corm_realloc_fn)(void* ptr, size_t size);
 typedef void (*corm_free_fn)(void* ptr);
 typedef char* (*corm_strdup_fn)(const char* s);
 
-/** Internal allocator wrappers used throughout CORM. */
+/** Internal allocator wrappers routing through custom hooks (see corm_set_allocators). */
 extern void* corm_malloc(size_t size);
 extern void* corm_realloc(void* ptr, size_t size);
 extern void  corm_free(void* ptr);
 extern char* corm_strdup(const char* s);
+/** Zero-initialized array allocation wrapper (overflow-checked, routes through corm_malloc). */
 extern void* corm_calloc(size_t num, size_t size);
 
 /** Convert ISO-8601 datetime string to Unix epoch seconds (int64_t).

@@ -1,3 +1,7 @@
+/**
+ * @file model_schema.c
+ * @brief JSON record serialization and JSON Schema / Protobuf / OpenAPI schema generators.
+ */
 #include "corm/model.h"
 #include "corm/model_schema.h"
 #include "internal/corm_internal.h"

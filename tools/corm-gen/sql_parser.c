@@ -1,3 +1,7 @@
+/**
+ * @file sql_parser.c
+ * @brief SQL DDL tokenizer and CREATE TABLE column/constraint parser for corm-gen.
+ */
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
@@ -61,6 +65,7 @@ parse_positive_int_strict(const char* s, int max_val)
     return (int)v;
 }
 
+/* Map SQL column type name (e.g. VARCHAR(n), BIGINT, JSONB) onto corm-gen type enum. */
 corm_type_t
 sql_type_to_corm(const char* type_str)
 {
@@ -480,6 +485,7 @@ strip_sql_comments(const char* buf, size_t n)
     return clean;
 }
 
+/* Consume table-level PRIMARY KEY / UNIQUE constraints inside CREATE TABLE body. */
 static bool
 try_consume_table_constraint(tbl_t* tbl, const char** pp)
 {
@@ -612,6 +618,7 @@ parse_sql_column_default(col_t* col, const char** pp)
     *pp = p;
 }
 
+/* Parse a single column definition (name, SQL type, nullability, PK, default, unique). */
 static void
 parse_sql_column_def(tbl_t* tbl, const char** pp)
 {
@@ -687,6 +694,7 @@ parse_sql_column_def(tbl_t* tbl, const char** pp)
     *pp = p;
 }
 
+/* Parse all CREATE TABLE statements from SQL DDL file `path` into `out_tables`. */
 void
 read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
 {

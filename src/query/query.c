@@ -1,3 +1,7 @@
+/**
+ * @file query.c
+ * @brief Fluent query builder state management, clause chaining, and clone/free lifecycle.
+ */
 #include "internal/corm_internal.h"
 #include "corm/expr.h"
 #include <stdlib.h>

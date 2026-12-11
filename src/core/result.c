@@ -1,3 +1,7 @@
+/**
+ * @file result.c
+ * @brief Reference-counted result set management, row/column allocation, and typed accessors.
+ */
 #include "corm/corm_pub.h"
 #include "internal/corm_internal.h"
 #include <stdint.h>
@@ -44,8 +48,10 @@ corm_result_free_dt_cache(corm_result_t* r)
     r->_dt_cache = NULL;
 }
 
-/* ── Result set ── */
+/* ── Result set lifecycle & reference counting ── */
 
+/* Allocate a result set with refcount=1; when row_count>0 uses one contiguous block
+ * (`rows_block`) so release frees in O(1) without per-row allocations. */
 corm_result_t*
 corm_result_new(int column_count, int row_count)
 {
@@ -111,6 +117,7 @@ fail:
     return NULL;
 }
 
+/* Atomically increment reference count for shared ownership across threads. */
 void
 corm_result_retain(corm_result_t* r)
 {
@@ -122,6 +129,7 @@ corm_result_retain(corm_result_t* r)
     pthread_mutex_unlock(&r->refcount_lock);
 }
 
+/* Decrement reference count and free rows, column names, datetime cache, and preloads at 0. */
 void
 corm_result_release(corm_result_t* r)
 {
@@ -299,6 +307,7 @@ corm_result_double(corm_result_t* r, int row, int col)
     }
 }
 
+/* Return string value or lazily cached ISO-8601 formatting for CORM_DATETIME columns. */
 const char*
 corm_result_string(corm_result_t* r, int row, int col)
 {

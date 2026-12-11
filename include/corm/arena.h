@@ -1,3 +1,7 @@
+/**
+ * @file arena.h
+ * @brief Experimental bump-pointer arena allocator for short-lived query/result allocations.
+ */
 #ifndef CORM_ARENA_H
 #define CORM_ARENA_H
 

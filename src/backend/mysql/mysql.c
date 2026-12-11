@@ -1,3 +1,7 @@
+/**
+ * @file mysql.c
+ * @brief MySQL / MariaDB connection lifecycle, prepared statement execution, and transactions.
+ */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -1,3 +1,7 @@
+/**
+ * @file corm_error.c
+ * @brief Structured error capture/retrieval, SQL context tracking, and corm_sanitize_sql().
+ */
 #include "corm/corm_pub.h"
 #include <pthread.h>
 #include <stdio.h>

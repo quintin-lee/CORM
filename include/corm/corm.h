@@ -1,3 +1,7 @@
+/**
+ * @file corm.h
+ * @brief Aggregate public API header for CORM database connections, transactions, CRUD, and queries.
+ */
 #ifndef CORM_H
 #define CORM_H
 

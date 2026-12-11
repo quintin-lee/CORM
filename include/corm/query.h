@@ -1,3 +1,7 @@
+/**
+ * @file query.h
+ * @brief Fluent query builder state, SQL generation, execution, preloading, and batch operations.
+ */
 #ifndef CORM_QUERY_H
 #define CORM_QUERY_H
 

@@ -1,3 +1,7 @@
+/**
+ * @file corm_tx.c
+ * @brief Transactions, savepoint nesting, isolation levels, and locked backend vtable wrappers.
+ */
 #include "corm/corm_pub.h"
 #include <pthread.h>
 #include <stdio.h>

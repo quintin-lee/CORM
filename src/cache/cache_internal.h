@@ -1,3 +1,7 @@
+/**
+ * @file cache_internal.h
+ * @brief Private wire codec, SHA-256 query key hasher, and time helpers for src/cache/.
+ */
 #ifndef CORM_CACHE_PRIVATE_H
 #define CORM_CACHE_PRIVATE_H
 

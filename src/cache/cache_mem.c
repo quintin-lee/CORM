@@ -1,3 +1,7 @@
+/**
+ * @file cache_mem.c
+ * @brief Thread-safe in-memory LRU cache provider with table version counters and locks.
+ */
 #include "corm/cache.h"
 #include "internal/corm_internal.h"
 #include "cache_internal.h"
@@ -277,6 +281,7 @@ mem_find_kv(mem_cache_impl_t* mc, const char* key)
     return NULL;
 }
 
+/* Look up a key in either the separate table-version map or the LRU KV cache. */
 static corm_err_t
 mem_get(void* impl, const char* key, void** out_data, size_t* out_len)
 {
@@ -330,6 +335,7 @@ mem_get(void* impl, const char* key, void** out_data, size_t* out_len)
     return CORM_OK;
 }
 
+/* Store/overwrite a KV entry (evicting expired or LRU-tail items to stay within caps). */
 static corm_err_t
 mem_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_ms)
 {
@@ -437,6 +443,7 @@ mem_del(void* impl, const char* key)
     return CORM_OK;
 }
 
+/* Atomically increment a table-version counter under `mc->mu` (eviction-exempt map). */
 static corm_err_t
 mem_incr_ver_locked(mem_cache_impl_t* mc, const char* key, int64_t* out_val)
 {
@@ -485,6 +492,7 @@ mem_incr_ver_locked(mem_cache_impl_t* mc, const char* key, int64_t* out_val)
     return CORM_OK;
 }
 
+/* Atomically increment numeric counter for either version keys or normal KV keys. */
 static corm_err_t
 mem_incr(void* impl, const char* key, int64_t* out_val)
 {
@@ -571,6 +579,7 @@ mem_incr(void* impl, const char* key, int64_t* out_val)
     return CORM_OK;
 }
 
+/* Acquire an exclusive TTL lease lock if absent, expired, or already owned by `token`. */
 static corm_err_t
 mem_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
 {

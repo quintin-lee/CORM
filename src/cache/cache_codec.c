@@ -1,3 +1,7 @@
+/**
+ * @file cache_codec.c
+ * @brief SHA-256 query key builder and bounds-checked binary codec for cached result sets.
+ */
 #include "corm/cache.h"
 #include "internal/corm_internal.h"
 #include "cache_internal.h"
@@ -159,6 +163,7 @@ br_u64(byte_reader_t* br, uint64_t* out)
     return true;
 }
 
+/* Guard decoded cell field type enum against out-of-range wire tags. */
 static bool
 is_valid_field_type(uint32_t t)
 {
@@ -453,6 +458,7 @@ sha256_expr(corm_sha256_ctx_t* ctx, const corm_expr_t* e, int depth)
 
 /* ── Intra-Cache Codec & Hashing API ── */
 
+/* Serialize a `corm_result_t` into versioned binary wire format ("CRMC" v1) with size bounds. */
 bool
 corm_cache_result_encode(const corm_result_t* res, uint8_t** out_buf, size_t* out_len)
 {
@@ -569,6 +575,7 @@ corm_cache_result_encode(const corm_result_t* res, uint8_t** out_buf, size_t* ou
     return true;
 }
 
+/* Deserialize and bounds-validate a binary cached result payload into a new `corm_result_t`. */
 corm_err_t
 corm_cache_result_decode(const uint8_t* data, size_t len, corm_result_t** out)
 {

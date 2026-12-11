@@ -1,3 +1,7 @@
+/**
+ * @file config.h
+ * @brief Connection configuration, SQL logger callback signature, and pool tuning defaults.
+ */
 #ifndef CORM_CONFIG_H
 #define CORM_CONFIG_H
 

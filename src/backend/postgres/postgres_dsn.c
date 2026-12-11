@@ -1,3 +1,7 @@
+/**
+ * @file postgres_dsn.c
+ * @brief PostgreSQL URI/DSN conninfo builder, OID-to-type mapping, and SQLSTATE translation.
+ */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,3 +1,7 @@
+/**
+ * @file backend.c
+ * @brief Thread-safe backend registry and lookup dispatch table.
+ */
 #include "internal/corm_internal.h"
 #include "corm/corm_pub.h"
 #include <pthread.h>
@@ -12,6 +16,7 @@ static corm_backend_t* g_backends[CORM_MAX_BACKENDS];
 static int             g_backend_count = 0;
 static pthread_mutex_t g_backend_mutex = PTHREAD_MUTEX_INITIALIZER;
 
+/* Register or replace a backend vtable under `g_backend_mutex` (max CORM_MAX_BACKENDS). */
 corm_err_t
 corm_register_backend(corm_backend_type_t type, corm_backend_t* backend)
 {
@@ -39,6 +44,7 @@ corm_register_backend(corm_backend_type_t type, corm_backend_t* backend)
     return CORM_OK;
 }
 
+/* Look up a registered backend vtable by type under `g_backend_mutex` (NULL if missing). */
 corm_backend_t*
 corm_get_backend(corm_backend_type_t type)
 {
@@ -54,6 +60,7 @@ corm_get_backend(corm_backend_type_t type)
     return NULL;
 }
 
+/* Free an array of `corm_column_info_t` descriptors returned by describe_table. */
 void
 corm_column_info_free(corm_column_info_t* cols, int count)
 {
@@ -68,6 +75,7 @@ corm_column_info_free(corm_column_info_t* cols, int count)
     corm_free(cols);
 }
 
+/* Free an array of `corm_index_info_t` descriptors (including multi-column names). */
 void
 corm_index_info_free(corm_index_info_t* info, int count)
 {
@@ -87,6 +95,7 @@ corm_index_info_free(corm_index_info_t* info, int count)
     corm_free(info);
 }
 
+/* Append `col` to an index descriptor's ordered `columns` list (preserving `column` alias). */
 corm_err_t
 corm_index_info_add_column(corm_index_info_t* info, const char* col)
 {

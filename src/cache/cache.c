@@ -1,3 +1,7 @@
+/**
+ * @file cache.c
+ * @brief Cache facade, read-through query caching, tx dirty-table tracking, and invalidation.
+ */
 #include "corm/cache.h"
 #include "internal/corm_internal.h"
 #include "cache_internal.h"

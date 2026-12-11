@@ -1,3 +1,7 @@
+/**
+ * @file mysql_dsn.c
+ * @brief MySQL URI/DSN parser, TLS option validator, wire-type mapper, and error mapping.
+ */
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>

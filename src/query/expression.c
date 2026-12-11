@@ -1,3 +1,7 @@
+/**
+ * @file expression.c
+ * @brief Iterative/bounded SQL expression tree AST builders, deep-copy, and dialect rendering.
+ */
 #include "corm/expr.h"
 #include "internal/corm_internal.h"
 #include <stdlib.h>

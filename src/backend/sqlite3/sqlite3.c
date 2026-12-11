@@ -1,3 +1,4 @@
+/* sqlite3.c — SQLite3 driver (prepared stmts, WAL, DDL introspection, error mapping). */
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>

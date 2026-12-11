@@ -1,3 +1,7 @@
+/**
+ * @file async.h
+ * @brief Internal forwarding header for asynchronous worker thread types.
+ */
 #ifndef CORM_INTERNAL_ASYNC_H
 #define CORM_INTERNAL_ASYNC_H
 

@@ -1,3 +1,7 @@
+/**
+ * @file model.c
+ * @brief Model registry, DDL default/FK validation, and struct field offset read/write helpers.
+ */
 #include "corm/corm_pub.h"
 #include <stdlib.h>
 #include <string.h>
@@ -111,6 +115,7 @@ field_set_null_value(uint8_t* ptr, const corm_field_t* field)
     }
 }
 
+/* Validate "table.column" or "table" foreign-key reference against simple identifier rules. */
 bool
 corm_is_valid_fk_ref(const char* ref)
 {
@@ -131,6 +136,7 @@ corm_is_valid_fk_ref(const char* ref)
     return corm_is_simple_identifier(tbl) && corm_is_simple_identifier(dot + 1);
 }
 
+/* Validate DDL DEFAULT literal/expression (numbers, booleans, NULL, quoted strings, timestamps). */
 bool
 corm_is_valid_default_value(const char* val)
 {
@@ -192,6 +198,7 @@ corm_is_valid_default_value(const char* val)
            model_ci_eq(p, len, "current_date") || model_ci_eq(p, len, "current_time");
 }
 
+/* Verify table/column identifiers, zero/negative field bounds, and struct alignment/bounds. */
 corm_err_t
 corm_validate_model(const corm_model_t* model)
 {
@@ -241,6 +248,7 @@ corm_validate_model(const corm_model_t* model)
     return CORM_OK;
 }
 
+/* Validate and register `model` in `db->registry` under `db->backend_lock`. */
 corm_err_t
 corm_register_model(corm_t* db, corm_model_t* model)
 {
@@ -257,6 +265,7 @@ corm_register_model(corm_t* db, corm_model_t* model)
     return err;
 }
 
+/* Look up a registered model by table name under `db->backend_lock` (borrowed pointer). */
 corm_model_t*
 corm_find_model(corm_t* db, const char* table_name)
 {
@@ -351,6 +360,7 @@ corm_field_get_value(void* record, corm_field_t* field)
     return val;
 }
 
+/* Write a SQL/backend value into the C struct field at `field->offset` (coercing safely). */
 void
 corm_field_set_value(void* record, corm_field_t* field, corm_value_t* val)
 {

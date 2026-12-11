@@ -1,3 +1,7 @@
+/**
+ * @file corm_cache_internal.h
+ * @brief Internal read-through query cache hooks, dirty-table snapshots, and SHA-256 helpers.
+ */
 #ifndef CORM_CACHE_INTERNAL_H
 #define CORM_CACHE_INTERNAL_H
 
@@ -23,7 +27,9 @@ void       corm_cache_query_put(corm_t*              db,
                                 const char*          ver_snapshot);
 corm_err_t corm_cache_on_table_write(corm_t* db, const char* table_name);
 corm_err_t corm_cache_invalidate_all_registered(corm_t* db);
-void       corm_cache_take_dirty_locked(corm_t* db, corm_cache_dirty_snap_t* out);
+/** Detach tx dirty-table list while holding backend_lock (call flush_dirty_unlocked outside lock). */
+void corm_cache_take_dirty_locked(corm_t* db, corm_cache_dirty_snap_t* out);
+/** Bump table version counters for a detached dirty snapshot without holding backend_lock. */
 corm_err_t corm_cache_flush_dirty_unlocked(corm_cache_dirty_snap_t* snap);
 corm_err_t corm_cache_on_tx_commit(corm_t* db);
 void       corm_cache_on_tx_rollback(corm_t* db);

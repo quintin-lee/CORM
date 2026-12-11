@@ -1,3 +1,7 @@
+/**
+ * @file mysql_ddl.c
+ * @brief MySQL schema/index introspection, advisory locks, and index DDL helpers.
+ */
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
@@ -150,6 +154,7 @@ mysql_build_index_infos(const mysql_idx_row_t* rows,
 
 /* ── MySQL Schema Inspection, Advisory Locks & Index DDL ── */
 
+/* Inspect table columns via `SHOW FULL COLUMNS` (capturing column types and PK flags). */
 corm_err_t
 corm_mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, int* count)
 {
@@ -251,6 +256,7 @@ corm_mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t
     return CORM_OK;
 }
 
+/* Inspect multi-column indexes via `SHOW INDEX`, grouping columns by `Seq_in_index`. */
 corm_err_t
 corm_mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out, int* count)
 {
@@ -325,6 +331,7 @@ corm_mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_
     return cerr;
 }
 
+/* Acquire MySQL session-scoped advisory lock via `GET_LOCK('corm_<id>', timeout)`. */
 corm_err_t
 corm_mysql_advisory_lock(corm_t* db, int64_t lock_id)
 {
