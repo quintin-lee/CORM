@@ -3,6 +3,7 @@
  * @brief Core handle lifecycle (open/close/ping), DSN routing, allocators, and raw SQL execution.
  */
 #include "corm/corm_pub.h"
+#include <ctype.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -43,6 +44,31 @@
         pthread_mutex_unlock(&db->backend_lock);                                                   \
         return v;                                                                                  \
     }
+
+/* Build a DSN scheme table entry; the length is derived from the literal so
+ * the prefix and the number of bytes stripped can never drift apart. */
+#define CORM_DSN_SCHEME(prefix, type, keep) {(prefix), sizeof(prefix) - 1, (type), (keep)}
+
+/* One recognised DSN scheme. keep_scheme: hand the whole URI to the driver
+ * (libmongoc parses it itself) instead of stripping the prefix. */
+typedef struct {
+    const char*         prefix; /* lowercase, including "://" */
+    size_t              len;
+    corm_backend_type_t type;
+    bool                keep_scheme;
+} corm_dsn_scheme_t;
+
+static const corm_dsn_scheme_t k_dsn_schemes[] = {
+    CORM_DSN_SCHEME("sqlite3://", CORM_BACKEND_SQLITE, false),
+    CORM_DSN_SCHEME("sqlite://", CORM_BACKEND_SQLITE, false),
+    CORM_DSN_SCHEME("mysql://", CORM_BACKEND_MYSQL, false),
+    CORM_DSN_SCHEME("postgres://", CORM_BACKEND_POSTGRES, false),
+    CORM_DSN_SCHEME("postgresql://", CORM_BACKEND_POSTGRES, false),
+    CORM_DSN_SCHEME("mongodb://", CORM_BACKEND_MONGODB, true),
+    CORM_DSN_SCHEME("mongodb+srv://", CORM_BACKEND_MONGODB, true),
+    CORM_DSN_SCHEME("oracle://", CORM_BACKEND_ORACLE, false),
+    CORM_DSN_SCHEME("oci://", CORM_BACKEND_ORACLE, false),
+};
 
 /* Lock-free atomic allocator hooks: corm_set_allocator may run concurrently
  * with allocation calls from pool/async worker threads without lock contention.
@@ -112,6 +138,57 @@ corm_calloc(size_t num, size_t size)
     return ptr;
 }
 
+/* ASCII case-insensitive prefix test (RFC 3986: schemes are case-insensitive).
+ * @p prefix must be lowercase. Stops safely at the end of @p s. */
+static bool
+corm_dsn_prefix_ieq(const char* s, const char* prefix, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] == '\0' || tolower((unsigned char)s[i]) != (unsigned char)prefix[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Find the table entry whose scheme prefixes @p dsn, or NULL. Entries that
+ * keep the scheme for the driver must match exactly, because libmongoc only
+ * accepts the lowercase spelling. */
+static const corm_dsn_scheme_t*
+corm_dsn_lookup_scheme(const char* dsn)
+{
+    for (size_t i = 0; i < sizeof(k_dsn_schemes) / sizeof(k_dsn_schemes[0]); i++) {
+        const corm_dsn_scheme_t* e = &k_dsn_schemes[i];
+        if (!corm_dsn_prefix_ieq(dsn, e->prefix, e->len)) {
+            continue;
+        }
+        if (e->keep_scheme && strncmp(dsn, e->prefix, e->len) != 0) {
+            continue;
+        }
+        return e;
+    }
+    return NULL;
+}
+
+/* Human-readable backend name used in open-time diagnostics. */
+static const char*
+corm_backend_type_name(corm_backend_type_t type)
+{
+    switch (type) {
+    case CORM_BACKEND_SQLITE:
+        return "sqlite3";
+    case CORM_BACKEND_MYSQL:
+        return "mysql";
+    case CORM_BACKEND_POSTGRES:
+        return "postgres";
+    case CORM_BACKEND_MONGODB:
+        return "mongodb";
+    case CORM_BACKEND_ORACLE:
+        return "oracle";
+    }
+    return "unknown";
+}
+
 corm_err_t
 corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_body)
 {
@@ -119,30 +196,10 @@ corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_
         return CORM_ERR_NULL;
     }
 
-    if (strncmp(dsn, "sqlite3://", 10) == 0) {
-        *out_type = CORM_BACKEND_SQLITE;
-        *out_body = dsn + 10;
-    } else if (strncmp(dsn, "sqlite://", 9) == 0) {
-        *out_type = CORM_BACKEND_SQLITE;
-        *out_body = dsn + 9;
-    } else if (strncmp(dsn, "mysql://", 8) == 0) {
-        *out_type = CORM_BACKEND_MYSQL;
-        *out_body = dsn + 8;
-    } else if (strncmp(dsn, "postgres://", 11) == 0) {
-        *out_type = CORM_BACKEND_POSTGRES;
-        *out_body = dsn + 11;
-    } else if (strncmp(dsn, "postgresql://", 13) == 0) {
-        *out_type = CORM_BACKEND_POSTGRES;
-        *out_body = dsn + 13;
-    } else if (strncmp(dsn, "mongodb://", 10) == 0 || strncmp(dsn, "mongodb+srv://", 14) == 0) {
-        *out_type = CORM_BACKEND_MONGODB;
-        *out_body = dsn; /* libmongoc consumes full URI */
-    } else if (strncmp(dsn, "oracle://", 9) == 0) {
-        *out_type = CORM_BACKEND_ORACLE;
-        *out_body = dsn + 9;
-    } else if (strncmp(dsn, "oci://", 6) == 0) {
-        *out_type = CORM_BACKEND_ORACLE;
-        *out_body = dsn + 6;
+    const corm_dsn_scheme_t* e = corm_dsn_lookup_scheme(dsn);
+    if (e) {
+        *out_type = e->type;
+        *out_body = e->keep_scheme ? dsn : dsn + e->len;
     } else {
         *out_type = CORM_BACKEND_SQLITE;
         *out_body = dsn;
@@ -512,13 +569,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
 
     db->backend = corm_get_backend(backend_type);
     if (!db->backend) {
-        corm_set_err_msg(db,
-                         "Backend '%s' not found",
-                         backend_type == CORM_BACKEND_MYSQL      ? "mysql"
-                         : backend_type == CORM_BACKEND_POSTGRES ? "postgres"
-                         : backend_type == CORM_BACKEND_MONGODB  ? "mongodb"
-                         : backend_type == CORM_BACKEND_ORACLE   ? "oracle"
-                                                                 : "sqlite3");
+        corm_set_err_msg(db, "Backend '%s' not found", corm_backend_type_name(backend_type));
         err = CORM_ERR_NOTFOUND;
         goto cleanup;
     }

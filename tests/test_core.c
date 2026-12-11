@@ -554,6 +554,38 @@ test_open_failure_reports_reason(void)
     PASS();
 }
 
+/* ── DSN scheme routing: table-driven, case-insensitive ── */
+static void
+expect_dsn(const char* dsn, corm_backend_type_t want_type, const char* want_body)
+{
+    corm_backend_type_t t = (corm_backend_type_t)-1;
+    const char*         body = NULL;
+    assert(corm_dsn_parse(dsn, &t, &body) == CORM_OK);
+    assert(t == want_type);
+    assert(body && strcmp(body, want_body) == 0);
+}
+
+static void
+test_dsn_parse_schemes(void)
+{
+    TEST("corm_dsn_parse scheme table and case-insensitivity");
+    expect_dsn("sqlite3://a.db", CORM_BACKEND_SQLITE, "a.db");
+    expect_dsn("sqlite://a.db", CORM_BACKEND_SQLITE, "a.db");
+    expect_dsn("SQLite3://a.db", CORM_BACKEND_SQLITE, "a.db");
+    expect_dsn("mysql://u:p@h/db", CORM_BACKEND_MYSQL, "u:p@h/db");
+    expect_dsn("MYSQL://u:p@h/db", CORM_BACKEND_MYSQL, "u:p@h/db");
+    expect_dsn("postgres://h/db", CORM_BACKEND_POSTGRES, "h/db");
+    expect_dsn("PostgreSQL://h/db", CORM_BACKEND_POSTGRES, "h/db");
+    expect_dsn("Oracle://u:p@h/svc", CORM_BACKEND_ORACLE, "u:p@h/svc");
+    expect_dsn("oci://u:p@h/svc", CORM_BACKEND_ORACLE, "u:p@h/svc");
+    expect_dsn("mongodb://h/app", CORM_BACKEND_MONGODB, "mongodb://h/app");
+    expect_dsn("mongodb+srv://c.example/app", CORM_BACKEND_MONGODB, "mongodb+srv://c.example/app");
+    expect_dsn(":memory:", CORM_BACKEND_SQLITE, ":memory:");
+    expect_dsn("file:a.db?mode=ro", CORM_BACKEND_SQLITE, "file:a.db?mode=ro");
+    expect_dsn("/tmp/plain.db", CORM_BACKEND_SQLITE, "/tmp/plain.db");
+    PASS();
+}
+
 int
 main(void)
 {
@@ -578,6 +610,7 @@ main(void)
     test_datetime_iso_offsets();
     test_result_datetime_string();
     test_open_failure_reports_reason();
+    test_dsn_parse_schemes();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
