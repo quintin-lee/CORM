@@ -295,6 +295,14 @@ soak_worker(void* arg)
     for (int64_t i = 0; (w->max_ops <= 0 || i < w->max_ops) && !atomic_load(w->stop_flag); i++) {
         corm_t* db = NULL;
         if (corm_pool_acquire(w->pool, &db) != CORM_OK || !db) {
+            const char* why = corm_open_error();
+            if (atomic_load(w->failures) == 0) {
+                fprintf(stderr,
+                        "soak worker %d: acquire failed%s%s\n",
+                        w->worker_id,
+                        why ? ": " : "",
+                        why ? why : "");
+            }
             atomic_fetch_add(w->failures, 1);
             continue;
         }
@@ -319,7 +327,11 @@ setup_soak_table(corm_pool_t* pool, const char* dsn)
 {
     corm_t* setup = NULL;
     if (corm_pool_acquire(pool, &setup) != CORM_OK || !setup) {
-        fprintf(stderr, "soak: failed to acquire setup connection\n");
+        const char* why = corm_open_error();
+        fprintf(stderr,
+                "soak: failed to acquire setup connection%s%s\n",
+                why ? ": " : "",
+                why ? why : "");
         return 0;
     }
     /* Clean leftover state first, then auto-migrate schema/indexes. */

@@ -69,7 +69,10 @@ jobs:
             sudo make -C /tmp/odpi install PREFIX=/usr/local
             sudo ldconfig
           fi
-          # ODPI-C is thick-mode only: it needs the Oracle Client (libclntsh)
+          # ODPI-C is thick-mode only: it needs the Oracle Client (libclntsh),
+          # which itself links against libaio (absent from minimal runners)
+          sudo apt-get install -y -qq libaio1t64 libnsl3 || \
+            sudo apt-get install -y -qq libaio1 libnsl3 || true
           curl -sSL -o /tmp/ic.zip "$IC_URL"
           sudo mkdir -p /opt/oracle
           sudo unzip -oq /tmp/ic.zip -d /opt/oracle
