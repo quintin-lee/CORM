@@ -1,0 +1,330 @@
+#include "corm/corm_pub.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "internal/corm_internal.h"
+
+/* Per-thread error-string copy storage, keyed by pthread so that memory is
+ * freed automatically when a thread exits (prevents ASan/UBSan/TSan leak
+ * reports on thread-local allocations that outlive the thread). */
+typedef struct {
+    char* msg;
+    char* sql;
+} corm_error_tls_t;
+
+static pthread_key_t              corm_error_tls_key;
+static pthread_once_t             corm_error_tls_key_once = PTHREAD_ONCE_INIT;
+static _Thread_local corm_error_t corm_error_storage;
+
+/* ── Error Formatting & Sanitization Helpers ── */
+
+static const char*
+err_code_name(corm_err_t err)
+{
+    switch (err) {
+    case CORM_OK:
+        return "OK";
+    case CORM_ERR_GENERIC:
+        return "Generic error";
+    case CORM_ERR_NOMEM:
+        return "Out of memory";
+    case CORM_ERR_CONN:
+        return "Connection failed";
+    case CORM_ERR_AUTH:
+        return "Authentication failed";
+    case CORM_ERR_RESET:
+        return "Connection reset";
+    case CORM_ERR_CLOSED:
+        return "Connection already closed";
+    case CORM_ERR_QUERY:
+        return "Query execution error";
+    case CORM_ERR_DUP:
+        return "Duplicate key";
+    case CORM_ERR_NOTNULL:
+        return "NOT NULL constraint";
+    case CORM_ERR_CONSTRAINT:
+        return "Constraint violation";
+    case CORM_ERR_TIMEOUT:
+        return "Timeout";
+    case CORM_ERR_NOTFOUND:
+        return "Not found";
+    case CORM_ERR_MISMATCH:
+        return "Schema mismatch";
+    case CORM_ERR_BACKEND:
+        return "Backend unavailable";
+    case CORM_ERR_NOBACKEND:
+        return "Backend not compiled in";
+    case CORM_ERR_UNSUPPORTED:
+        return "Operation unsupported by backend";
+    case CORM_ERR_TYPE:
+        return "Type mismatch";
+    case CORM_ERR_NULL:
+        return "Null argument";
+    case CORM_ERR_BOUNDS:
+        return "Out of bounds";
+    case CORM_ERR_NESTED:
+        return "Nested transaction";
+    case CORM_ERR_TX:
+        return "Transaction error";
+    case CORM_ERR_POOL:
+        return "Pool error";
+    case CORM_ERR_LOCK:
+        return "Lock failed";
+    case CORM_ERR_BUSY:
+        return "Resource busy";
+    case CORM_ERR_DRIVER:
+        return "Driver error";
+    case CORM_ERR_ABORTED:
+        return "Operation aborted";
+    default:
+        return "Unknown error";
+    }
+}
+
+/* Redact string literals in SQL to prevent leaking sensitive data through
+ * error messages. Replaces single-quoted, double-quoted, backtick-quoted,
+ * and dollar-quoted (PostgreSQL) string contents with [REDACTED].
+ * Returns a newly allocated buffer (caller must corm_free) or NULL on OOM. */
+static char*
+corm_sanitize_sql(const char* sql)
+{
+    if (!sql) {
+        return NULL;
+    }
+
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+
+    const char* p = sql;
+    while (*p) {
+        /* Line comment: copy until newline */
+        if (p[0] == '-' && p[1] == '-') {
+            const char* start = p;
+            while (*p && *p != '\n') {
+                p++;
+            }
+            if (corm_strbuf_appendn(&sb, start, (size_t)(p - start)) != CORM_OK) {
+                goto oom;
+            }
+            continue;
+        }
+        /* Block comment: copy until close */
+        if (p[0] == '/' && p[1] == '*') {
+            const char* start = p;
+            p += 2;
+            while (*p && !(p[0] == '*' && p[1] == '/')) {
+                p++;
+            }
+            if (*p) {
+                p += 2;
+            }
+            if (corm_strbuf_appendn(&sb, start, (size_t)(p - start)) != CORM_OK) {
+                goto oom;
+            }
+            continue;
+        }
+        /* Hash comment (MySQL) */
+        if (*p == '#') {
+            const char* start = p;
+            while (*p && *p != '\n') {
+                p++;
+            }
+            if (corm_strbuf_appendn(&sb, start, (size_t)(p - start)) != CORM_OK) {
+                goto oom;
+            }
+            continue;
+        }
+        /* String literal: replace with [REDACTED] */
+        if (*p == '\'' || *p == '"' || *p == '`') {
+            char quote = *p++;
+            if (corm_strbuf_append(&sb, "[REDACTED]") != CORM_OK) {
+                goto oom;
+            }
+            while (*p && *p != quote) {
+                if (*p == '\\' && p[1]) {
+                    p += 2;
+                } else {
+                    p++;
+                }
+            }
+            if (*p) {
+                p++;
+            }
+            continue;
+        }
+        /* Dollar-quoted string (PostgreSQL): $tag$ ... $tag$ */
+        if (*p == '$') {
+            const char* tag_start = p;
+            p++;
+            while (*p && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                          (*p >= '0' && *p <= '9') || *p == '_')) {
+                p++;
+            }
+            if (*p == '$') {
+                /* Found opening tag, find closing tag */
+                size_t      tag_len = (size_t)(p - tag_start);
+                const char* close = p + 1;
+                while (*close) {
+                    if (close[0] == '$' && strncmp(close, tag_start, tag_len) == 0 &&
+                        close[tag_len] == '$') {
+                        /* Replace entire dollar-quoted block */
+                        if (corm_strbuf_append(&sb, "[REDACTED]") != CORM_OK) {
+                            goto oom;
+                        }
+                        p = close + tag_len + 1;
+                        break;
+                    }
+                    close++;
+                }
+                if (!*close) {
+                    /* Unterminated dollar-quote: preserve remaining text verbatim */
+                    if (corm_strbuf_append(&sb, tag_start) != CORM_OK) {
+                        goto oom;
+                    }
+                    break;
+                }
+                continue;
+            }
+            /* Not a dollar quote (e.g. $1, $2 placeholder), copy scanned span */
+            if (corm_strbuf_appendn(&sb, tag_start, (size_t)(p - tag_start)) != CORM_OK) {
+                goto oom;
+            }
+            continue;
+        }
+        if (corm_strbuf_appendn(&sb, p, 1) != CORM_OK) {
+            goto oom;
+        }
+        p++;
+    }
+
+    char* out = corm_strdup(corm_strbuf_cstr(&sb));
+    corm_strbuf_free(&sb);
+    return out;
+
+oom:
+    corm_strbuf_free(&sb);
+    return NULL;
+}
+
+static void
+corm_error_tls_destroy(void* ptr)
+{
+    if (!ptr) {
+        return;
+    }
+    corm_error_tls_t* tls = (corm_error_tls_t*)ptr;
+    corm_free(tls->msg);
+    corm_free(tls->sql);
+    corm_free(tls);
+}
+
+static void
+corm_error_tls_key_init(void)
+{
+    (void)pthread_key_create(&corm_error_tls_key, corm_error_tls_destroy);
+}
+
+/* ── Public Error API ── */
+
+const corm_error_t*
+corm_get_error(const corm_t* db)
+{
+    if (!db) {
+        return NULL;
+    }
+
+    pthread_once(&corm_error_tls_key_once, corm_error_tls_key_init);
+    corm_error_tls_t* tls = (corm_error_tls_t*)pthread_getspecific(corm_error_tls_key);
+    if (!tls) {
+        tls = (corm_error_tls_t*)corm_malloc(sizeof(corm_error_tls_t));
+        if (!tls) {
+            return NULL;
+        }
+        tls->msg = NULL;
+        tls->sql = NULL;
+        pthread_setspecific(corm_error_tls_key, tls);
+    }
+
+    /* Free previous TLS copies to avoid leaking across calls */
+    corm_free(tls->msg);
+    corm_free(tls->sql);
+    tls->msg = NULL;
+    tls->sql = NULL;
+
+    corm_error_t* e = &corm_error_storage;
+    pthread_mutex_lock((pthread_mutex_t*)&db->backend_lock);
+    e->code = db->last_err;
+    e->message = NULL;
+    e->sql = NULL;
+    if (db->err_msg) {
+        size_t len = strlen(db->err_msg) + 1;
+        tls->msg = (char*)corm_malloc(len);
+        if (tls->msg) {
+            memcpy(tls->msg, db->err_msg, len);
+            e->message = tls->msg;
+        }
+    }
+    if (db->last_error_sql) {
+        if (db->config.sanitize_errors) {
+            char* redacted = corm_sanitize_sql(db->last_error_sql);
+            if (redacted) {
+                size_t len = strlen(redacted) + 1;
+                tls->sql = (char*)corm_malloc(len);
+                if (tls->sql) {
+                    memcpy(tls->sql, redacted, len);
+                    e->sql = tls->sql;
+                }
+                corm_free(redacted);
+            }
+        } else {
+            size_t len = strlen(db->last_error_sql) + 1;
+            tls->sql = (char*)corm_malloc(len);
+            if (tls->sql) {
+                memcpy(tls->sql, db->last_error_sql, len);
+                e->sql = tls->sql;
+            }
+        }
+    }
+    e->backend = db->backend ? db->backend->name : NULL;
+    e->os_errno = db->os_errno;
+    pthread_mutex_unlock((pthread_mutex_t*)&db->backend_lock);
+    return e;
+}
+
+corm_err_t
+corm_last_error(corm_t* db, char* buf, size_t bufsz)
+{
+    if (!db || !buf) {
+        return CORM_ERR_NULL;
+    }
+    if (bufsz == 0) {
+        return CORM_ERR_BOUNDS;
+    }
+    const corm_error_t* e = corm_get_error(db);
+    if (!e) {
+        snprintf(buf, bufsz, "NULL database handle");
+        return CORM_ERR_NULL;
+    }
+    const char* sql_str = e->sql ? e->sql : "none";
+    const char* msg = e->message ? e->message : "no details";
+    if (e->os_errno) {
+        snprintf(buf,
+                 bufsz,
+                 "%s: %s (errno: %d, SQL: %s)",
+                 err_code_name(e->code),
+                 msg,
+                 e->os_errno,
+                 sql_str);
+    } else {
+        snprintf(buf, bufsz, "%s: %s (SQL: %s)", err_code_name(e->code), msg, sql_str);
+    }
+    return e->code;
+}
+
+const char*
+corm_err_string(corm_err_t err)
+{
+    return err_code_name(err);
+}

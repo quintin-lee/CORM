@@ -4,7 +4,6 @@
     "src/backend/mysql.c": 2090,
     "src/backend/postgres.c": 1559,
     "src/cache/cache.c": 2343,
-    "src/corm.c": 1837,
     "src/query.c": 1842,
     "src/query_exec.c": 1354,
     "tools/corm-gen/corm_gen.c": 1516

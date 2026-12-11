@@ -219,6 +219,8 @@ endif()
 # ── Sources ──
 set(CORM_SOURCES
     src/corm.c
+    src/corm_tx.c
+    src/corm_error.c
     src/model.c
     src/query.c
     src/query_exec.c
