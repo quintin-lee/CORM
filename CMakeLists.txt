@@ -67,39 +67,6 @@ if(CORM_SANITIZE_LIST)
   message(STATUS "Sanitizer: ${CORM_SANITIZE_LIST}")
 endif()
 
-# ── clang-tidy static analysis ──
-if(CORM_ENABLE_CLANG_TIDY)
-  find_program(CLANG_TIDY clang-tidy)
-  if(CLANG_TIDY)
-    add_custom_target(check-tidy
-      COMMAND ${CLANG_TIDY} -p ${CMAKE_BINARY_DIR} --quiet ${CORM_ALL_SOURCES}
-      COMMENT "Running clang-tidy static analysis"
-      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    )
-    add_custom_target(check-tidy-src
-      COMMAND ${CLANG_TIDY} -p ${CMAKE_BINARY_DIR} --quiet ${CORM_SOURCES}
-      COMMENT "Running clang-tidy static analysis on library sources"
-      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    )
-    message(STATUS "clang-tidy: ${CLANG_TIDY}")
-  else()
-    add_custom_target(check-tidy
-      COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy not found -- skipping"
-    )
-    add_custom_target(check-tidy-src
-      COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy not found -- skipping"
-    )
-    message(STATUS "clang-tidy: NOT FOUND — install clang-tidy to enable")
-  endif()
-else()
-  add_custom_target(check-tidy
-    COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy option disabled -- skipping"
-  )
-  add_custom_target(check-tidy-src
-    COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy option disabled -- skipping"
-  )
-endif()
-
 # ── Find dependencies ──
 find_package(Threads REQUIRED)
 if(CORM_WITH_SQLITE3)
@@ -275,6 +242,39 @@ set(CORM_SOURCES
     src/model_schema.c
     src/async.c
 )
+
+# ── clang-tidy static analysis ──
+if(CORM_ENABLE_CLANG_TIDY)
+  find_program(CLANG_TIDY clang-tidy)
+  if(CLANG_TIDY)
+    add_custom_target(check-tidy
+      COMMAND ${CLANG_TIDY} -p ${CMAKE_BINARY_DIR} --quiet ${CORM_ALL_SOURCES}
+      COMMENT "Running clang-tidy static analysis"
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    add_custom_target(check-tidy-src
+      COMMAND ${CLANG_TIDY} -p ${CMAKE_BINARY_DIR} --quiet ${CORM_SOURCES}
+      COMMENT "Running clang-tidy static analysis on library sources"
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    message(STATUS "clang-tidy: ${CLANG_TIDY}")
+  else()
+    add_custom_target(check-tidy
+      COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy not found -- skipping"
+    )
+    add_custom_target(check-tidy-src
+      COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy not found -- skipping"
+    )
+    message(STATUS "clang-tidy: NOT FOUND — install clang-tidy to enable")
+  endif()
+else()
+  add_custom_target(check-tidy
+    COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy option disabled -- skipping"
+  )
+  add_custom_target(check-tidy-src
+    COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy option disabled -- skipping"
+  )
+endif()
 
 # ── Library ──
 add_library(corm ${CORM_SOURCES})

@@ -49,7 +49,10 @@
 |------|------|------|
 | 异步查询取消/超时 | 新增 `corm_future_wait_timeout()` / `corm_future_cancel()`，`CORM_ERR_ABORTED` (0x602) | `8a5df5b` |
 | 连接池健康检查优化 | 根据空闲连接数动态调整检查间隔（50ms–30000ms） | `f0227f6` |
-| 异步查询取消的后端中断支持 | `corm_backend_t.interrupt` vtable，SQLite 实现 `sqlite3_interrupt()`，MySQL/PostgreSQL 设为 NULL | `876e436` |
+| 异步查询取消的后端中断支持 | `corm_backend_t.interrupt` vtable：SQLite 实现 `sqlite3_interrupt()`，PostgreSQL 实现 `PQcancel()`；MySQL 因不保留明文凭据（遵循 `corm_secure_zero()`）设为 `NULL` | `876e436` / `361c98a` |
+| SQL 脱敏加固与静态检查清理 | `corm_sanitize_sql()` 改用 `corm_strbuf_t` 动态扩容并修复 `$tag$` 边界与 `-Wparentheses`，消除 `pool.c` 死存储及 `test_soak.c` 告警 | `8facff2` |
+| P1-3：后端驱动 SQL 错误上下文完善 | `sqlite3.c` / `mysql.c` / `postgres.c` 直接错误路径补充 `corm_set_err_sql()` 上下文 | `361c98a` |
+| 构建打包与 CI 门禁加固 | 收紧 `src/` 为 `PRIVATE` include，补全 `corm.pc.in`（含可重定位 `${pcfiledir}` 与 `Libs.private`）、`cormConfigVersion.cmake`，CI 启用严格 `check-tidy-src`、`test_redis_fencing` 与消费方验证 | `fd39c0a`+ |
 
 ---
 
@@ -104,71 +107,26 @@
 
 ---
 
-#### P1-3：后端驱动错误上下文完善
+### P2 阶段：MongoDB 集群验证边界说明
 
-**问题描述**：  
-`src/backend/sqlite3.c`、`src/backend/mysql.c`、`src/backend/postgres.c` 中后端驱动的错误返回缺少 SQL 上下文。虽然 `corm_exec_scaffold` 会将 SQL 传递到 `corm_record_op_finish_locked`，但部分直接调用 `corm_set_err_msg` 的路径未附加 SQL 信息，导致上层调用者难以定位问题来源。
+#### P2-1：MongoDB 副本集与 TLS/SCRAM 集群验证边界
 
-**涉及文件**：
-- `src/backend/sqlite3.c`
-- `src/backend/mysql.c`
-- `src/backend/postgres.c`
-- `src/internal/corm_internal.h`
+**现状说明**：
+`src/backend/mongodb.c` 已基于 `libmongoc` 完整实现核心驱动、CRUD、结构化 `corm_expr_t` 过滤器、聚合、索引管理与会话事务接口（单节点已在 CI 实库验证；依赖缺失时才回退至 stub 注册）。对于非 SQL 语义特性（如原生 `JOIN` / 原始 SQL 字符串执行），驱动按预期返回 `CORM_ERR_UNSUPPORTED`。
 
-**可行方案**：
-1. 审查后端驱动的所有错误返回路径，确保关键错误携带 SQL 上下文（如执行的 SQL 片段）。
-2. 在 `corm_error_t` 中已有 `sql` 字段，确保后端驱动执行失败时能将 SQL 传递到该字段。
+**剩余验证项（可选，按目标集群环境执行）**：
+1. 在带 TLS/SCRAM 认证的 MongoDB 副本集环境中运行 `test_mongodb_tls_txn`（设置 `MONGODB_TLS_URI` 等环境变量）。
+2. 如业务强依赖跨集合多文档事务，针对目标副本集补跑专项事务压力测试。
 
-**验收标准**：
-- 后端驱动的主要错误路径均携带 SQL 上下文信息
-- `make -j$(nproc)` 无错误，28 个 CTest 全部通过
-
-**预估工时**：2 小时
-
-**依赖**：无
-
----
-
-### P2 阶段：剩余性能优化
-
-#### P2-1：MongoDB 驱动 stub 完善（可选）
-
-**问题描述**：  
-`src/backend/mongodb.c` 目前为 stub 实现，无实际查询执行逻辑。如果项目需要 MongoDB 支持，需实现完整驱动。
-
-**涉及文件**：
-- `src/backend/mongodb.c`
-- `include/corm/backend.h`
-
-**可行方案**：
-1. 实现 MongoDB 驱动的 `open`/`close`/`ping`/`exec`/`query` 等 vtable 函数。
-2. 集成 `libmongoc` 客户端库。
-3. 实现文档查询、插入、更新、删除等操作。
-
-**验收标准**：
-- MongoDB 驱动可编译并通过基本连接测试
-- `make -j$(nproc)` 无错误
-
-**预估工时**：8 小时+
-
-**依赖**：需要 `libmongoc` 开发库
-
-**备注**：此项为可选，取决于项目是否需要 MongoDB 生产支持。
+**备注**：CI 中 `test_mongodb_tls_txn` 在无 `MONGODB_TLS_URI` 时会自动跳过并返回成功，不影响基础单节点 CI 流水线。
 
 ---
 
 ## 4. 实施顺序建议
 
 ```
-第 1 周：P1 阶段核心任务
-  ├── P1-1：确认多参数 locked_* 宏无更优方案，保持现状并规范风格
-  ├── P1-2：连接池层错误上下文增强
-  └── P1-3：后端驱动错误上下文完善
-  → 提交并验证 CI 通过
-
-第 2 周：P2 阶段性能任务（根据实际需求决定是否执行）
-  └── P2-1：MongoDB 驱动完善（可选）
-  → 提交并验证 CI 通过
+已完成：P0 / P1-1 / P1-2 / P1-3 / SQL 脱敏加固 / PG PQcancel / 打包与 CI 门禁收紧
+按需开展：目标环境 MongoDB TLS/SCRAM 副本集实测（P2-1）与小时级长稳压测报告
 ```
 
 ---
@@ -182,7 +140,7 @@
 - [ ] 如启用 ASan：`cmake -B build-asan -DCMAKE_BUILD_TYPE=Debug -DCORM_ENABLE_ASAN=ON` 构建并运行测试，无内存泄漏
 - [ ] `git commit` 提交信息符合 conventional commit 规范（`fix:`/`refactor:`/`perf:`/`docs:`/`feat:`）
 - [ ] `git push origin master` 推送成功
-- [ ] GitHub CI 全部通过（build-and-test + format check + clang-tidy）
+- [ ] GitHub CI 全部通过（build-and-test + format check + `check-tidy-src` + integration-tests + macos-build）
 
 ---
 
@@ -203,17 +161,16 @@
 | 多参数 macro 受 C 预处理器限制 | 中 | 确认无更优方案后保持手动包装函数，仅规范代码风格 |
 | 连接池错误上下文变更导致行为差异 | 低 | 新增字段不修改现有返回值，仅在错误路径附加上下文 |
 | 后端驱动错误上下文变更 | 低 | 仅在错误路径附加 SQL，不影响正常执行路径 |
-| MongoDB 驱动需要外部依赖 | 低 | 标记为可选，仅在有 `libmongoc` 时构建 |
+| MongoDB 副本集/TLS 依赖外部集群 | 低 | CI 保留 `test_mongodb_tls_txn` 按环境变量按需触发，单节点默认跳过 |
 
 ---
 
-## 8. 预计总工时
+## 8. 剩余预计工时
 
 | 阶段 | 任务数 | 预估工时 |
 |------|--------|----------|
-| P1 | 3 项 | ~4.5 小时 |
-| P2 | 1 项（可选） | ~8+ 小时 |
-| **合计** | **4 项** | **~12.5+ 小时** |
+| P1 | 已清零（`P1-1` / `P1-2` / `P1-3` 均完成） | 0 小时 |
+| P2 | 1 项（目标集群实测按需执行） | 按集群配置而定 |
 
 ---
 

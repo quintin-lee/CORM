@@ -32,7 +32,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libsqlite3-dev
+          sudo apt-get install -y -qq libsqlite3-dev pkg-config
 
       - name: Configure CMake
         run: >
@@ -64,6 +64,39 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ctest --output-on-failure --timeout 60
 
+      - name: Install & external consumer check
+        if: matrix.config.name == 'gcc Release'
+        run: |
+          rm -rf /tmp/corm-stage /tmp/corm-consumer
+          cmake --install build --prefix /tmp/corm-stage
+          mkdir -p /tmp/corm-consumer
+          cat > /tmp/corm-consumer/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.10)
+          project(corm_consumer C)
+          set(CMAKE_C_STANDARD 11)
+          find_package(corm 0.2 CONFIG REQUIRED)
+          add_executable(consumer main.c)
+          target_link_libraries(consumer PRIVATE corm)
+          EOF
+          cat > /tmp/corm-consumer/main.c <<'EOF'
+          #include "corm/corm_pub.h"
+          #include <assert.h>
+          int main(void) {
+              assert(corm_init() == CORM_OK);
+              corm_t* db = NULL;
+              assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+              assert(corm_ping(db) == CORM_OK);
+              assert(corm_close(db) == CORM_OK);
+              return 0;
+          }
+          EOF
+          cmake -S /tmp/corm-consumer -B /tmp/corm-consumer/build -DCMAKE_PREFIX_PATH=/tmp/corm-stage
+          cmake --build /tmp/corm-consumer/build
+          /tmp/corm-consumer/build/consumer
+          PKG_CONFIG_PATH=/tmp/corm-stage/lib/pkgconfig gcc -std=c11 /tmp/corm-consumer/main.c $(PKG_CONFIG_PATH=/tmp/corm-stage/lib/pkgconfig pkg-config --static --cflags --libs corm) -o /tmp/corm-consumer/pc_consumer
+          /tmp/corm-consumer/pc_consumer
+          rm -rf /tmp/corm-stage /tmp/corm-consumer
+
       - name: Sanitizer output
         if: failure()
         working-directory: build
@@ -92,7 +125,7 @@ jobs:
           -DCORM_ENABLE_CLANG_TIDY=ON
 
       - name: Run clang-tidy
-        run: cmake --build build --target check-tidy || true
+        run: cmake --build build --target check-tidy-src
 
   lint:
     name: Format check
@@ -270,7 +303,7 @@ jobs:
           -DCORM_ENABLE_ASAN=ON
           -DCORM_ENABLE_UBSAN=ON &&
           cmake --build build-san
-          --target test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration
+          --target test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration test_redis_fencing test_mongodb_tls_txn
           --parallel $(nproc)
 
       - name: Run integration tests (ASan + UBSan)
@@ -289,7 +322,7 @@ jobs:
           REDIS_TLS_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/ca.crt
           REDIS_TLS_BAD_CA_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/wrong-ca.crt
         run: |
-          for bin in test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration; do
+          for bin in test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration test_redis_fencing test_mongodb_tls_txn; do
             "./build-san/$bin"
           done
 
@@ -322,7 +355,7 @@ jobs:
           REDIS_TLS_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/ca.crt
           REDIS_TLS_BAD_CA_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/wrong-ca.crt
         run: |
-          for bin in test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration; do
+          for bin in test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration test_redis_fencing test_mongodb_tls_txn; do
             if [ ! -f "./build/$bin" ]; then
               echo "$bin binary not built"
               exit 1
@@ -335,3 +368,29 @@ jobs:
         run: |
           docker rm -f corm-mysql-tls corm-pg-tls corm-redis-tls 2>/dev/null || true
           rm -rf /tmp/corm-tls
+
+  macos-build:
+    name: macOS Clang Release (SQLite3)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: >
+          cmake -B build
+          -DCMAKE_C_COMPILER=clang
+          -DCMAKE_BUILD_TYPE=Release
+          -DCORM_WITH_SQLITE3=ON
+          -DCORM_WITH_MYSQL=OFF
+          -DCORM_WITH_POSTGRES=OFF
+          -DCORM_WITH_MONGODB=OFF
+          -DCORM_WITH_REDIS=OFF
+          -DCORM_BUILD_TESTS=ON
+          -DCORM_BUILD_EXAMPLES=ON
+
+      - name: Build
+        run: cmake --build build --parallel $(sysctl -n hw.ncpu)
+
+      - name: Run tests
+        working-directory: build
+        run: ctest --output-on-failure --timeout 60
