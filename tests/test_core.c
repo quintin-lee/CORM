@@ -1,6 +1,6 @@
 #include "corm/corm_pub.h"
-#include "internal/corm_internal.h"
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -744,6 +744,86 @@ test_backend_interrupt_capability(void)
     PASS();
 }
 
+/* ── Optimistic lock (CORM_FLAG_VERSION) ── */
+typedef struct {
+    int  id;
+    char title[64];
+    int  version;
+} ol_doc_t;
+
+static corm_field_t ol_fields[] = {
+    CORM_FIELD(ol_doc_t, id, CORM_INT, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+    CORM_FIELD(ol_doc_t, title, CORM_STRING, CORM_FLAG_NOT_NULL, NULL),
+    CORM_FIELD(ol_doc_t, version, CORM_INT, CORM_FLAG_VERSION, NULL),
+};
+
+static corm_model_t ol_model = {
+    .table_name = "ol_docs",
+    .struct_size = sizeof(ol_doc_t),
+    .fields = ol_fields,
+    .field_count = 3,
+    .primary_key = &ol_fields[0],
+};
+
+static void
+test_optimistic_lock(void)
+{
+    TEST("optimistic lock: CORM_FLAG_VERSION create/save/conflict");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_model_t* models[1] = {&ol_model};
+    assert(corm_auto_migrate(db, models, 1) == CORM_OK);
+
+    /* Create: version auto-initialized to 1 */
+    ol_doc_t      d = {.title = "v1"};
+    int64_t       id = 0;
+    corm_query_t* q = corm_query_new(db, &ol_model);
+    assert(corm_create(q, &d, &id) == CORM_OK);
+    assert(d.version == 1);
+    corm_query_free(q);
+
+    /* Simulate two concurrent readers */
+    ol_doc_t reader_a = {.id = (int)id, .title = "A-edit", .version = d.version};
+    ol_doc_t reader_b = {.id = (int)id, .title = "B-edit", .version = d.version};
+
+    /* A saves first: succeeds, version becomes 2 */
+    assert(corm_save(db, &ol_model, &reader_a) == CORM_OK);
+    assert(reader_a.version == 2);
+
+    /* B saves with stale version 1: conflict */
+    assert(corm_save(db, &ol_model, &reader_b) == CORM_ERR_CONFLICT);
+    assert(reader_b.version == 1);
+
+    /* B re-reads and retries with version 2: succeeds, version becomes 3 */
+    reader_b.version = 2;
+    assert(corm_save(db, &ol_model, &reader_b) == CORM_OK);
+    assert(reader_b.version == 3);
+
+    /* Non-existent PK with version field: treated as conflict (indistinguishable from stale ver) */
+    ol_doc_t ghost = {.id = 9999, .title = "ghost", .version = 1};
+    assert(corm_save(db, &ol_model, &ghost) == CORM_ERR_CONFLICT);
+
+    corm_close(db);
+    PASS();
+
+    /* Model validation rejects version field of wrong type */
+    TEST("model validation rejects CORM_FLAG_VERSION on non-int field");
+    corm_field_t bad_fields[] = {
+        CORM_FIELD(ol_doc_t, id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+        {.name = "title",
+                                                           .type = CORM_STRING,
+                                                           .offset = offsetof(ol_doc_t, title),
+                                                           .size = sizeof(((ol_doc_t*)0)->title),
+                                                           .flags = CORM_FLAG_VERSION},
+    };
+    corm_model_t bad_model = {.table_name = "bad_ol",
+                              .struct_size = sizeof(ol_doc_t),
+                              .fields = bad_fields,
+                              .field_count = 2};
+    assert(corm_validate_model(&bad_model) == CORM_ERR_TYPE);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -776,6 +856,7 @@ main(void)
     test_dsn_parse_rejects_invalid();
     test_open_stub_backend_reports_nobackend();
     test_backend_interrupt_capability();
+    test_optimistic_lock();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

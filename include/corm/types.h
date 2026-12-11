@@ -81,9 +81,10 @@ typedef enum {
     CORM_ERR_ABORTED = 0x0602, /**< Operation aborted (e.g. async future cancelled) */
 
     /* Pool / resource (0x07xx) */
-    CORM_ERR_POOL = 0x0700, /**< Pool error */
-    CORM_ERR_LOCK = 0x0701, /**< Lock acquisition failed */
-    CORM_ERR_BUSY = 0x0702, /**< Resource busy: tx/async/close interleaving refused */
+    CORM_ERR_POOL = 0x0700,     /**< Pool error */
+    CORM_ERR_LOCK = 0x0701,     /**< Lock acquisition failed */
+    CORM_ERR_BUSY = 0x0702,     /**< Resource busy: tx/async/close interleaving refused */
+    CORM_ERR_CONFLICT = 0x0703, /**< Optimistic lock version conflict */
 
     /* Backend driver (0x08xx) */
     CORM_ERR_DRIVER = 0x0800, /**< Driver registration/initialization error */

@@ -274,6 +274,12 @@ extern corm_err_t corm_count(corm_t* db, corm_model_t* model, const char* where,
 extern corm_err_t
 corm_create_one(corm_t* db, corm_model_t* model, void* record, int64_t* insert_id);
 
+/** Update an existing record by primary key.
+ *  If the model defines a CORM_FLAG_VERSION field, enforces optimistic locking
+ *  (WHERE pk = ? AND version = ?, SET version = version + 1), returning
+ *  CORM_ERR_CONFLICT on stale version and incrementing record's version on success. */
+extern corm_err_t corm_save(corm_t* db, corm_model_t* model, void* record);
+
 /** Create multiple records in batched transactions. */
 extern corm_err_t corm_create_batch(
     corm_t* db, corm_model_t* model, void* records, int count, int batch_size, int* inserted_count);

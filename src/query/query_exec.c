@@ -225,6 +225,19 @@ corm_create(corm_query_t* q, void* record, int64_t* insert_id)
         return q->build_err;
     }
 
+    /* Initialize CORM_FLAG_VERSION field to 1 when unset (0) */
+    for (int i = 0; i < q->model->field_count; i++) {
+        corm_field_t* f = &q->model->fields[i];
+        if (f->flags & CORM_FLAG_VERSION) {
+            corm_value_t cur = corm_field_get_value(record, f);
+            if (cur.v.i == 0) {
+                corm_value_t init_v = {.type = f->type, .v.i = 1};
+                corm_field_set_value(record, f, &init_v);
+            }
+            break;
+        }
+    }
+
     if (q->model->before_create) {
         corm_err_t hook_err = q->model->before_create(q->db, record);
         if (hook_err != CORM_OK) {
@@ -881,5 +894,89 @@ corm_query_max(corm_query_t* q, const char* field, int64_t* out)
     }
     *out = corm_result_int(res, 0, 0);
     corm_result_release(res);
+    return CORM_OK;
+}
+
+corm_err_t
+corm_save(corm_t* db, corm_model_t* model, void* record)
+{
+    if (!db || !model || !record) {
+        return CORM_ERR_NULL;
+    }
+    corm_field_t* pk = NULL;
+    if (model->primary_key_count == 1) {
+        pk = model->primary_keys[0];
+    } else if (model->primary_key_count == 0 && model->primary_key) {
+        pk = model->primary_key;
+    }
+    if (!pk) {
+        return CORM_ERR_MISMATCH;
+    }
+    if (db->backend && db->backend->update_query != NULL) {
+        return CORM_ERR_UNSUPPORTED;
+    }
+
+    corm_field_t* ver_field = NULL;
+    for (int i = 0; i < model->field_count; i++) {
+        if (model->fields[i].flags & CORM_FLAG_VERSION) {
+            ver_field = &model->fields[i];
+            break;
+        }
+    }
+
+    corm_query_t* q = corm_query_new(db, model);
+    if (!q) {
+        return CORM_ERR_NOMEM;
+    }
+
+    int64_t old_ver = 0;
+    for (int i = 0; i < model->field_count; i++) {
+        corm_field_t* f = &model->fields[i];
+        if (f == pk || (f->flags & CORM_FLAG_AUTOINC)) {
+            continue;
+        }
+        if (f == ver_field) {
+            corm_value_t cv = corm_field_get_value(record, f);
+            old_ver = cv.v.i;
+            corm_value_t nv = {.type = f->type, .v.i = old_ver + 1};
+            corm_query_set(q, f->name, nv);
+        } else {
+            corm_query_set(q, f->name, corm_field_get_value(record, f));
+        }
+    }
+
+    corm_strbuf_t where_buf;
+    corm_strbuf_init(&where_buf);
+    corm_err_t werr = corm_strbuf_appendf(&where_buf, "%s = ?", pk->name);
+    if (werr == CORM_OK && ver_field) {
+        werr = corm_strbuf_appendf(&where_buf, " AND %s = ?", ver_field->name);
+    }
+    if (werr != CORM_OK) {
+        corm_strbuf_free(&where_buf);
+        corm_query_free(q);
+        return werr;
+    }
+    corm_query_where(q, corm_strbuf_cstr(&where_buf));
+    corm_strbuf_free(&where_buf);
+
+    corm_query_bind(q, corm_field_get_value(record, pk));
+    if (ver_field) {
+        corm_value_t ov = {.type = ver_field->type, .v.i = old_ver};
+        corm_query_bind(q, ov);
+    }
+
+    int        affected = 0;
+    corm_err_t err = corm_update_internal(q, &affected, record);
+    corm_query_free(q);
+    if (err != CORM_OK) {
+        return err;
+    }
+    if (affected == 0) {
+        return ver_field ? CORM_ERR_CONFLICT : CORM_ERR_NOTFOUND;
+    }
+    if (ver_field) {
+        corm_value_t nv = {.type = ver_field->type, .v.i = old_ver + 1};
+        corm_field_set_value(record, ver_field, &nv);
+    }
     return CORM_OK;
 }

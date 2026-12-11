@@ -21,6 +21,8 @@ extern "C" {
 #define CORM_FLAG_INDEX                                                                            \
     (1 << 5) /**< Create a database index on this column                         \
             */
+#define CORM_FLAG_VERSION                                                                          \
+    (1 << 6) /**< Optimistic lock version counter (CORM_INT or CORM_INT64, auto-incremented) */
 
 struct corm_field;
 

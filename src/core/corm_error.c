@@ -81,6 +81,8 @@ err_code_name(corm_err_t err)
         return "Lock failed";
     case CORM_ERR_BUSY:
         return "Resource busy";
+    case CORM_ERR_CONFLICT:
+        return "Optimistic lock conflict";
     case CORM_ERR_DRIVER:
         return "Driver error";
     case CORM_ERR_ABORTED:

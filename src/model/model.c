@@ -216,10 +216,20 @@ corm_validate_model(const corm_model_t* model)
         return CORM_ERR_BOUNDS;
     }
 
+    int version_count = 0;
     for (int i = 0; i < model->field_count; i++) {
         const corm_field_t* f1 = &model->fields[i];
         if (!f1->name || !corm_is_simple_identifier(f1->name)) {
             return CORM_ERR_TYPE;
+        }
+        if (f1->flags & CORM_FLAG_VERSION) {
+            if (f1->type != CORM_INT && f1->type != CORM_INT64) {
+                return CORM_ERR_TYPE;
+            }
+            version_count++;
+            if (version_count > 1) {
+                return CORM_ERR_TYPE;
+            }
         }
         size_t need = field_required_size(f1);
         if (need == 0) {
