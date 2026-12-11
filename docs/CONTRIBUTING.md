@@ -50,7 +50,7 @@ Be respectful, inclusive, and constructive. Harassment, trolling, or personal at
 |---|---|---|
 | GCC / Clang | C99 compliant | Compiler |
 | CMake | 3.10+ | Build system |
-| clang-format | 19+ | Code formatting (checked by CI) |
+| clang-format | **19.x (exact major version)** | Code formatting (pinned to v19 in CI; do not use other major versions) |
 | clang-tidy | 18+ | Static analysis (checked by CI) |
 | SQLite3 dev | Any | Required for tests |
 | MySQL dev (optional) | Any | MySQL backend + integration tests |
@@ -89,20 +89,28 @@ gdb --args tests/test_core
 
 ### Formatting & Static Analysis
 
-The project uses clang-format with LLVM style (configured in `.clang-format`) and clang-tidy (configured in `.clang-tidy`). Before submitting:
+The project uses **`clang-format` 19** (exact major version `19.x`, pinned to match CI) with LLVM style (configured in `.clang-format`) and `clang-tidy` (configured in `.clang-tidy`).
+
+> **Version requirement:** Always use `clang-format` **19.x** (`clang-format --version` must report `19.x`). Do **not** format repository files with other major versions (such as `clang-format` 20+ / 23), because alignment rules (`AlignConsecutiveDeclarations`, designated initializers, trailing comments) differ across major versions and will fail the CI `Format check` job.
+
+Before submitting:
 
 ```bash
-# Check formatting for a specific file
-clang-format --dry-run -Werror src/corm.c
+# Check formatting for a specific file (using clang-format 19)
+clang-format-19 --dry-run -Werror src/corm.c
 
-# Apply formatting to all source files
-find . -path ./build -prune -o \( -name "*.c" -o -name "*.h" \) -print | xargs clang-format -i --style=file
+# Apply formatting to all source files (using clang-format 19)
+find . -path ./build -prune -o \( -name "*.c" -o -name "*.h" \) -print | xargs clang-format-19 -i --style=file
+
+# Or run the exact CI container image if clang-format 19 is not installed locally
+docker run --rm -v "$(pwd):/work" -w /work ghcr.io/jidicula/clang-format:19 clang-format --dry-run -Werror src/corm.c
+docker run --rm -v "$(pwd):/work" -w /work ghcr.io/jidicula/clang-format:19 clang-format -i src/corm.c
 
 # Run static analysis check
 clang-tidy -p build src/*.c
 ```
 
-The CI lint job runs the same check automatically using `ghcr.io/jidicula/clang-format-action:v4.14.0`.
+The CI lint job runs the same check automatically using `jidicula/clang-format-action@v4.14.0` with `clang-format-version: '19'` (`ghcr.io/jidicula/clang-format:19`).
 
 ## Submitting Changes
 
@@ -110,7 +118,7 @@ The CI lint job runs the same check automatically using `ghcr.io/jidicula/clang-
 
 1. **Create a branch** from `main`: `git checkout -b feat/my-change`
 2. **Make changes** with clear, atomic commits.
-3. **Format your code** with `clang-format -i --style=file`.
+3. **Format your code** with `clang-format` **19.x** (`clang-format-19 -i --style=file`).
 4. **Run tests** locally before submitting: `ctest --output-on-failure`
 5. **Push and open a Pull Request**.
 
@@ -139,7 +147,7 @@ chore: bump version to 0.1.0
 ### Pull Request Checklist
 
 - [ ] Tests pass (`ctest --output-on-failure`)
-- [ ] Code formatted (`clang-format --dry-run -Werror --style=file`)
+- [ ] Code formatted with `clang-format` 19 (`clang-format-19 --dry-run -Werror --style=file`)
 - [ ] New features include documentation
 - [ ] New code includes tests
 - [ ] Commit messages follow Conventional Commits
@@ -160,7 +168,7 @@ chore: bump version to 0.1.0
 | Enums | Same as struct types: `corm_err_t` |
 | Constants | `CORM_` prefix (e.g., `CORM_OK`, `CORM_ERR_NOMEM`) |
 
-The authoritative formatting source is `.clang-format` (BasedOnStyle: LLVM). Run `clang-format` on your changes before committing.
+The authoritative formatting source is `.clang-format` (BasedOnStyle: LLVM) enforced with **`clang-format` 19.x**. Run `clang-format-19` (or `ghcr.io/jidicula/clang-format:19`) on your changes before committing.
 
 ### File Layout & Size Limits
 

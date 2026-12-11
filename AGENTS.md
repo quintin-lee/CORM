@@ -28,6 +28,13 @@
 
 ## 2. 代码格式 (clang-format)
 
+- **指定版本**: **`clang-format` 19**（主版本必须为 `19.x`，与 `.github/workflows/ci.yml` 中 `jidicula/clang-format-action@v4.14.0` 的 `clang-format-version: '19'` 保持严格一致）
+  - **禁止**使用其他主版本（如 `clang-format` 20+ / 23）对仓库文件执行 `-i` 格式化：不同主版本在 `AlignConsecutiveDeclarations`、designated initializers、trailing comments 等规则上存在排版差异，会导致 CI `Format check` 失败。
+  - 若本机默认 `clang-format` 不是 19，优先使用 `clang-format-19`，或通过 CI 同款镜像运行：
+    ```bash
+    docker run --rm -v "$(pwd):/work" -w /work ghcr.io/jidicula/clang-format:19 clang-format --dry-run -Werror <file>
+    docker run --rm -v "$(pwd):/work" -w /work ghcr.io/jidicula/clang-format:19 clang-format -i <file>
+    ```
 - 配置文件: `.clang-format` (BasedOnStyle: LLVM)
 - 关键规则:
   - 缩进: 4 空格，不用 Tab
@@ -36,12 +43,12 @@
   - 指针对齐: 左对齐 (`PointerAlignment: Left`)
   - 连续声明对齐: 开启
   - 短块/短 if/短循环: 不允许单行
-- 提交前检查:
+- 提交前检查（确认 `clang-format-19 --version` 主版本为 19）:
   ```bash
-  clang-format --dry-run -Werror <file>
-  clang-format -i <file>        # 应用格式化
+  clang-format-19 --dry-run -Werror <file>
+  clang-format-19 -i <file>     # 应用格式化
   ```
-- CI 会自动检查格式，格式不通过会失败。
+- CI 会自动使用 `clang-format` 19 检查格式，格式不通过会失败。
 
 ## 3. 静态分析 (clang-tidy)
 
@@ -130,11 +137,11 @@ docs/               # 架构、驱动指南、RFC
 ## 11. 常用命令速查
 
 ```bash
-# 格式化检查
-clang-format --dry-run -Werror src/corm.c
+# 格式化检查（必须使用 clang-format 19.x，与 CI 一致）
+clang-format-19 --dry-run -Werror src/corm.c
 
-# 应用格式化
-clang-format -i src/corm.c
+# 应用格式化（必须使用 clang-format 19.x）
+clang-format-19 -i src/corm.c
 
 # 构建并测试
 cmake -B build -DCMAKE_BUILD_TYPE=Debug -DCORM_BUILD_TESTS=ON
