@@ -1,5 +1,7 @@
+#include "../src/cache/cache_internal.h"
 #include "../src/internal/corm_internal.h"
 #include "corm/corm_pub.h"
+#include "corm/expr.h"
 #include "corm/future.h"
 #include <assert.h>
 #include <limits.h>
@@ -2910,6 +2912,235 @@ test_sanitize_sql_edge_cases(void)
     printf("PASS\n");
 }
 
+static void
+test_cov_err_str_and_sanitize_comments(void)
+{
+    printf("  TEST: corm_err_str all codes & corm_sanitize_sql comment/escape paths ... ");
+    const corm_err_t all_codes[] = {
+        CORM_OK,          CORM_ERR_GENERIC,   CORM_ERR_NOMEM,
+        CORM_ERR_CONN,    CORM_ERR_AUTH,      CORM_ERR_RESET,
+        CORM_ERR_CLOSED,  CORM_ERR_DSN,       CORM_ERR_QUERY,
+        CORM_ERR_DUP,     CORM_ERR_NOTNULL,   CORM_ERR_CONSTRAINT,
+        CORM_ERR_TIMEOUT, CORM_ERR_NOTFOUND,  CORM_ERR_MISMATCH,
+        CORM_ERR_BACKEND, CORM_ERR_NOBACKEND, CORM_ERR_UNSUPPORTED,
+        CORM_ERR_TYPE,    CORM_ERR_NULL,      CORM_ERR_BOUNDS,
+        CORM_ERR_NESTED,  CORM_ERR_TX,        CORM_ERR_POOL,
+        CORM_ERR_LOCK,    CORM_ERR_BUSY,      CORM_ERR_DRIVER,
+        CORM_ERR_ABORTED,
+    };
+    for (size_t i = 0; i < sizeof(all_codes) / sizeof(all_codes[0]); i++) {
+        const char* s = corm_err_string(all_codes[i]);
+        assert(s != NULL && s[0] != '\0');
+        assert(strcmp(s, "Unknown error") != 0);
+    }
+    assert(strcmp(corm_err_string((corm_err_t)9999), "Unknown error") == 0);
+
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    cfg.sanitize_errors = true;
+    corm_t* db = NULL;
+    assert(corm_open_with_config("sqlite3://:memory:", cfg, &db) == CORM_OK);
+
+    /* Line comment, block comment, MySQL # comment, and backslash-escaped quotes */
+    assert(corm_exec(db,
+                     "SELECT * FROM no_such_tbl_c -- keep_line_comment\n"
+                     "/* keep_block_comment */ # keep_hash_comment\n"
+                     "WHERE a = 'sec\\'ret' AND b = \"dq\\\"secret\"") != CORM_OK);
+    const corm_error_t* err = corm_get_error(db);
+    assert(err && err->sql);
+    assert(strstr(err->sql, "-- keep_line_comment") != NULL);
+    assert(strstr(err->sql, "/* keep_block_comment */") != NULL);
+    assert(strstr(err->sql, "# keep_hash_comment") != NULL);
+    assert(strstr(err->sql, "sec\\'ret") == NULL);
+    assert(strstr(err->sql, "dq\\\"secret") == NULL);
+    assert(strstr(err->sql, "[REDACTED]") != NULL);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
+static void
+test_cov_query_validate_set_and_clauses(void)
+{
+    printf("  TEST: query_validate set/where/having/order edge cases ... ");
+
+    /* Valid SET expressions: assignments, arithmetic, quotes, escapes, comments */
+    assert(corm_is_valid_set_expr("age = age + ?, name = ?"));
+    assert(corm_is_valid_set_expr("name = 'o\\'brien' -- line comment\n, score = score * ?"));
+    assert(corm_is_valid_set_expr("/* blk */ score = score - ? # hash comment\n, a = \"x\""));
+    assert(corm_is_valid_set_expr("`col_a` = ?, col_b = (col_b + ?) / ?"));
+
+    /* Invalid SET expressions */
+    assert(!corm_is_valid_set_expr(NULL));
+    assert(!corm_is_valid_set_expr(""));
+    assert(!corm_is_valid_set_expr("a = 1; DROP TABLE users"));
+    assert(!corm_is_valid_set_expr("a = (SELECT 1 UNION SELECT 2)"));
+    assert(!corm_is_valid_set_expr("a = 'unterminated"));
+    assert(!corm_is_valid_set_expr("a = @bad_char"));
+
+    char long_ident[140];
+    memset(long_ident, 'a', 135);
+    long_ident[135] = '\0';
+    assert(!corm_is_valid_set_expr(long_ident));
+    assert(!corm_is_valid_join_clause(long_ident));
+    assert(!corm_is_valid_group_clause(long_ident));
+    assert(!corm_is_valid_having_clause(long_ident));
+    assert(!corm_is_valid_order_clause(long_ident));
+
+    /* JOIN / GROUP / HAVING comment and quote edge cases */
+    assert(corm_is_valid_join_clause(
+        "orders o ON o.user_id = u.id /* cmt */ AND o.kind = 'a\\'b' -- tail\n"));
+    assert(corm_is_valid_join_clause("orders o ON o.id = u.id # hash\n AND o.tag = \"x\""));
+    assert(!corm_is_valid_join_clause("orders o ON o.tag = 'unclosed"));
+    assert(!corm_is_valid_join_clause("orders o ON o.id = @bad"));
+
+    assert(corm_is_valid_group_clause("u.dept /* cmt */, u.role -- tail\n"));
+    assert(corm_is_valid_group_clause("u.dept # hash\n, 'a\\'b'"));
+    assert(!corm_is_valid_group_clause("u.dept, 'unclosed"));
+    assert(!corm_is_valid_group_clause("u.dept, @bad"));
+
+    assert(corm_is_valid_having_clause("COUNT(id) > ? /* cmt */ -- line\n"));
+    assert(corm_is_valid_having_clause("SUM(x) >= ? # hash\n AND MAX(y) = 'a\\'b'"));
+    assert(!corm_is_valid_having_clause("COUNT(id) > 'unclosed"));
+    assert(!corm_is_valid_having_clause("COUNT(id) > @bad"));
+
+    printf("PASS\n");
+}
+
+static void
+test_cov_cache_codec_expr_and_corrupt(void)
+{
+    printf("  TEST: cache_codec SHA-256 expr AST & corrupt wire decode ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    typedef struct {
+        int64_t id;
+        char    name[32];
+    } cc_item_t;
+    corm_field_t fields[] = {
+        CORM_FIELD(cc_item_t, id, CORM_INT64, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+        CORM_FIELD(cc_item_t, name, CORM_STRING, 0, NULL),
+    };
+    corm_model_t model = {
+        .table_name = "cc_items",
+        .struct_size = sizeof(cc_item_t),
+        .fields = fields,
+        .field_count = 2,
+        .primary_key = &fields[0],
+    };
+
+    const uint8_t blob_bytes[4] = {0xDE, 0xAD, 0xBE, 0xEF};
+    corm_value_t  in_vals[2] = {
+        {.type = CORM_INT64, .v.i = 10},
+        {.type = CORM_INT64, .v.i = 20},
+    };
+    corm_expr_t* e1 = corm_expr_and(
+        corm_expr_and(
+            corm_expr_eq(corm_expr_column("id"), corm_expr_int(1)),
+            corm_expr_and(corm_expr_gt(corm_expr_column("score"), corm_expr_double(3.5)),
+                          corm_expr_eq(corm_expr_column("active"), corm_expr_bool(true)))),
+        corm_expr_and(
+            corm_expr_and(corm_expr_eq(corm_expr_column("raw"), corm_expr_blob(blob_bytes, 4)),
+                          corm_expr_not(corm_expr_is_null(corm_expr_column("name")))),
+            corm_expr_and(corm_expr_in(corm_expr_column("id"), in_vals, 2),
+                          corm_expr_ne(corm_expr_column("tag"), corm_expr_null()))));
+
+    corm_value_t  pa = {.type = CORM_STRING, .v.s = "a"};
+    corm_value_t  pb = {.type = CORM_STRING, .v.s = "b"};
+    corm_query_t* q1 = corm_query_new(db, &model);
+    corm_query_where_expr(q1, e1);
+    corm_query_where(q1, "name = ?");
+    corm_query_bind(q1, pa);
+
+    char h1[65] = {0};
+    char h2[65] = {0};
+    assert(corm_cache_hash_query_sha256(db, q1, h1));
+    assert(strlen(h1) == 64);
+
+    /* Changing bound param changes SHA-256 key */
+    corm_query_t* q2 = corm_query_new(db, &model);
+    corm_query_where_expr(q2, corm_expr_clone(e1));
+    corm_query_where(q2, "name = ?");
+    corm_query_bind(q2, pb);
+    assert(corm_cache_hash_query_sha256(db, q2, h2));
+    assert(strcmp(h1, h2) != 0);
+
+    /* Deeply nested expression exceeding CORM_EXPR_MAX_DEPTH fails key hashing cleanly */
+    corm_expr_t* deep = corm_expr_eq(corm_expr_column("id"), corm_expr_int(1));
+    for (int i = 0; i < CORM_EXPR_MAX_DEPTH + 4; i++) {
+        deep = corm_expr_not(deep);
+    }
+    corm_query_t* q_deep = corm_query_new(db, &model);
+    q_deep->expr_where = deep;
+    char h_deep[65] = {0};
+    assert(!corm_cache_hash_query_sha256(db, q_deep, h_deep));
+
+    /* Wire codec round-trip with all value types + truncated/corrupted inputs */
+    corm_result_t* r = corm_result_new(7, 1);
+    assert(r != NULL);
+    r->column_names[0] = corm_strdup("c_null");
+    r->column_names[1] = corm_strdup("c_int");
+    r->column_names[2] = corm_strdup("c_dbl");
+    r->column_names[3] = corm_strdup("c_bool");
+    r->column_names[4] = corm_strdup("c_str");
+    r->column_names[5] = corm_strdup("c_blob");
+    r->column_names[6] = corm_strdup("c_dt");
+
+    corm_value_t* rv = r->rows[0];
+    rv[0].type = CORM_INT;
+    rv[0].is_null = true;
+    rv[1].type = CORM_INT64;
+    rv[1].v.i = 42;
+    rv[2].type = CORM_DOUBLE;
+    rv[2].v.f = 2.75;
+    rv[3].type = CORM_BOOL;
+    rv[3].v.b = true;
+    rv[4].type = CORM_STRING;
+    rv[4].v.s = corm_strdup("hello");
+    rv[5].type = CORM_BLOB;
+    rv[5].v.blob.data = corm_malloc(4);
+    memcpy(rv[5].v.blob.data, blob_bytes, 4);
+    rv[5].v.blob.len = 4;
+    rv[6].type = CORM_DATETIME;
+    rv[6].v.i = 1700000000;
+
+    uint8_t* wire = NULL;
+    size_t   wire_len = 0;
+    assert(corm_cache_result_encode(r, &wire, &wire_len));
+    assert(wire != NULL && wire_len > 16);
+
+    corm_result_t* decoded = NULL;
+    assert(corm_cache_result_decode(wire, wire_len, &decoded) == CORM_OK);
+    assert(decoded != NULL && decoded->row_count == 1 && decoded->column_count == 7);
+    assert(corm_result_is_null(decoded, 0, 0));
+    assert(corm_result_int(decoded, 0, 1) == 42);
+    assert(corm_result_double(decoded, 0, 2) == 2.75);
+    assert(corm_result_bool(decoded, 0, 3) == true);
+    assert(strcmp(corm_result_string(decoded, 0, 4), "hello") == 0);
+    corm_result_release(decoded);
+
+    /* Every truncated prefix of a valid wire buffer must fail cleanly without crash/leak */
+    for (size_t trunc = 0; trunc < wire_len; trunc++) {
+        corm_result_t* bad = NULL;
+        assert(corm_cache_result_decode(wire, trunc, &bad) != CORM_OK);
+        assert(bad == NULL);
+    }
+
+    /* Corrupted magic header */
+    wire[0] ^= 0xFF;
+    corm_result_t* bad_magic = NULL;
+    assert(corm_cache_result_decode(wire, wire_len, &bad_magic) != CORM_OK);
+    assert(bad_magic == NULL);
+
+    corm_free(wire);
+    corm_result_release(r);
+    corm_query_free(q_deep);
+    corm_query_free(q2);
+    corm_query_free(q1);
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -2970,6 +3201,9 @@ main(void)
     test_prod09_pg_conninfo_and_locale_floats();
     test_prod11_err_mapping_and_isolation();
     test_sanitize_sql_edge_cases();
+    test_cov_err_str_and_sanitize_comments();
+    test_cov_query_validate_set_and_clauses();
+    test_cov_cache_codec_expr_and_corrupt();
 
     printf("All security tests passed!\n");
     return 0;

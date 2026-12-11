@@ -1,4 +1,5 @@
 #include "corm/corm_pub.h"
+#include "corm/expr.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -362,6 +363,100 @@ test_where_in_postgres_placeholders(void)
     PASS();
 }
 
+static void
+test_expr_ast_all_ops_clone_and_dialects(void)
+{
+    TEST("corm_expr AST all ops, clone, bind_params, and multi-dialect rendering");
+    corm_t* db = open_test_db();
+
+    typedef struct {
+        int  id;
+        char name[32];
+    } expr_row_t;
+    corm_field_t fields[2] = {
+        CORM_FIELD(expr_row_t, id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+        CORM_FIELD(expr_row_t, name, CORM_STRING, 0, NULL),
+    };
+    corm_model_t m = {.table_name = "expr_items",
+                      .struct_size = sizeof(expr_row_t),
+                      .fields = fields,
+                      .field_count = 2,
+                      .primary_key = &fields[0]};
+
+    const uint8_t raw_blob[3] = {1, 2, 3};
+    corm_value_t  in_vals[2] = {
+        {.type = CORM_INT, .v.i = 7},
+        {.type = CORM_INT, .v.i = 9},
+    };
+    corm_expr_t* left_a = corm_expr_and(corm_expr_ne(corm_expr_column("id"), corm_expr_int(1)),
+                                        corm_expr_gt(corm_expr_column("age"), corm_expr_int(18)));
+    corm_expr_t* left_b =
+        corm_expr_and(corm_expr_ge(corm_expr_column("score"), corm_expr_double(1.5)),
+                      corm_expr_and(corm_expr_lt(corm_expr_column("rank"), corm_expr_int(10)),
+                                    corm_expr_le(corm_expr_column("tier"), corm_expr_int(3))));
+    corm_expr_t* right_a =
+        corm_expr_and(corm_expr_like(corm_expr_column("name"), corm_expr_text("al%")),
+                      corm_expr_in(corm_expr_column("id"), in_vals, 2));
+    corm_expr_t* right_b1 = corm_expr_and(corm_expr_not(corm_expr_is_null(corm_expr_column("bio"))),
+                                          corm_expr_is_not_null(corm_expr_column("email")));
+    corm_expr_t* right_b2 =
+        corm_expr_and(corm_expr_eq(corm_expr_column("flag"), corm_expr_bool(false)),
+                      corm_expr_eq(corm_expr_column("bin"), corm_expr_blob(raw_blob, 3)));
+    corm_expr_t* tree = corm_expr_or(corm_expr_and(left_a, left_b),
+                                     corm_expr_and(right_a, corm_expr_and(right_b1, right_b2)));
+    assert(tree != NULL);
+
+    /* Deep clone produces identical SQL and independent ownership */
+    corm_expr_t* cloned = corm_expr_clone(tree);
+    assert(cloned != NULL);
+    assert(corm_expr_clone(NULL) == NULL);
+
+    const corm_backend_type_t dialects[] = {
+        CORM_BACKEND_SQLITE,
+        CORM_BACKEND_MYSQL,
+        CORM_BACKEND_POSTGRES,
+        CORM_BACKEND_ORACLE,
+    };
+    for (size_t i = 0; i < sizeof(dialects) / sizeof(dialects[0]); i++) {
+        corm_strbuf_t sb1;
+        corm_strbuf_t sb2;
+        corm_strbuf_init(&sb1);
+        corm_strbuf_init(&sb2);
+        int idx1 = 0;
+        int idx2 = 0;
+        assert(corm_expr_render(tree, &sb1, dialects[i], &idx1) == CORM_OK);
+        assert(corm_expr_render(cloned, &sb2, dialects[i], &idx2) == CORM_OK);
+        assert(strcmp(corm_strbuf_cstr(&sb1), corm_strbuf_cstr(&sb2)) == 0);
+        assert(idx1 == idx2 && idx1 > 0);
+        if (dialects[i] == CORM_BACKEND_POSTGRES) {
+            assert(strstr(corm_strbuf_cstr(&sb1), "$1") != NULL);
+        } else if (dialects[i] == CORM_BACKEND_ORACLE) {
+            assert(strstr(corm_strbuf_cstr(&sb1), ":1") != NULL);
+        } else {
+            assert(strstr(corm_strbuf_cstr(&sb1), "?") != NULL);
+        }
+        corm_strbuf_free(&sb1);
+        corm_strbuf_free(&sb2);
+    }
+
+    /* Bind params into query */
+    corm_query_t* q = corm_query_new(db, &m);
+    assert(corm_expr_bind_params(cloned, q) > 0);
+    corm_query_free(q);
+
+    /* Null / empty guards */
+    assert(corm_expr_column(NULL) == NULL);
+    corm_expr_t* null_txt = corm_expr_text(NULL);
+    assert(null_txt != NULL && null_txt->data.lit.value.is_null);
+    corm_expr_free(null_txt);
+    assert(corm_expr_in(NULL, NULL, 0) == NULL);
+
+    corm_expr_free(cloned);
+    corm_expr_free(tree);
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -381,6 +476,7 @@ main(void)
     test_null_helpers_invalid_identifier();
     test_where_in_live_sqlite();
     test_where_in_postgres_placeholders();
+    test_expr_ast_all_ops_clone_and_dialects();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
