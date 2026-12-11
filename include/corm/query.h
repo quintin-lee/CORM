@@ -105,6 +105,13 @@ extern corm_query_t* corm_query_select(corm_query_t* q, const char* columns);
 /** Add a WHERE condition. Use ? placeholders and corm_query_bind() for values.
  */
 extern corm_query_t* corm_query_where(corm_query_t* q, const char* condition);
+/** Append a WHERE condition and bind @p count values in order.
+ *  Equivalent to corm_query_where(q, condition) followed by one
+ *  corm_query_bind() call per parameter. Values are deep-copied. */
+extern corm_query_t* corm_query_where_params(corm_query_t*       q,
+                                             const char*         condition,
+                                             const corm_value_t* params,
+                                             int                 count);
 /** Add an OR WHERE condition. */
 extern corm_query_t* corm_query_or_where(corm_query_t* q, const char* condition);
 /** Add a WHERE condition built from an expression tree (auto-binds params).
