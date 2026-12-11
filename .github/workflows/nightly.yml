@@ -75,7 +75,7 @@ jobs:
           # package cannot abort libaio installation.
           sudo apt-get install -y -qq libaio1t64 || sudo apt-get install -y -qq libaio1
           sudo apt-get install -y -qq libnsl2 || true
-          if ! ldconfig -p | grep -q 'libaio\.so\.1 '; then
+          if ! grep -q 'libaio\.so\.1 ' <<<"$(ldconfig -p)"; then
             AIO_LIB=$(find /usr/lib /lib -name 'libaio.so.1t64*' 2>/dev/null | head -n 1 || true)
             if [ -n "$AIO_LIB" ]; then
               sudo ln -sf "$AIO_LIB" "$(dirname "$AIO_LIB")/libaio.so.1"
@@ -86,8 +86,9 @@ jobs:
           sudo mkdir -p /opt/oracle
           sudo unzip -oq /tmp/ic.zip -d /opt/oracle
           IC_DIR=$(echo /opt/oracle/instantclient_*)
-          if LD_LIBRARY_PATH="$IC_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$IC_DIR/libclntsh.so" | grep -q 'not found'; then
-            LD_LIBRARY_PATH="$IC_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$IC_DIR/libclntsh.so" | grep 'not found'
+          LDD_OUT=$(LD_LIBRARY_PATH="$IC_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$IC_DIR/libclntsh.so")
+          if grep -q 'not found' <<<"$LDD_OUT"; then
+            grep 'not found' <<<"$LDD_OUT"
             exit 1
           fi
           echo "LD_LIBRARY_PATH=$IC_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
@@ -147,12 +148,12 @@ jobs:
                 gvenzl/oracle-free:23-slim
               for i in $(seq 1 150); do
                 if timeout 1 bash -c '</dev/tcp/127.0.0.1/1521' 2>/dev/null && \
-                   docker logs corm-soak-db 2>/dev/null | grep -q 'DATABASE IS READY TO USE'; then
+                   grep -q 'DATABASE IS READY TO USE' <<<"$(docker logs corm-soak-db 2>&1 || true)"; then
                   break
                 fi
                 sleep 2
               done
-              docker logs corm-soak-db 2>/dev/null | grep -q 'DATABASE IS READY TO USE'
+              grep -q 'DATABASE IS READY TO USE' <<<"$(docker logs corm-soak-db 2>&1)"
               ;;
           esac
 
