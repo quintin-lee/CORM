@@ -301,6 +301,7 @@ corm_query_reset(corm_query_t* q)
     q->unscoped = false;
     q->no_cache = false;
     q->lock_mode = CORM_LOCK_NONE;
+    q->table_override[0] = '\0';
     q->preload_rel[0] = '\0';
     for (int i = 0; i < q->param_count; i++) {
         corm_param_free(&q->params[i]);
@@ -774,6 +775,39 @@ corm_query_no_cache(corm_query_t* q)
     }
     q->no_cache = true;
     return q;
+}
+
+corm_query_t*
+corm_query_table(corm_query_t* q, const char* table_name)
+{
+    if (!q) {
+        return NULL;
+    }
+    if (!table_name || !table_name[0]) {
+        query_set_err(q, CORM_ERR_NULL);
+        return q;
+    }
+    size_t len = strlen(table_name);
+    if (len >= sizeof(q->table_override) || !corm_is_simple_identifier(table_name)) {
+        query_set_err(q, CORM_ERR_TYPE);
+        return q;
+    }
+    memcpy(q->table_override, table_name, len + 1);
+    return q;
+}
+
+corm_query_t*
+corm_query_scope(corm_query_t* q, corm_scope_fn fn, void* ctx)
+{
+    if (!q) {
+        return NULL;
+    }
+    if (!fn) {
+        query_set_err(q, CORM_ERR_NULL);
+        return q;
+    }
+    corm_query_t* res = fn(q, ctx);
+    return res ? res : q;
 }
 
 corm_query_t*

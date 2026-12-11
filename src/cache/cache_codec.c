@@ -669,7 +669,7 @@ corm_cache_hash_query_sha256(const corm_t* db, const corm_query_t* q, char out_h
     }
     uint32_t bt = (db && db->backend) ? (uint32_t)db->backend->type : 0xFFFFFFFFu;
     sha256_update(&ctx, &bt, sizeof(bt));
-    sha256_str(&ctx, q->model ? q->model->table_name : NULL);
+    sha256_str(&ctx, corm_query_effective_table(q));
     uint32_t op = (uint32_t)q->op;
     sha256_update(&ctx, &op, sizeof(op));
     uint8_t flags = (uint8_t)((q->distinct ? 1 : 0) | (q->unscoped ? 2 : 0));

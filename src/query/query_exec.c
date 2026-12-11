@@ -288,7 +288,7 @@ corm_create(corm_query_t* q, void* record, int64_t* insert_id)
         if (q->model->after_create) {
             q->model->after_create(q->db, record);
         }
-        corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
+        corm_err_t inv_err = corm_cache_on_table_write(q->db, corm_query_effective_table(q));
         if (inv_err != CORM_OK) {
             corm_record_op_result(q->db, inv_err, NULL, 0);
             return inv_err;
@@ -345,7 +345,7 @@ corm_update_internal(corm_query_t* q, int* affected, void* record)
             q->model->after_update(q->db, record);
         }
         if (q && q->model) {
-            corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
+            corm_err_t inv_err = corm_cache_on_table_write(q->db, corm_query_effective_table(q));
             if (inv_err != CORM_OK) {
                 corm_record_op_result(q->db, inv_err, NULL, 0);
                 return inv_err;
@@ -432,7 +432,7 @@ apply_soft_delete(corm_query_t* q, void* record, bool* applied, int* out_affecte
         if (q->model->after_delete) {
             q->model->after_delete(q->db, record);
         }
-        corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
+        corm_err_t inv_err = corm_cache_on_table_write(q->db, corm_query_effective_table(q));
         if (inv_err != CORM_OK) {
             corm_record_op_result(q->db, inv_err, NULL, 0);
             return inv_err;
@@ -454,7 +454,7 @@ finalize_write_op(corm_query_t* q, void* record, int got_affected, int* out_affe
         q->model->after_delete(q->db, record);
     }
     if (q && q->model) {
-        corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
+        corm_err_t inv_err = corm_cache_on_table_write(q->db, corm_query_effective_table(q));
         if (inv_err != CORM_OK) {
             corm_record_op_result(q->db, inv_err, NULL, 0);
             return inv_err;

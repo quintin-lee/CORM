@@ -576,7 +576,7 @@ corm_mongo_find_query(corm_t* db, const struct corm_query* q, struct corm_result
     if (q->lock_mode != CORM_LOCK_NONE) {
         return CORM_ERR_UNSUPPORTED;
     }
-    if (!corm_is_simple_identifier(q->model->table_name)) {
+    if (!corm_is_simple_identifier(corm_query_effective_table(q))) {
         return CORM_ERR_TYPE;
     }
     for (int i = 0; i < q->order_count; i++) {
@@ -604,7 +604,7 @@ corm_mongo_find_query(corm_t* db, const struct corm_query* q, struct corm_result
     }
 
     mongoc_collection_t* coll =
-        mongoc_client_get_collection(mc->client, mc->db_name, q->model->table_name);
+        mongoc_client_get_collection(mc->client, mc->db_name, corm_query_effective_table(q));
     mongoc_cursor_t* cursor = mongoc_collection_find_with_opts(coll, &filter, &opts, NULL);
     bson_destroy(&opts);
     bson_destroy(&filter);
@@ -678,7 +678,7 @@ corm_mongo_update_query(corm_t* db, const struct corm_query* q, int* out_affecte
      * mongo_open() already bounds write operations. */
 
     mongoc_collection_t* coll =
-        mongoc_client_get_collection(mc->client, mc->db_name, q->model->table_name);
+        mongoc_client_get_collection(mc->client, mc->db_name, corm_query_effective_table(q));
     bson_t       reply;
     bson_error_t merr;
     bool         ok = mongoc_collection_update_many(coll, &filter, &update, &opts, &reply, &merr);
@@ -716,7 +716,7 @@ corm_mongo_delete_query(corm_t* db, const struct corm_query* q, int* out_affecte
     if (!mc || !mc->client || !q || !q->model) {
         return CORM_ERR_NULL;
     }
-    if (!corm_is_simple_identifier(q->model->table_name)) {
+    if (!corm_is_simple_identifier(corm_query_effective_table(q))) {
         return CORM_ERR_TYPE;
     }
 
@@ -738,7 +738,7 @@ corm_mongo_delete_query(corm_t* db, const struct corm_query* q, int* out_affecte
      * (socketTimeoutMS in mongo_open() already bounds write operations). */
 
     mongoc_collection_t* coll =
-        mongoc_client_get_collection(mc->client, mc->db_name, q->model->table_name);
+        mongoc_client_get_collection(mc->client, mc->db_name, corm_query_effective_table(q));
     bson_t       reply;
     bson_error_t merr;
     bool         ok = mongoc_collection_delete_many(coll, &filter, &opts, &reply, &merr);
@@ -860,7 +860,7 @@ corm_mongo_aggregate_query(corm_t*                  db,
     if (!mc || !mc->client || !q || !q->model || !out_val) {
         return CORM_ERR_NULL;
     }
-    if (!corm_is_simple_identifier(q->model->table_name)) {
+    if (!corm_is_simple_identifier(corm_query_effective_table(q))) {
         return CORM_ERR_TYPE;
     }
     memset(out_val, 0, sizeof(*out_val));
@@ -881,7 +881,7 @@ corm_mongo_aggregate_query(corm_t*                  db,
     }
 
     mongoc_collection_t* coll =
-        mongoc_client_get_collection(mc->client, mc->db_name, q->model->table_name);
+        mongoc_client_get_collection(mc->client, mc->db_name, corm_query_effective_table(q));
 
     if (op == CORM_AGG_COUNT) {
         bson_error_t merr;

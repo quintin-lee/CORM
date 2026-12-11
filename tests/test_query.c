@@ -771,6 +771,106 @@ test_row_level_locking(void)
     PASS();
 }
 
+typedef struct {
+    int limit;
+    int offset;
+} test_page_ctx_t;
+
+static corm_query_t*
+scope_min_age(corm_query_t* q, void* ctx)
+{
+    int min_age = *(int*)ctx;
+    corm_query_where(q, "age >= ?");
+    corm_value_t v = {.type = CORM_INT, .v.i = min_age};
+    corm_query_bind(q, v);
+    return q;
+}
+
+static corm_query_t*
+scope_paginate(corm_query_t* q, void* ctx)
+{
+    test_page_ctx_t* p = (test_page_ctx_t*)ctx;
+    return corm_query_offset(corm_query_limit(q, p->limit), p->offset);
+}
+
+static void
+test_table_override_and_scopes(void)
+{
+    TEST("dynamic table override (corm_query_table) and reusable scopes (corm_query_scope)");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db,
+                     "CREATE TABLE users_2026_01 (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, "
+                     "age INTEGER)") == CORM_OK);
+    assert(corm_exec(db,
+                     "CREATE TABLE users_2026_02 (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, "
+                     "age INTEGER)") == CORM_OK);
+
+    /* Attach memory cache to verify per-shard cache isolation & invalidation */
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+    corm_cache_config_t ccfg = CORM_CACHE_DEFAULT_CONFIG;
+    assert(corm_attach_cache(db, cache, ccfg) == CORM_OK);
+
+    /* Insert into shard 01 and shard 02 using the same model */
+    test_user_t u1 = {.name = "alice", .age = 25};
+    test_user_t u2 = {.name = "bob", .age = 35};
+    test_user_t u3 = {.name = "carol", .age = 40};
+
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    int64_t       id = 0;
+    corm_query_table(q, "users_2026_01");
+    assert(corm_create(q, &u1, &id) == CORM_OK);
+    corm_query_reset(q);
+    corm_query_table(q, "users_2026_01");
+    assert(corm_create(q, &u2, &id) == CORM_OK);
+    corm_query_reset(q);
+    corm_query_table(q, "users_2026_02");
+    assert(corm_create(q, &u3, &id) == CORM_OK);
+
+    /* Query shard 01 with chained scopes */
+    int             min_age = 30;
+    test_page_ctx_t page = {.limit = 10, .offset = 0};
+    corm_query_reset(q);
+    corm_query_table(q, "users_2026_01");
+    corm_query_scope(q, scope_min_age, &min_age);
+    corm_query_scope(q, scope_paginate, &page);
+    corm_result_t* r1 = NULL;
+    assert(corm_find(q, &r1) == CORM_OK && r1 != NULL);
+    assert(corm_result_row_count(r1) == 1);
+    assert(strcmp(corm_result_string(r1, 0, 1), "bob") == 0);
+    corm_result_release(r1);
+
+    /* Query shard 02 — must not collide with shard 01 cache */
+    corm_query_reset(q);
+    corm_query_table(q, "users_2026_02");
+    corm_result_t* r2 = NULL;
+    assert(corm_find(q, &r2) == CORM_OK && r2 != NULL);
+    assert(corm_result_row_count(r2) == 1);
+    assert(strcmp(corm_result_string(r2, 0, 1), "carol") == 0);
+    corm_result_release(r2);
+
+    /* SQL injection in table override fails closed */
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    corm_query_reset(q);
+    corm_query_table(q, "users; DROP TABLE users_2026_01");
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_ERR_TYPE);
+
+    /* NULL scope fn fails closed */
+    corm_query_reset(q);
+    corm_query_scope(q, NULL, NULL);
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_ERR_NULL);
+
+    corm_strbuf_free(&sql);
+    corm_query_free(q);
+    corm_detach_cache(db);
+    corm_cache_close(cache);
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -795,6 +895,7 @@ main(void)
     test_where_params();
     test_prod13_query_builder_and_conversions();
     test_row_level_locking();
+    test_table_override_and_scopes();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

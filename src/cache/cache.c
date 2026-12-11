@@ -424,7 +424,7 @@ build_query_cache_key_with(const corm_t*       db,
         }
     } else {
         corm_err_t verr =
-            read_table_version(c, prefix, q->model->table_name, ver_str, sizeof(ver_str));
+            read_table_version(c, prefix, corm_query_effective_table(q), ver_str, sizeof(ver_str));
         if (verr != CORM_OK) {
             return verr;
         }
@@ -441,8 +441,8 @@ build_query_cache_key_with(const corm_t*       db,
     if (!corm_cache_hash_query_sha256(db, q, qhex)) {
         return CORM_ERR_BOUNDS;
     }
-    int n =
-        snprintf(key_buf, key_bufsz, "%s:q:%s:v%s:%s", prefix, q->model->table_name, ver_str, qhex);
+    int n = snprintf(
+        key_buf, key_bufsz, "%s:q:%s:v%s:%s", prefix, corm_query_effective_table(q), ver_str, qhex);
     if (n < 0 || (size_t)n >= key_bufsz) {
         return CORM_ERR_BOUNDS;
     }
@@ -647,7 +647,8 @@ corm_cache_query_get(
             corm_set_error(db,
                            err,
                            "Cache query key build failed for table '%s'",
-                           q->model ? q->model->table_name : "unknown");
+                           corm_query_effective_table(q) ? corm_query_effective_table(q)
+                                                         : "unknown");
         }
         return fail_open ? CORM_ERR_NOTFOUND : err;
     }
@@ -665,7 +666,8 @@ corm_cache_query_get(
             corm_set_error(db,
                            err,
                            "Cache get failed for table '%s'",
-                           q->model ? q->model->table_name : "unknown");
+                           corm_query_effective_table(q) ? corm_query_effective_table(q)
+                                                         : "unknown");
         }
         return fail_open ? CORM_ERR_NOTFOUND : err;
     }
@@ -707,7 +709,8 @@ corm_cache_query_put(corm_t*              db,
     /* Re-verify version matches pre-query snapshot so a concurrent write
      * invalidation between query read and cache put never poisons the new version. */
     char cur_ver[32];
-    if (read_table_version(c, prefix, q->model->table_name, cur_ver, sizeof(cur_ver)) != CORM_OK ||
+    if (read_table_version(c, prefix, corm_query_effective_table(q), cur_ver, sizeof(cur_ver)) !=
+            CORM_OK ||
         strcmp(cur_ver, ver_snapshot) != 0) {
         cache_release(c);
         return;

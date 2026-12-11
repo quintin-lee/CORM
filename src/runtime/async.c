@@ -232,8 +232,8 @@ corm_future_worker(void* arg)
 
     if (err == CORM_OK &&
         (q->op == CORM_OP_INSERT || q->op == CORM_OP_UPDATE || q->op == CORM_OP_DELETE) &&
-        q->model && q->model->table_name) {
-        corm_err_t inv_err = corm_cache_on_table_write(q->db, q->model->table_name);
+        corm_query_effective_table(q) != NULL) {
+        corm_err_t inv_err = corm_cache_on_table_write(q->db, corm_query_effective_table(q));
         if (inv_err != CORM_OK) {
             err = inv_err;
         }
@@ -373,6 +373,7 @@ async_clone_query(corm_future_t* f, const corm_query_t* src)
     qc->lock_mode = src->lock_mode;
     qc->build_err = src->build_err;
     qc->expr_bound_count = src->expr_bound_count;
+    memcpy(qc->table_override, src->table_override, sizeof(qc->table_override));
     memcpy(qc->preload_rel, src->preload_rel, sizeof(qc->preload_rel));
 
     qc->expr_where = corm_expr_clone(src->expr_where);

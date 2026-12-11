@@ -360,7 +360,7 @@ build_select_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
         SQL_TRY(corm_strbuf_append(sql, "*"));
     }
     SQL_TRY(corm_strbuf_append(sql, " FROM "));
-    SQL_TRY(qident(sql, bt, q->model->table_name));
+    SQL_TRY(qident(sql, bt, corm_query_effective_table(q)));
     if (q->joins.len > 0) {
         SQL_TRY(corm_strbuf_appendf(sql, " %s", corm_strbuf_cstr(&q->joins)));
     }
@@ -497,7 +497,7 @@ static corm_err_t
 build_oracle_merge_sql(corm_query_t* q, corm_strbuf_t* sql, const char* cols, const char* action)
 {
     SQL_TRY(corm_strbuf_append(sql, "MERGE INTO "));
-    SQL_TRY(qident(sql, CORM_BACKEND_ORACLE, q->model->table_name));
+    SQL_TRY(qident(sql, CORM_BACKEND_ORACLE, corm_query_effective_table(q)));
     SQL_TRY(corm_strbuf_append(sql, " tgt USING (SELECT "));
 
     char ph_buf[16];
@@ -574,7 +574,7 @@ build_insert_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
     }
 
     SQL_TRY(corm_strbuf_append(sql, "INSERT INTO "));
-    SQL_TRY(qident(sql, bt, q->model->table_name));
+    SQL_TRY(qident(sql, bt, corm_query_effective_table(q)));
     SQL_TRY(corm_strbuf_append(sql, " ("));
     int count = 0;
     for (int i = 0; i < q->model->field_count; i++) {
@@ -674,7 +674,7 @@ static corm_err_t
 build_update_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 {
     SQL_TRY(corm_strbuf_append(sql, "UPDATE "));
-    SQL_TRY(qident(sql, bt, q->model->table_name));
+    SQL_TRY(qident(sql, bt, corm_query_effective_table(q)));
     SQL_TRY(corm_strbuf_append(sql, " SET "));
     if (q->set_clause.len > 0) {
         SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->set_clause), 0));
@@ -736,7 +736,7 @@ static corm_err_t
 build_delete_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 {
     SQL_TRY(corm_strbuf_append(sql, "DELETE FROM "));
-    SQL_TRY(qident(sql, bt, q->model->table_name));
+    SQL_TRY(qident(sql, bt, corm_query_effective_table(q)));
     int del_pi = 0;
     SQL_TRY(build_where_clause(q, sql, bt, NULL, &del_pi));
     if (q->returning.len > 0) {

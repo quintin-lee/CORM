@@ -65,6 +65,7 @@ struct corm_query {
     bool             distinct;               /**< Enable DISTINCT for SELECT queries */
     bool             no_cache;               /**< Bypass query cache for this query when true */
     corm_lock_mode_t lock_mode;              /**< Row-level lock mode for SELECT (default NONE) */
+    char             table_override[64];     /**< Optional dynamic table override (empty = model) */
     char             preload_rel[64];        /**< Target relation table name for eager preloading */
 
     /* ── Structured metadata for non-SQL backends ── */
@@ -103,6 +104,29 @@ extern corm_query_t* corm_query_unscoped(corm_query_t* q);
 
 /** Bypass attached read cache for this query. */
 extern corm_query_t* corm_query_no_cache(corm_query_t* q);
+
+/** Reusable query modifier callback for corm_query_scope(). */
+typedef corm_query_t* (*corm_scope_fn)(corm_query_t* q, void* ctx);
+
+/** Return the effective table name for a query (table_override if set, else model->table_name). */
+static inline const char*
+corm_query_effective_table(const corm_query_t* q)
+{
+    if (!q) {
+        return NULL;
+    }
+    if (q->table_override[0] != '\0') {
+        return q->table_override;
+    }
+    return q->model ? q->model->table_name : NULL;
+}
+
+/** Override target table name for this query (e.g. time-sharded tables).
+ *  Name must be a valid simple SQL identifier; invalid names fail closed at build time. */
+extern corm_query_t* corm_query_table(corm_query_t* q, const char* table_name);
+
+/** Apply a reusable scope callback to this query (supports chaining). */
+extern corm_query_t* corm_query_scope(corm_query_t* q, corm_scope_fn fn, void* ctx);
 
 /** Set row-level lock mode (FOR UPDATE / FOR SHARE / NOWAIT / SKIP LOCKED).
  *  Locking queries automatically bypass the read cache. */
