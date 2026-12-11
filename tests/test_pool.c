@@ -431,7 +431,11 @@ test_prod20_pool_monotonic_waiters_tail_evict_and_long_dsn(void)
     cfg.timeout_ms = 5000;
     corm_pool_t* pool = NULL;
     assert(corm_pool_create(long_dsn, cfg, &pool) == CORM_OK);
+#if !defined(__APPLE__) && !defined(_WIN32)
     assert(pool->cond_monotonic);
+#else
+    assert(!pool->cond_monotonic);
+#endif
 
     /* 2. Waiters stat reflects blocked acquirer */
     corm_t* db1 = NULL;
