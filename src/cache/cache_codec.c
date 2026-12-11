@@ -452,6 +452,14 @@ sha256_expr(corm_sha256_ctx_t* ctx, const corm_expr_t* e, int depth)
             sha256_value(ctx, &e->data.list.items[i]);
         }
         break;
+    case CORM_EXPR_SUBQUERY:
+    case CORM_EXPR_EXISTS:
+        sha256_str(ctx, e->data.subq.sql);
+        sha256_update(ctx, &e->data.subq.param_count, sizeof(e->data.subq.param_count));
+        for (int i = 0; i < e->data.subq.param_count; i++) {
+            sha256_value(ctx, &e->data.subq.params[i]);
+        }
+        break;
     }
     return true;
 }
@@ -699,6 +707,23 @@ corm_cache_hash_query_sha256(const corm_t* db, const corm_query_t* q, char out_h
     for (int i = 0; i < q->param_count; i++) {
         sha256_value(&ctx, &q->params[i]);
     }
+    /* CTEs are part of the cache key (they change the query semantics) */
+    sha256_update(&ctx, &q->cte_count, sizeof(q->cte_count));
+    for (int i = 0; i < q->cte_count; i++) {
+        sha256_str(&ctx, q->ctes[i].name);
+        sha256_str(&ctx, q->ctes[i].sql);
+        uint8_t rec = q->ctes[i].recursive ? 1 : 0;
+        sha256_update(&ctx, &rec, 1);
+        sha256_update(&ctx, &q->ctes[i].param_count, sizeof(q->ctes[i].param_count));
+        for (int j = 0; j < q->ctes[i].param_count; j++) {
+            sha256_value(&ctx, &q->ctes[i].params[j]);
+        }
+    }
+    /* Lock mode must be part of the key (locked reads must never share cache) */
+    uint32_t lm = (uint32_t)q->lock_mode;
+    sha256_update(&ctx, &lm, sizeof(lm));
+    /* Table override must be part of the key */
+    sha256_str(&ctx, q->table_override[0] ? q->table_override : "");
 
     uint8_t digest[32];
     sha256_final(&ctx, digest);
