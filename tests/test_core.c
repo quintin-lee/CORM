@@ -1,4 +1,5 @@
 #include "corm/corm_pub.h"
+#include "internal/corm_internal.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -230,6 +231,24 @@ test_close_ptr_idempotent(void)
 
     /* NULL 指针参数同样安全 */
     assert(corm_close_ptr(NULL) == CORM_OK);
+    PASS();
+}
+
+static void
+test_close_reentry_guard(void)
+{
+    TEST("corm_close refuses re-entry while closing");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(db != NULL);
+
+    /* Simulate an in-progress close: the guard must refuse the second entry. */
+    db->closing = 1;
+    assert(corm_close(db) == CORM_ERR_CLOSED);
+    db->closing = 0;
+
+    /* Once the closing flag is cleared, a normal close still succeeds. */
+    assert(corm_close(db) == CORM_OK);
     PASS();
 }
 
@@ -679,6 +698,7 @@ main(void)
     test_custom_allocator();
     test_custom_allocator_backend();
     test_close_ptr_idempotent();
+    test_close_reentry_guard();
     test_tx_nested_transaction();
     test_tx_nested_rollback();
     test_tx_nested_savepoint();

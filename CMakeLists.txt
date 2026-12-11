@@ -403,6 +403,7 @@ if(CORM_BUILD_TESTS)
     if(CORM_WITH_SQLITE3 AND SQLITE3_FOUND)
         add_executable(test_core tests/test_core.c)
         target_link_libraries(test_core corm ${CORM_EXTRA_LIBS})
+        target_include_directories(test_core PRIVATE src)
         add_test(NAME test_core COMMAND test_core)
 
         add_executable(test_model tests/test_model.c)
