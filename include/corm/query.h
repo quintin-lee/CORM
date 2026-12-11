@@ -49,6 +49,15 @@ typedef struct corm_preload_spec {
     void*         scope_ctx; /**< Opaque context pointer passed to scope */
 } corm_preload_spec_t;
 
+/** CTE entry snapshot (owned SQL + params). */
+typedef struct corm_cte_entry {
+    char*         name;   /**< CTE name (owned) */
+    char*         sql;    /**< Rendered subquery SQL (owned) */
+    corm_value_t* params; /**< Deep-copied params (owned) */
+    int           param_count;
+    bool          recursive;
+} corm_cte_entry_t;
+
 /** Row-level locking mode for SELECT queries (FOR UPDATE / FOR SHARE). */
 typedef enum {
     CORM_LOCK_NONE = 0,           /**< No row-level lock clause */
@@ -81,6 +90,10 @@ struct corm_query {
     char                 preload_rel[64];    /**< First preload relation name (legacy alias) */
     corm_preload_spec_t* preloads;           /**< Dynamic list of preload specifications */
     int                  preload_count, preload_cap; /**< Number / capacity of preload specs */
+
+    /* ── CTE (WITH clause) ── */
+    corm_cte_entry_t* ctes;               /**< Array of CTE entries (owned) */
+    int               cte_count, cte_cap; /**< Number / capacity of CTE entries */
 
     /* ── Structured metadata for non-SQL backends ── */
     corm_set_item_t*   set_items;
@@ -138,6 +151,16 @@ extern corm_query_t* corm_query_table(corm_query_t* q, const char* table_name);
 
 /** Apply a reusable scope callback to this query (supports chaining). */
 extern corm_query_t* corm_query_scope(corm_query_t* q, corm_scope_fn fn, void* ctx);
+
+/** CTE: WITH <name> AS (<subquery snapshot>) — prepends a non-recursive CTE to SELECTs.
+ *  The subquery is snapshotted at call time; caller may free it afterwards.
+ *  CTE name must be a valid simple identifier. */
+extern corm_query_t*
+corm_query_with(corm_query_t* q, const char* cte_name, const corm_query_t* sub);
+
+/** Recursive CTE: WITH RECURSIVE <name> AS (<subquery snapshot>). */
+extern corm_query_t*
+corm_query_with_recursive(corm_query_t* q, const char* cte_name, const corm_query_t* sub);
 
 /** Set row-level lock mode (FOR UPDATE / FOR SHARE / NOWAIT / SKIP LOCKED).
  *  Locking queries automatically bypass the read cache. */

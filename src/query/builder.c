@@ -19,6 +19,17 @@ qident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name)
     return corm_append_quoted_ident(sql, bt, name);
 }
 
+/* Total number of bound params contributed by all CTEs. */
+static int
+corm_query_cte_param_count(const corm_query_t* q)
+{
+    int n = 0;
+    for (int i = 0; i < q->cte_count; i++) {
+        n += q->ctes[i].param_count;
+    }
+    return n;
+}
+
 static bool
 is_ident_char_or_digit(char c)
 {
@@ -350,6 +361,40 @@ append_lock_clause(corm_strbuf_t* sql, corm_backend_type_t bt, corm_lock_mode_t 
 static corm_err_t
 build_select_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 {
+    /* ── WITH clause (CTEs) — rendered before SELECT with param_idx starting at 0 ── */
+    if (q->cte_count > 0 && bt != CORM_BACKEND_MONGODB) {
+        int cte_pi = 0;
+        SQL_TRY(corm_strbuf_append(sql, "WITH "));
+        bool need_recursive = false;
+        for (int i = 0; i < q->cte_count; i++) {
+            if (q->ctes[i].recursive) {
+                need_recursive = true;
+                break;
+            }
+        }
+        if (need_recursive) {
+            SQL_TRY(corm_strbuf_append(sql, "RECURSIVE "));
+        }
+        for (int i = 0; i < q->cte_count; i++) {
+            if (i > 0) {
+                SQL_TRY(corm_strbuf_append(sql, ", "));
+            }
+            SQL_TRY(qident(sql, bt, q->ctes[i].name));
+            SQL_TRY(corm_strbuf_append(sql, " AS ("));
+            /* Re-render CTE SQL with this backend's placeholder style, renumbering params */
+            corm_strbuf_t cte_sql;
+            corm_strbuf_init(&cte_sql);
+            corm_err_t cerr = append_with_placeholders(&cte_sql, bt, q->ctes[i].sql, &cte_pi);
+            if (cerr != CORM_OK) {
+                corm_strbuf_free(&cte_sql);
+                return cerr;
+            }
+            SQL_TRY(corm_strbuf_append(sql, corm_strbuf_cstr(&cte_sql)));
+            corm_strbuf_free(&cte_sql);
+            SQL_TRY(corm_strbuf_append(sql, ")"));
+        }
+        SQL_TRY(corm_strbuf_append(sql, " "));
+    }
     SQL_TRY(corm_strbuf_append(sql, "SELECT "));
     if (q->distinct) {
         SQL_TRY(corm_strbuf_append(sql, "DISTINCT "));
@@ -365,7 +410,7 @@ build_select_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
         SQL_TRY(corm_strbuf_appendf(sql, " %s", corm_strbuf_cstr(&q->joins)));
     }
     const corm_field_t* sd = find_soft_delete_field(q);
-    int                 where_pi = 0;
+    int                 where_pi = q->cte_count > 0 ? corm_query_cte_param_count(q) : 0;
     SQL_TRY(build_where_clause(q, sql, bt, sd, &where_pi));
     if (q->group.len > 0) {
         SQL_TRY(corm_strbuf_appendf(sql, " GROUP BY %s", corm_strbuf_cstr(&q->group)));

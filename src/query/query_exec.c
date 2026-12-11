@@ -109,7 +109,7 @@ corm_find(corm_query_t* q, corm_result_t** out)
     q->op = CORM_OP_SELECT;
     pthread_mutex_lock(&q->db->backend_lock);
     bool has_join_or_subq =
-        (q->joins.len > 0 ||
+        (q->joins.len > 0 || q->cte_count > 0 ||
          (q->where.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->where))) ||
          (q->having.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->having))) ||
          (q->select_cols.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->select_cols))));
@@ -145,8 +145,37 @@ corm_find(corm_query_t* q, corm_result_t** out)
             return err;
         }
 
-        err =
-            corm_query_sql_recorded(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, out);
+        /* Merge CTE params ahead of query params when CTEs are present */
+        corm_value_t* all_params = q->params;
+        int           all_count = q->param_count;
+        corm_value_t* merged = NULL;
+        if (q->cte_count > 0) {
+            int cte_total = 0;
+            for (int i = 0; i < q->cte_count; i++) {
+                cte_total += q->ctes[i].param_count;
+            }
+            merged = (corm_value_t*)corm_malloc((size_t)(cte_total + q->param_count) *
+                                                sizeof(corm_value_t));
+            if (!merged) {
+                corm_strbuf_free(&sql);
+                corm_record_op_result(q->db, CORM_ERR_NOMEM, NULL, 0);
+                return CORM_ERR_NOMEM;
+            }
+            int pos = 0;
+            for (int i = 0; i < q->cte_count; i++) {
+                for (int j = 0; j < q->ctes[i].param_count; j++) {
+                    merged[pos++] = q->ctes[i].params[j];
+                }
+            }
+            for (int i = 0; i < q->param_count; i++) {
+                merged[pos++] = q->params[i];
+            }
+            all_params = merged;
+            all_count = pos;
+        }
+
+        err = corm_query_sql_recorded(q->db, corm_strbuf_cstr(&sql), all_params, all_count, out);
+        corm_free(merged);
         corm_strbuf_free(&sql);
     }
     if (err != CORM_OK) {

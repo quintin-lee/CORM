@@ -30,6 +30,8 @@ typedef enum {
     CORM_EXPR_UNOP,
     CORM_EXPR_NOT,
     CORM_EXPR_LIST,
+    CORM_EXPR_SUBQUERY, /**< Scalar subquery: (SELECT ...) */
+    CORM_EXPR_EXISTS,   /**< EXISTS (SELECT ...) */
 } corm_expr_type_t;
 
 typedef struct corm_expr corm_expr_t;
@@ -90,6 +92,15 @@ typedef struct {
     int              count;
 } corm_expr_list_t;
 
+/** A snapshot of a subquery/CTE: pre-rendered SQL fragment + deep-copied params. */
+typedef struct {
+    corm_expr_type_t type;
+    char*            sql;       /**< Rendered subquery SQL (owned) */
+    corm_value_t*    params;    /**< Deep-copied params (owned) */
+    int              param_count;
+    bool             recursive; /**< WITH RECURSIVE flag (CTE only) */
+} corm_expr_subquery_t;
+
 /* ── Unified expression handle ── */
 
 struct corm_expr {
@@ -100,6 +111,7 @@ struct corm_expr {
         corm_expr_binop_data bin;
         corm_expr_unop_data  unop;
         corm_expr_list_t     list;
+        corm_expr_subquery_t subq;
     } data;
 };
 
@@ -148,6 +160,23 @@ corm_expr_t* corm_expr_not(corm_expr_t* operand);
 
 corm_expr_t* corm_expr_is_null(corm_expr_t* operand);
 corm_expr_t* corm_expr_is_not_null(corm_expr_t* operand);
+
+/* ── Constructors — subqueries ── */
+
+/** Scalar subquery expression: col = (SELECT ...), col > (SELECT ...), etc.
+ *  The subquery is snapshotted (SQL + params deep-copied) at call time;
+ *  caller may safely free the subquery afterwards. */
+corm_expr_t* corm_expr_subquery(const struct corm_query* sub);
+
+/** EXISTS (SELECT ...) predicate. */
+corm_expr_t* corm_expr_exists(const struct corm_query* sub);
+
+/** NOT EXISTS (SELECT ...) predicate. */
+corm_expr_t* corm_expr_not_exists(const struct corm_query* sub);
+
+/** IN subquery: col IN (SELECT ...). \p subq must be a CORM_EXPR_SUBQUERY node
+ *  created by corm_expr_subquery() (ownership transferred). */
+corm_expr_t* corm_expr_in_subquery(corm_expr_t* col, corm_expr_t* subq);
 
 struct corm_query; /* forward decl — corm_expr_bind_params needs full type */
 

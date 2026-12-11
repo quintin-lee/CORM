@@ -292,6 +292,15 @@ corm_query_free(corm_query_t* q)
         corm_param_free(&q->params[i]);
     }
     corm_free(q->params);
+    for (int i = 0; i < q->cte_count; i++) {
+        corm_free(q->ctes[i].name);
+        corm_free(q->ctes[i].sql);
+        for (int j = 0; j < q->ctes[i].param_count; j++) {
+            corm_param_free(&q->ctes[i].params[j]);
+        }
+        corm_free(q->ctes[i].params);
+    }
+    corm_free(q->ctes);
     corm_query_free_structured_fields(q);
     corm_free(q);
 }
@@ -341,6 +350,16 @@ corm_query_reset(corm_query_t* q)
     q->query_depth = 0;
     q->join_count = 0;
     q->subquery_count = 0;
+
+    for (int i = 0; i < q->cte_count; i++) {
+        corm_free(q->ctes[i].name);
+        corm_free(q->ctes[i].sql);
+        for (int j = 0; j < q->ctes[i].param_count; j++) {
+            corm_param_free(&q->ctes[i].params[j]);
+        }
+        corm_free(q->ctes[i].params);
+    }
+    q->cte_count = 0;
 }
 
 corm_query_t*

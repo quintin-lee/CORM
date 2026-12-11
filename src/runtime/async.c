@@ -291,6 +291,12 @@ async_free_query_copy(corm_query_t* qc)
     strbuf_free_all(sbs, 10);
     corm_expr_free(qc->expr_where);
     free_params(qc->params, qc->param_count);
+    for (int i = 0; i < qc->cte_count; i++) {
+        corm_free(qc->ctes[i].name);
+        corm_free(qc->ctes[i].sql);
+        free_params(qc->ctes[i].params, qc->ctes[i].param_count);
+    }
+    corm_free(qc->ctes);
     corm_free(qc);
 }
 
@@ -375,6 +381,40 @@ async_clone_query(corm_future_t* f, const corm_query_t* src)
     qc->expr_bound_count = src->expr_bound_count;
     memcpy(qc->table_override, src->table_override, sizeof(qc->table_override));
     memcpy(qc->preload_rel, src->preload_rel, sizeof(qc->preload_rel));
+
+    /* Deep-copy CTE entries */
+    if (src->cte_count > 0) {
+        qc->ctes = (corm_cte_entry_t*)corm_calloc((size_t)src->cte_count, sizeof(corm_cte_entry_t));
+        if (!qc->ctes) {
+            corm_free(qc);
+            return CORM_ERR_NOMEM;
+        }
+        qc->cte_cap = src->cte_count;
+        for (int i = 0; i < src->cte_count; i++) {
+            qc->ctes[i].name = corm_strdup(src->ctes[i].name);
+            qc->ctes[i].sql = corm_strdup(src->ctes[i].sql);
+            qc->ctes[i].recursive = src->ctes[i].recursive;
+            qc->ctes[i].param_count = src->ctes[i].param_count;
+            qc->ctes[i].params = NULL;
+            if (src->ctes[i].param_count > 0) {
+                qc->ctes[i].params = (corm_value_t*)corm_calloc((size_t)src->ctes[i].param_count,
+                                                                sizeof(corm_value_t));
+            }
+            if (!qc->ctes[i].name || !qc->ctes[i].sql ||
+                (src->ctes[i].param_count > 0 && !qc->ctes[i].params)) {
+                async_free_query_copy(qc);
+                return CORM_ERR_NOMEM;
+            }
+            for (int j = 0; j < src->ctes[i].param_count; j++) {
+                qc->ctes[i].params[j] = src->ctes[i].params[j];
+                if (!corm_param_deep_copy(&qc->ctes[i].params[j])) {
+                    async_free_query_copy(qc);
+                    return CORM_ERR_NOMEM;
+                }
+            }
+            qc->cte_count++;
+        }
+    }
 
     qc->expr_where = corm_expr_clone(src->expr_where);
     if (src->expr_where && !qc->expr_where) {

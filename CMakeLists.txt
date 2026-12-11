@@ -9,7 +9,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# ── Source file list (for formatting / linting) ──
+# ── Source file list(for formatting / linting) ──
 file(GLOB_RECURSE CORM_ALL_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/*.h
@@ -260,11 +260,13 @@ set(CORM_SOURCES
     src/query/query.c
     src/query/query_validate.c
     src/query/query_exec.c
+    src/query/query_cte.c
     src/query/query_preload.c
     src/query/query_batch.c
     src/query/builder.c
     src/query/dialect.c
     src/query/expression.c
+    src/query/expression_subq.c
     src/migration/migration.c
     src/migration/migrator.c
     src/runtime/pool.c

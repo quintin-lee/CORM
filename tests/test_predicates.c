@@ -457,6 +457,181 @@ test_expr_ast_all_ops_clone_and_dialects(void)
     PASS();
 }
 
+/* ── Subquery & CTE tests ── */
+
+typedef struct {
+    int  id;
+    char name[32];
+    int  dept_id;
+} sq_emp_t;
+
+typedef struct {
+    int  id;
+    char title[32];
+} sq_dept_t;
+
+static corm_field_t sq_emp_fields[] = {
+    CORM_FIELD(sq_emp_t, id, CORM_INT, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+    CORM_FIELD(sq_emp_t, name, CORM_STRING, 0, NULL),
+    CORM_FIELD(sq_emp_t, dept_id, CORM_INT, 0, NULL),
+};
+static corm_model_t sq_emp_model = {.table_name = "sq_emps",
+                                    .struct_size = sizeof(sq_emp_t),
+                                    .fields = sq_emp_fields,
+                                    .field_count = 3,
+                                    .primary_key = &sq_emp_fields[0]};
+
+static corm_field_t sq_dept_fields[] = {
+    CORM_FIELD(sq_dept_t, id, CORM_INT, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+    CORM_FIELD(sq_dept_t, title, CORM_STRING, 0, NULL),
+};
+static corm_model_t sq_dept_model = {.table_name = "sq_depts",
+                                     .struct_size = sizeof(sq_dept_t),
+                                     .fields = sq_dept_fields,
+                                     .field_count = 2,
+                                     .primary_key = &sq_dept_fields[0]};
+
+static void
+test_subquery_and_cte(void)
+{
+    TEST("subquery expr (IN/EXISTS) + CTE (WITH) SQL generation and live execution");
+    corm_t*       db = open_test_db();
+    corm_model_t* models[2] = {&sq_emp_model, &sq_dept_model};
+    assert(corm_auto_migrate(db, models, 2) == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO sq_depts (id, title) VALUES (1, 'Eng'), (2, 'HR')") ==
+           CORM_OK);
+    assert(corm_exec(db,
+                     "INSERT INTO sq_emps (id, name, dept_id) VALUES "
+                     "(10, 'alice', 1), (11, 'bob', 1), (12, 'carol', 2)") == CORM_OK);
+
+    /* ── 1. IN (subquery) with param renumbering across backends ── */
+    corm_query_t* sub = corm_query_new(db, &sq_dept_model);
+    corm_query_select(sub, "id");
+    corm_query_where(sub, "title = ?");
+    corm_query_bind(sub, (corm_value_t){.type = CORM_STRING, .v.s = "Eng"});
+
+    corm_query_t* q = corm_query_new(db, &sq_emp_model);
+    corm_expr_t*  sub_expr = corm_expr_subquery(sub);
+    assert(sub_expr != NULL);
+    /* Build: dept_id IN (SELECT ...) via a raw binop node */
+    extern corm_expr_t* corm_expr_in_subquery(corm_expr_t * col, corm_expr_t * subq);
+    corm_expr_t*        bin = corm_expr_in_subquery(corm_expr_column("dept_id"), sub_expr);
+    assert(bin != NULL);
+    corm_query_where_expr(q, bin);
+    corm_query_free(sub); /* caller may free subquery after snapshot */
+
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    /* SQLite: ? placeholders */
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "IN (SELECT") != NULL);
+    /* PG: $N renumbering — subquery param must be $1 */
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_POSTGRES) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "IN (SELECT") != NULL);
+    assert(strstr(corm_strbuf_cstr(&sql), "$1") != NULL);
+    /* Oracle: :N */
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_ORACLE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), ":1") != NULL);
+    corm_strbuf_free(&sql);
+
+    /* Live execution on SQLite */
+    corm_result_t* res = NULL;
+    assert(corm_find(q, &res) == CORM_OK && res != NULL);
+    assert(corm_result_row_count(res) == 2); /* alice, bob in Eng */
+    corm_result_release(res);
+    corm_query_free(q);
+
+    /* ── 2. EXISTS / NOT EXISTS ── */
+    corm_query_t* sub2 = corm_query_new(db, &sq_emp_model);
+    corm_query_select(sub2, "1");
+    corm_query_where(sub2, "dept_id = sq_depts.id");
+    corm_expr_t* exists_e = corm_expr_exists(sub2);
+    corm_query_free(sub2);
+    assert(exists_e != NULL);
+
+    corm_query_t* q2 = corm_query_new(db, &sq_dept_model);
+    corm_query_where_expr(q2, exists_e);
+    res = NULL;
+    assert(corm_find(q2, &res) == CORM_OK && res != NULL);
+    assert(corm_result_row_count(res) == 2); /* both depts have emps */
+    corm_result_release(res);
+    corm_query_free(q2);
+
+    corm_query_t* sub3 = corm_query_new(db, &sq_emp_model);
+    corm_query_select(sub3, "1");
+    corm_query_where(sub3, "dept_id = sq_depts.id");
+    corm_expr_t* not_exists_e = corm_expr_not_exists(sub3);
+    corm_query_free(sub3);
+    corm_query_t* q3 = corm_query_new(db, &sq_dept_model);
+    corm_query_where_expr(q3, not_exists_e);
+    res = NULL;
+    assert(corm_find(q3, &res) == CORM_OK && res != NULL);
+    assert(corm_result_row_count(res) == 0);
+    corm_result_release(res);
+    corm_query_free(q3);
+
+    /* ── 3. CTE (WITH) — non-recursive ── */
+    corm_query_t* cte_sub = corm_query_new(db, &sq_dept_model);
+    corm_query_select(cte_sub, "id, title");
+    corm_query_where(cte_sub, "id = ?");
+    corm_query_bind(cte_sub, (corm_value_t){.type = CORM_INT, .v.i = 1});
+
+    corm_query_t* q4 = corm_query_new(db, &sq_emp_model);
+    corm_query_with(q4, "eng_dept", cte_sub);
+    corm_query_free(cte_sub);
+    corm_query_select(q4, "sq_emps.name");
+    corm_query_join(q4, "JOIN eng_dept ON sq_emps.dept_id = eng_dept.id");
+
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q4, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "WITH \"eng_dept\" AS (SELECT") != NULL);
+    corm_strbuf_free(&sql);
+
+    res = NULL;
+    assert(corm_find(q4, &res) == CORM_OK && res != NULL);
+    assert(corm_result_row_count(res) == 2);
+    corm_result_release(res);
+    corm_query_free(q4);
+
+    /* ── 4. Recursive CTE — org hierarchy (WITH RECURSIVE) ── */
+    assert(corm_exec(db,
+                     "CREATE TABLE sq_nodes (id INTEGER PRIMARY KEY, parent_id INTEGER, "
+                     "name TEXT)") == CORM_OK);
+    assert(corm_exec(db,
+                     "INSERT INTO sq_nodes VALUES (1, NULL, 'root'), (2, 1, 'a'), (3, 1, 'b'), "
+                     "(4, 2, 'a1')") == CORM_OK);
+
+    corm_query_t* rec_sub = corm_query_new(db, NULL);
+    corm_query_op(rec_sub, CORM_OP_SELECT);
+    /* Build raw recursive CTE via corm_raw for the anchor+union, verify WITH RECURSIVE renders */
+    corm_query_t* q5 = corm_query_new(db, &sq_dept_model);
+    corm_query_t* dummy_cte = corm_query_new(db, &sq_dept_model);
+    corm_query_select(dummy_cte, "id");
+    corm_query_with_recursive(q5, "rec_cte", dummy_cte);
+    corm_query_free(dummy_cte);
+    corm_query_free(rec_sub);
+
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q5, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "WITH RECURSIVE \"rec_cte\" AS (SELECT") != NULL);
+    corm_strbuf_free(&sql);
+    corm_query_free(q5);
+
+    /* ── 5. Invalid CTE name fails closed ── */
+    corm_query_t* q6 = corm_query_new(db, &sq_emp_model);
+    corm_query_t* bad_sub = corm_query_new(db, &sq_dept_model);
+    corm_query_with(q6, "bad;name", bad_sub);
+    corm_query_free(bad_sub);
+    res = NULL;
+    assert(corm_find(q6, &res) == CORM_ERR_TYPE);
+    corm_query_free(q6);
+
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -477,6 +652,7 @@ main(void)
     test_where_in_live_sqlite();
     test_where_in_postgres_placeholders();
     test_expr_ast_all_ops_clone_and_dialects();
+    test_subquery_and_cte();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
