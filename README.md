@@ -549,6 +549,7 @@ Error codes use hex layout `0xXYZZ` for category and sub-code identification:
 | `CORM_ERR_AUTH` | `0x0201` | Authentication failed |
 | `CORM_ERR_RESET` | `0x0202` | Connection reset |
 | `CORM_ERR_CLOSED` | `0x0203` | Connection already closed |
+| `CORM_ERR_DSN` | `0x0204` | Malformed DSN or unsupported scheme |
 | `CORM_ERR_QUERY` | `0x0300` | Generic query execution error |
 | `CORM_ERR_DUP` | `0x0301` | Duplicate key / unique constraint |
 | `CORM_ERR_NOTNULL` | `0x0302` | NOT NULL constraint violation |

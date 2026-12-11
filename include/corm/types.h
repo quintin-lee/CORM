@@ -50,6 +50,7 @@ typedef enum {
     CORM_ERR_AUTH = 0x0201,   /**< Authentication failed */
     CORM_ERR_RESET = 0x0202,  /**< Connection reset */
     CORM_ERR_CLOSED = 0x0203, /**< Connection already closed */
+    CORM_ERR_DSN = 0x0204,    /**< Malformed DSN or unsupported scheme */
 
     /* Query / execution (0x03xx) */
     CORM_ERR_QUERY = 0x0300,      /**< Generic query execution error */

@@ -189,22 +189,89 @@ corm_backend_type_name(corm_backend_type_t type)
     return "unknown";
 }
 
+/* Length of a leading RFC 3986 scheme (ALPHA *(ALPHA / DIGIT / "+" / "-" /
+ * ".")) that is immediately followed by "://"; 0 when @p s is not URI-like. */
+static size_t
+corm_dsn_scheme_span(const char* s)
+{
+    if (!isalpha((unsigned char)s[0])) {
+        return 0;
+    }
+    size_t n = 1;
+    while (isalnum((unsigned char)s[n]) || s[n] == '+' || s[n] == '-' || s[n] == '.') {
+        n++;
+    }
+    return strncmp(s + n, "://", 3) == 0 ? n : 0;
+}
+
+/* Resolve a DSN that matched no table entry. Plain paths, ":memory:" and
+ * SQLite "file:" URIs go to SQLite; any other "scheme://" is rejected rather
+ * than silently opened as a local file. */
+static corm_err_t
+corm_dsn_parse_fallback(const char* dsn, corm_backend_type_t* out_type, char* why, size_t why_sz)
+{
+    const char* p = dsn;
+    while (isspace((unsigned char)*p)) {
+        p++;
+    }
+    size_t span = corm_dsn_scheme_span(p);
+    if (span > 0 && p != dsn) {
+        snprintf(why, why_sz, "leading whitespace before the scheme");
+        return CORM_ERR_DSN;
+    }
+    if (span > 0 && !(span == 4 && corm_dsn_prefix_ieq(p, "file", 4))) {
+        int shown = span > 32 ? 32 : (int)span; /* scheme chars only: no credentials */
+        for (size_t i = 0; i < sizeof(k_dsn_schemes) / sizeof(k_dsn_schemes[0]); i++) {
+            if (corm_dsn_prefix_ieq(p, k_dsn_schemes[i].prefix, k_dsn_schemes[i].len)) {
+                snprintf(why, why_sz, "scheme '%.*s' must be lowercase", shown, p);
+                return CORM_ERR_DSN;
+            }
+        }
+        snprintf(why, why_sz, "unsupported scheme '%.*s'", shown, p);
+        return CORM_ERR_DSN;
+    }
+    *out_type = CORM_BACKEND_SQLITE;
+    return CORM_OK;
+}
+
+/* Full DSN parser; on CORM_ERR_DSN writes a credential-free reason to @p why. */
+static corm_err_t
+corm_dsn_parse_ex(
+    const char* dsn, corm_backend_type_t* out_type, const char** out_body, char* why, size_t why_sz)
+{
+    if (dsn[0] == '\0') {
+        snprintf(why, why_sz, "empty DSN");
+        return CORM_ERR_DSN;
+    }
+    const corm_dsn_scheme_t* e = corm_dsn_lookup_scheme(dsn);
+    if (!e) {
+        corm_err_t err = corm_dsn_parse_fallback(dsn, out_type, why, why_sz);
+        if (err == CORM_OK) {
+            *out_body = dsn;
+        }
+        return err;
+    }
+    if (dsn[e->len] == '\0') {
+        snprintf(why, why_sz, "nothing after '%s'", e->prefix);
+        return CORM_ERR_DSN;
+    }
+    if (isspace((unsigned char)dsn[strlen(dsn) - 1])) {
+        snprintf(why, why_sz, "trailing whitespace");
+        return CORM_ERR_DSN;
+    }
+    *out_type = e->type;
+    *out_body = e->keep_scheme ? dsn : dsn + e->len;
+    return CORM_OK;
+}
+
 corm_err_t
 corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_body)
 {
     if (!dsn || !out_type || !out_body) {
         return CORM_ERR_NULL;
     }
-
-    const corm_dsn_scheme_t* e = corm_dsn_lookup_scheme(dsn);
-    if (e) {
-        *out_type = e->type;
-        *out_body = e->keep_scheme ? dsn : dsn + e->len;
-    } else {
-        *out_type = CORM_BACKEND_SQLITE;
-        *out_body = dsn;
-    }
-    return CORM_OK;
+    char why[96];
+    return corm_dsn_parse_ex(dsn, out_type, out_body, why, sizeof(why));
 }
 
 /* ── Core API ── */
@@ -562,8 +629,10 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
 
     const char*         dsn_body;
     corm_backend_type_t backend_type;
-    err = corm_dsn_parse(dsn, &backend_type, &dsn_body);
+    char                dsn_why[96];
+    err = corm_dsn_parse_ex(dsn, &backend_type, &dsn_body, dsn_why, sizeof(dsn_why));
     if (err != CORM_OK) {
+        corm_set_err_msg(db, "Invalid DSN: %s", dsn_why);
         goto cleanup;
     }
 

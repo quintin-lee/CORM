@@ -586,6 +586,41 @@ test_dsn_parse_schemes(void)
     PASS();
 }
 
+static void
+expect_dsn_invalid(const char* dsn)
+{
+    corm_backend_type_t t;
+    const char*         body = NULL;
+    assert(corm_dsn_parse(dsn, &t, &body) == CORM_ERR_DSN);
+}
+
+static void
+test_dsn_parse_rejects_invalid(void)
+{
+    TEST("corm_dsn_parse rejects unknown schemes, empty bodies, whitespace");
+    expect_dsn_invalid("");
+    expect_dsn_invalid("mysq://u:p@h/db");
+    expect_dsn_invalid("redis://127.0.0.1:6379");
+    expect_dsn_invalid("sqlite3://");
+    expect_dsn_invalid("mysql://");
+    expect_dsn_invalid("mongodb://");
+    expect_dsn_invalid("MONGODB://h/app");
+    expect_dsn_invalid("  mysql://u@h/d");
+    expect_dsn_invalid("mysql://u@h/d\n");
+    /* file: URIs, including the authority form, remain SQLite */
+    expect_dsn("file:///tmp/x.db", CORM_BACKEND_SQLITE, "file:///tmp/x.db");
+    /* A path that merely contains "://" later on is still a path */
+    expect_dsn("./data/a://b.db", CORM_BACKEND_SQLITE, "./data/a://b.db");
+
+    corm_t* db = NULL;
+    assert(corm_open("mysq://user:s3cret@h/db", &db) == CORM_ERR_DSN);
+    assert(db == NULL);
+    const char* why = corm_open_error();
+    assert(why && strstr(why, "mysq") != NULL);
+    assert(strstr(why, "s3cret") == NULL);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -611,6 +646,7 @@ main(void)
     test_result_datetime_string();
     test_open_failure_reports_reason();
     test_dsn_parse_schemes();
+    test_dsn_parse_rejects_invalid();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

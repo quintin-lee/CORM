@@ -43,6 +43,8 @@ err_code_name(corm_err_t err)
         return "Connection reset";
     case CORM_ERR_CLOSED:
         return "Connection already closed";
+    case CORM_ERR_DSN:
+        return "Invalid DSN";
     case CORM_ERR_QUERY:
         return "Query execution error";
     case CORM_ERR_DUP:
