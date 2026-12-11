@@ -585,6 +585,7 @@ retry_acquire_locked:
         pthread_mutex_lock(&pool->lock);
         corm_err_t terr = pool_track_active(pool, db);
         if (terr != CORM_OK) {
+            corm_set_error(db, terr, "pool_acquire: failed to track active connection");
             pthread_mutex_unlock(&pool->lock);
             corm_close(db);
             pthread_mutex_lock(&pool->lock);
@@ -624,10 +625,13 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
 
     pthread_mutex_lock(&db->backend_lock);
     if (db->async_inflight > 0) {
+        corm_set_error(
+            db, CORM_ERR_BUSY, "pool_release: %d async operation(s) in flight", db->async_inflight);
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BUSY;
     }
     if (db->owning_pool != pool) {
+        corm_set_error(db, CORM_ERR_POOL, "pool_release: db not owned by this pool");
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_POOL;
     }
@@ -636,6 +640,7 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
 
     /* Reject double-release / untracked dbs before touching any counters */
     if (!pool_untrack_active(pool, db)) {
+        corm_set_error(db, CORM_ERR_NOTFOUND, "pool_release: db not found in active list");
         pthread_mutex_unlock(&pool->lock);
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_NOTFOUND;
@@ -748,6 +753,7 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
 
     corm_pool_node_t* node = malloc(sizeof(corm_pool_node_t));
     if (!node) {
+        corm_set_error(db, CORM_ERR_NOMEM, "pool_release: failed to allocate idle node");
         pool->current_open--;
         atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
         pthread_cond_signal(&pool->cond);
