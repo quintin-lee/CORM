@@ -398,6 +398,8 @@ test_oracle_dialect_and_mock_lifecycle(void)
     assert(strstr(corm_strbuf_cstr(&sql), "VALUES (:1, :2)") != NULL);
     assert(strstr(corm_strbuf_cstr(&sql), "RETURNING \"id\" INTO :3") != NULL);
     corm_strbuf_free(&sql);
+    /* Stack query bypasses corm_query_free(): release the build cache. */
+    corm_strbuf_free(&q.last_build_sql);
 
     /* Mock Oracle backend: tx isolation, savepoint no-op, DDL, batch insert */
     corm_backend_t* orig_ora = corm_get_backend(CORM_BACKEND_ORACLE);
