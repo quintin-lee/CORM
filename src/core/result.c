@@ -193,7 +193,21 @@ corm_result_release(corm_result_t* r)
         corm_free(r->column_names[j]);
     }
     corm_free(r->column_names);
-    if (r->preloaded) {
+    if (r->preloaded_slots) {
+        for (int s = 0; s < r->preloaded_slot_count; s++) {
+            corm_free(r->preloaded_slots[s].name);
+            if (r->preloaded_slots[s].rows) {
+                for (int i = 0; i < r->row_count; i++) {
+                    if (r->preloaded_slots[s].rows[i]) {
+                        corm_result_release(r->preloaded_slots[s].rows[i]);
+                    }
+                }
+                corm_free(r->preloaded_slots[s].rows);
+            }
+        }
+        corm_free(r->preloaded_slots);
+        r->preloaded = NULL;
+    } else if (r->preloaded) {
         for (int i = 0; i < r->row_count; i++) {
             if (r->preloaded[i]) {
                 corm_result_release(r->preloaded[i]);
@@ -439,4 +453,18 @@ corm_result_preloaded(corm_result_t* r, int row)
         return NULL;
     }
     return r->preloaded[row];
+}
+
+corm_result_t*
+corm_result_preloaded_by_name(corm_result_t* r, int row, const char* rel_name)
+{
+    if (!r || !rel_name || !rel_name[0] || row < 0 || row >= r->row_count) {
+        return NULL;
+    }
+    for (int s = 0; s < r->preloaded_slot_count; s++) {
+        if (r->preloaded_slots[s].name && strcmp(r->preloaded_slots[s].name, rel_name) == 0) {
+            return r->preloaded_slots[s].rows ? r->preloaded_slots[s].rows[row] : NULL;
+        }
+    }
+    return NULL;
 }

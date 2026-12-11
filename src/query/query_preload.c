@@ -10,6 +10,7 @@
 #include "internal/corm_internal.h"
 
 #define PRELOAD_IN_CHUNK 500
+#define PRELOAD_MAX_DEPTH 4
 
 /* ── Preload Helpers ── */
 
@@ -221,7 +222,7 @@ fail_nomem:
 }
 
 static corm_err_t
-preload_fetch_chunks(corm_query_t*          q,
+preload_fetch_chunks(corm_t*                db,
                      const corm_relation_t* rel,
                      const corm_field_t*    target_match_field,
                      const corm_field_t*    target_sd,
@@ -231,7 +232,7 @@ preload_fetch_chunks(corm_query_t*          q,
                      corm_result_t**        chunks,
                      int*                   match_cols)
 {
-    corm_backend_type_t bt = q->db->backend->type;
+    corm_backend_type_t bt = db->backend->type;
     for (int c = 0; c < num_chunks; c++) {
         int offset = c * PRELOAD_IN_CHUNK;
         int cnt = pk_count - offset;
@@ -279,8 +280,8 @@ preload_fetch_chunks(corm_query_t*          q,
             corm_strbuf_free(&psql);
             return sb_err != CORM_OK ? sb_err : CORM_ERR_NOMEM;
         }
-        corm_err_t berr = corm_query_sql_recorded(
-            q->db, corm_strbuf_cstr(&psql), &pk_vals[offset], cnt, &chunks[c]);
+        corm_err_t berr =
+            corm_query_sql_recorded(db, corm_strbuf_cstr(&psql), &pk_vals[offset], cnt, &chunks[c]);
         corm_strbuf_free(&psql);
         if (berr != CORM_OK) {
             return berr;
@@ -332,21 +333,127 @@ preload_count_matches(corm_result_t**     chunks,
     return CORM_OK;
 }
 
-/* Distribute fetched child-chunk rows into per-parent `result->preloaded[r]` slices. */
+static corm_err_t
+preload_fetch_chunks_scoped(corm_t*             db,
+                            corm_model_t*       target,
+                            const corm_field_t* target_match_field,
+                            bool                unscoped,
+                            corm_scope_fn       scope,
+                            void*               scope_ctx,
+                            corm_value_t*       pk_vals,
+                            int                 pk_count,
+                            int                 num_chunks,
+                            corm_result_t**     chunks,
+                            int*                match_cols)
+{
+    for (int c = 0; c < num_chunks; c++) {
+        int offset = c * PRELOAD_IN_CHUNK;
+        int cnt = pk_count - offset;
+        if (cnt > PRELOAD_IN_CHUNK) {
+            cnt = PRELOAD_IN_CHUNK;
+        }
+        corm_query_t* sub = corm_query_new(db, target);
+        if (!sub) {
+            return CORM_ERR_NOMEM;
+        }
+        corm_query_no_cache(sub);
+        if (unscoped) {
+            corm_query_unscoped(sub);
+        }
+        corm_strbuf_t in_cond;
+        corm_strbuf_init(&in_cond);
+        corm_err_t sb_err = corm_strbuf_appendf(&in_cond, "%s IN (", target_match_field->name);
+        for (int k = 0; k < cnt && sb_err == CORM_OK; k++) {
+            sb_err = corm_strbuf_append(&in_cond, k > 0 ? ", ?" : "?");
+        }
+        if (sb_err == CORM_OK) {
+            sb_err = corm_strbuf_append(&in_cond, ")");
+        }
+        if (sb_err != CORM_OK) {
+            corm_strbuf_free(&in_cond);
+            corm_query_free(sub);
+            return sb_err;
+        }
+        corm_query_where(sub, corm_strbuf_cstr(&in_cond));
+        corm_strbuf_free(&in_cond);
+        for (int k = 0; k < cnt; k++) {
+            corm_query_bind(sub, pk_vals[offset + k]);
+        }
+        if (scope) {
+            corm_query_scope(sub, scope, scope_ctx);
+        }
+        corm_err_t ferr = corm_find(sub, &chunks[c]);
+        corm_query_free(sub);
+        if (ferr != CORM_OK) {
+            return ferr;
+        }
+        if (chunks[c]) {
+            for (int j = 0; j < chunks[c]->column_count; j++) {
+                if (strcmp(chunks[c]->column_names[j], target_match_field->name) == 0) {
+                    match_cols[c] = j;
+                    break;
+                }
+            }
+            if (chunks[c]->column_count != chunks[0]->column_count) {
+                return CORM_ERR_GENERIC;
+            }
+        }
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+preload_find_or_add_slot(corm_result_t*   result,
+                         const char*      rel_name,
+                         corm_result_t*** out_rows,
+                         bool*            out_existed)
+{
+    for (int s = 0; s < result->preloaded_slot_count; s++) {
+        if (result->preloaded_slots[s].name &&
+            strcmp(result->preloaded_slots[s].name, rel_name) == 0) {
+            *out_rows = result->preloaded_slots[s].rows;
+            *out_existed = true;
+            return CORM_OK;
+        }
+    }
+    int                    next_cnt = result->preloaded_slot_count + 1;
+    corm_preloaded_slot_t* ns = (corm_preloaded_slot_t*)corm_realloc(
+        result->preloaded_slots, (size_t)next_cnt * sizeof(corm_preloaded_slot_t));
+    if (!ns) {
+        return CORM_ERR_NOMEM;
+    }
+    result->preloaded_slots = ns;
+
+    char*           dup_name = corm_strdup(rel_name);
+    corm_result_t** rows =
+        (corm_result_t**)corm_calloc((size_t)result->row_count, sizeof(corm_result_t*));
+    if (!dup_name || !rows) {
+        corm_free(dup_name);
+        corm_free(rows);
+        return CORM_ERR_NOMEM;
+    }
+    corm_preloaded_slot_t* slot = &result->preloaded_slots[result->preloaded_slot_count];
+    slot->name = dup_name;
+    slot->rows = rows;
+    if (result->preloaded_slot_count == 0) {
+        result->preloaded = rows;
+    }
+    result->preloaded_slot_count = next_cnt;
+    *out_rows = rows;
+    *out_existed = false;
+    return CORM_OK;
+}
+
+/* Distribute fetched child-chunk rows into target slot `slot_rows[r]`. */
 static corm_err_t
 preload_distribute_rows(corm_result_t*    result,
+                        corm_result_t**   slot_rows,
                         int               src_key_col,
                         corm_field_type_t target_type,
                         corm_result_t**   chunks,
                         int               num_chunks,
                         const int*        match_cols)
 {
-    result->preloaded =
-        (corm_result_t**)corm_calloc((size_t)result->row_count, sizeof(corm_result_t*));
-    if (!result->preloaded) {
-        return CORM_ERR_NOMEM;
-    }
-
     for (int row = 0; row < result->row_count; row++) {
         corm_value_t* pk_val = &result->rows[row][src_key_col];
         if (pk_val->is_null) {
@@ -387,43 +494,49 @@ preload_distribute_rows(corm_result_t*    result,
             corm_result_release(sub);
             return copy_err;
         }
-        result->preloaded[row] = sub;
+        slot_rows[row] = sub;
     }
     return CORM_OK;
 }
 
 /* ── Preload Relation Execution ── */
 
-/* Execute eager loading for `q->preloads[rel_idx]` via chunked `WHERE fk IN (...)` queries. */
-corm_err_t
-corm_preload_execute_relation(corm_query_t* q, corm_result_t* result)
+static bool
+preload_resolve_relation(corm_t*           db,
+                         corm_model_t*     parent_model,
+                         corm_result_t*    result,
+                         const char*       rel_name,
+                         corm_relation_t** out_rel,
+                         corm_model_t**    out_target,
+                         corm_field_t**    out_match_field,
+                         int*              out_src_key_col)
 {
     corm_relation_t* rel = NULL;
-    for (int rel_idx = 0; rel_idx < q->model->relation_count; rel_idx++) {
-        if (strcmp(q->model->relations[rel_idx].name, q->preload_rel) == 0) {
-            rel = &q->model->relations[rel_idx];
+    for (int i = 0; i < parent_model->relation_count; i++) {
+        if (strcmp(parent_model->relations[i].name, rel_name) == 0) {
+            rel = &parent_model->relations[i];
             break;
         }
     }
     if (!rel || (rel->type != CORM_REL_HAS_ONE && rel->type != CORM_REL_HAS_MANY &&
                  rel->type != CORM_REL_BELONGS_TO)) {
-        return CORM_OK;
+        return false;
     }
 
-    corm_model_t* target = corm_find_model(q->db, rel->target_table);
+    corm_model_t* target = corm_find_model(db, rel->target_table);
     corm_field_t* src_key_field = NULL;
     corm_field_t* target_match_field = NULL;
     if (target) {
         if (rel->type == CORM_REL_BELONGS_TO) {
-            src_key_field = corm_find_field(q->model, rel->foreign_key);
+            src_key_field = corm_find_field(parent_model, rel->foreign_key);
             target_match_field = target->primary_key;
         } else {
-            src_key_field = q->model->primary_key;
+            src_key_field = parent_model->primary_key;
             target_match_field = corm_find_field(target, rel->foreign_key);
         }
     }
     if (!target || !src_key_field || !target_match_field) {
-        return CORM_OK;
+        return false;
     }
 
     int src_key_col = -1;
@@ -434,6 +547,59 @@ corm_preload_execute_relation(corm_query_t* q, corm_result_t* result)
         }
     }
     if (src_key_col < 0) {
+        return false;
+    }
+
+    *out_rel = rel;
+    *out_target = target;
+    *out_match_field = target_match_field;
+    *out_src_key_col = src_key_col;
+    return true;
+}
+
+static corm_err_t
+preload_execute_single(corm_t*          db,
+                       corm_model_t*    parent_model,
+                       corm_result_t*   result,
+                       const char*      rel_name,
+                       corm_scope_fn    scope,
+                       void*            scope_ctx,
+                       bool             unscoped,
+                       corm_model_t**   out_target,
+                       corm_result_t*** out_slot_rows)
+{
+    if (out_target) {
+        *out_target = NULL;
+    }
+    if (out_slot_rows) {
+        *out_slot_rows = NULL;
+    }
+    if (!db || !parent_model || !result || result->row_count == 0) {
+        return CORM_OK;
+    }
+
+    corm_relation_t* rel = NULL;
+    corm_model_t*    target = NULL;
+    corm_field_t*    target_match_field = NULL;
+    int              src_key_col = -1;
+    if (!preload_resolve_relation(
+            db, parent_model, result, rel_name, &rel, &target, &target_match_field, &src_key_col)) {
+        return CORM_OK;
+    }
+    if (out_target) {
+        *out_target = target;
+    }
+
+    corm_result_t** slot_rows = NULL;
+    bool            existed = false;
+    corm_err_t      slot_err = preload_find_or_add_slot(result, rel_name, &slot_rows, &existed);
+    if (slot_err != CORM_OK) {
+        return slot_err;
+    }
+    if (out_slot_rows) {
+        *out_slot_rows = slot_rows;
+    }
+    if (existed && scope == NULL) {
         return CORM_OK;
     }
 
@@ -446,7 +612,7 @@ corm_preload_execute_relation(corm_query_t* q, corm_result_t* result)
     }
 
     const corm_field_t* target_sd = NULL;
-    if (!q->unscoped) {
+    if (!unscoped) {
         for (int f = 0; f < target->field_count; f++) {
             if (target->fields[f].flags & CORM_FLAG_SOFT_DELETE) {
                 target_sd = &target->fields[f];
@@ -469,11 +635,37 @@ corm_preload_execute_relation(corm_query_t* q, corm_result_t* result)
         match_cols[c] = -1;
     }
 
-    ret = preload_fetch_chunks(
-        q, rel, target_match_field, target_sd, pk_vals, pk_count, num_chunks, chunks, match_cols);
+    if (scope) {
+        ret = preload_fetch_chunks_scoped(db,
+                                          target,
+                                          target_match_field,
+                                          unscoped,
+                                          scope,
+                                          scope_ctx,
+                                          pk_vals,
+                                          pk_count,
+                                          num_chunks,
+                                          chunks,
+                                          match_cols);
+    } else {
+        ret = preload_fetch_chunks(db,
+                                   rel,
+                                   target_match_field,
+                                   target_sd,
+                                   pk_vals,
+                                   pk_count,
+                                   num_chunks,
+                                   chunks,
+                                   match_cols);
+    }
     if (ret == CORM_OK && chunks[0] && match_cols[0] >= 0) {
-        ret = preload_distribute_rows(
-            result, src_key_col, target_match_field->type, chunks, num_chunks, match_cols);
+        ret = preload_distribute_rows(result,
+                                      slot_rows,
+                                      src_key_col,
+                                      target_match_field->type,
+                                      chunks,
+                                      num_chunks,
+                                      match_cols);
     }
 
     for (int c = 0; c < num_chunks; c++) {
@@ -488,4 +680,166 @@ cleanup_pks:
     }
     corm_free(pk_vals);
     return ret;
+}
+
+static corm_err_t
+preload_execute_path(corm_t*        db,
+                     corm_model_t*  parent_model,
+                     corm_result_t* parent_result,
+                     const char*    path,
+                     corm_scope_fn  scope,
+                     void*          scope_ctx,
+                     bool           unscoped,
+                     int            depth)
+{
+    if (depth >= PRELOAD_MAX_DEPTH) {
+        return CORM_ERR_BOUNDS;
+    }
+    const char* dot = strchr(path, '.');
+    if (!dot) {
+        return preload_execute_single(
+            db, parent_model, parent_result, path, scope, scope_ctx, unscoped, NULL, NULL);
+    }
+
+    size_t seg_len = (size_t)(dot - path);
+    if (seg_len == 0 || seg_len >= 64) {
+        return CORM_ERR_TYPE;
+    }
+    char seg[64];
+    memcpy(seg, path, seg_len);
+    seg[seg_len] = '\0';
+
+    corm_model_t*   target_model = NULL;
+    corm_result_t** slot_rows = NULL;
+    corm_err_t      err = preload_execute_single(
+        db, parent_model, parent_result, seg, NULL, NULL, unscoped, &target_model, &slot_rows);
+    if (err != CORM_OK || !target_model || !slot_rows) {
+        return err;
+    }
+    for (int row = 0; row < parent_result->row_count; row++) {
+        if (!slot_rows[row]) {
+            continue;
+        }
+        err = preload_execute_path(
+            db, target_model, slot_rows[row], dot + 1, scope, scope_ctx, unscoped, depth + 1);
+        if (err != CORM_OK) {
+            return err;
+        }
+    }
+    return CORM_OK;
+}
+
+static bool
+preload_validate_path(const char* path)
+{
+    if (!path || !path[0]) {
+        return false;
+    }
+    int         depth = 0;
+    const char* p = path;
+    while (*p) {
+        depth++;
+        if (depth > PRELOAD_MAX_DEPTH) {
+            return false;
+        }
+        const char* dot = strchr(p, '.');
+        size_t      len = dot ? (size_t)(dot - p) : strlen(p);
+        if (len == 0 || len >= 64) {
+            return false;
+        }
+        char seg[64];
+        memcpy(seg, p, len);
+        seg[len] = '\0';
+        if (!corm_is_simple_identifier(seg)) {
+            return false;
+        }
+        if (!dot) {
+            break;
+        }
+        p = dot + 1;
+        if (!*p) {
+            return false;
+        }
+    }
+    return true;
+}
+
+corm_query_t*
+corm_query_preload_scoped(corm_query_t* q,
+                          const char*   relation_path,
+                          corm_scope_fn scope,
+                          void*         scope_ctx)
+{
+    if (!q) {
+        return NULL;
+    }
+    if (!relation_path) {
+        if (q->build_err == CORM_OK) {
+            q->build_err = CORM_ERR_NULL;
+        }
+        return q;
+    }
+    if (!preload_validate_path(relation_path)) {
+        if (q->build_err == CORM_OK) {
+            q->build_err = CORM_ERR_TYPE;
+        }
+        return q;
+    }
+    if (q->preload_count >= q->preload_cap) {
+        int                  next_cap = q->preload_cap == 0 ? 4 : q->preload_cap * 2;
+        corm_preload_spec_t* np = (corm_preload_spec_t*)corm_realloc(
+            q->preloads, (size_t)next_cap * sizeof(corm_preload_spec_t));
+        if (!np) {
+            if (q->build_err == CORM_OK) {
+                q->build_err = CORM_ERR_NOMEM;
+            }
+            return q;
+        }
+        q->preloads = np;
+        q->preload_cap = next_cap;
+    }
+    char* dup = corm_strdup(relation_path);
+    if (!dup) {
+        if (q->build_err == CORM_OK) {
+            q->build_err = CORM_ERR_NOMEM;
+        }
+        return q;
+    }
+    q->preloads[q->preload_count].path = dup;
+    q->preloads[q->preload_count].scope = scope;
+    q->preloads[q->preload_count].scope_ctx = scope_ctx;
+    q->preload_count++;
+    if (q->preload_rel[0] == '\0') {
+        snprintf(q->preload_rel, sizeof(q->preload_rel), "%s", relation_path);
+    }
+    return q;
+}
+
+corm_err_t
+corm_preload_execute_relation(corm_query_t* q, corm_result_t* result)
+{
+    if (!q || !q->db || !q->model || !result) {
+        return CORM_OK;
+    }
+    if (q->preload_count > 0) {
+        for (int i = 0; i < q->preload_count; i++) {
+            corm_err_t err = preload_execute_path(q->db,
+                                                  q->model,
+                                                  result,
+                                                  q->preloads[i].path,
+                                                  q->preloads[i].scope,
+                                                  q->preloads[i].scope_ctx,
+                                                  q->unscoped,
+                                                  0);
+            if (err != CORM_OK) {
+                return err;
+            }
+        }
+        return CORM_OK;
+    }
+    if (q->preload_rel[0] != '\0') {
+        return preload_execute_path(
+            q->db, q->model, result, q->preload_rel, NULL, NULL, q->unscoped, 0);
+    }
+    return CORM_OK;
 }

@@ -259,6 +259,14 @@ corm_query_free_structured_fields(corm_query_t* q)
     corm_free(q->select_fields);
     q->select_fields = NULL;
     q->select_field_cap = 0;
+
+    for (int i = 0; i < q->preload_count; i++) {
+        corm_free(q->preloads[i].path);
+    }
+    corm_free(q->preloads);
+    q->preloads = NULL;
+    q->preload_count = 0;
+    q->preload_cap = 0;
 }
 
 void
@@ -303,6 +311,10 @@ corm_query_reset(corm_query_t* q)
     q->lock_mode = CORM_LOCK_NONE;
     q->table_override[0] = '\0';
     q->preload_rel[0] = '\0';
+    for (int i = 0; i < q->preload_count; i++) {
+        corm_free(q->preloads[i].path);
+    }
+    q->preload_count = 0;
     for (int i = 0; i < q->param_count; i++) {
         corm_param_free(&q->params[i]);
     }
@@ -1043,15 +1055,7 @@ corm_query_set_expr(corm_query_t* q, const char* field, const char* expr)
 corm_query_t*
 corm_query_preload(corm_query_t* q, const char* relation_name)
 {
-    if (!q) {
-        return NULL;
-    }
-    if (!relation_name) {
-        query_set_err(q, CORM_ERR_NULL);
-        return q;
-    }
-    snprintf(q->preload_rel, sizeof(q->preload_rel), "%s", relation_name);
-    return q;
+    return corm_query_preload_scoped(q, relation_name, NULL, NULL);
 }
 
 corm_query_t*

@@ -37,6 +37,18 @@ typedef struct corm_order_item {
     bool  desc;
 } corm_order_item_t;
 
+struct corm_query;
+
+/** Reusable query modifier callback for corm_query_scope() and scoped preloads. */
+typedef struct corm_query* (*corm_scope_fn)(struct corm_query* q, void* ctx);
+
+/** Preload specification for multi-relation, scoped, and nested eager loading. */
+typedef struct corm_preload_spec {
+    char*         path;      /**< Relation name or dotted path, e.g. "orders.items" */
+    corm_scope_fn scope;     /**< Optional scope callback applied to leaf relation query */
+    void*         scope_ctx; /**< Opaque context pointer passed to scope */
+} corm_preload_spec_t;
+
 /** Row-level locking mode for SELECT queries (FOR UPDATE / FOR SHARE). */
 typedef enum {
     CORM_LOCK_NONE = 0,           /**< No row-level lock clause */
@@ -52,21 +64,23 @@ typedef enum {
  * corm_query_free(). All builder methods return the same pointer for chaining.
  */
 struct corm_query {
-    struct corm*    db;                      /**< Database connection */
-    corm_model_t*   model;                   /**< Target ORM model */
-    corm_query_op_t op;                      /**< Current operation type */
+    struct corm*    db;              /**< Database connection */
+    corm_model_t*   model;           /**< Target ORM model */
+    corm_query_op_t op;              /**< Current operation type */
     corm_strbuf_t   select_cols, where, order, group, having, joins,
-        set_clause;                          /**< SQL clause buffers */
-    corm_expr_t*     expr_where;             /**< Expression-tree WHERE (overrides where string) */
-    corm_value_t*    params;                 /**< Bound parameter values (deep-copied on bind) */
-    int              param_count, param_cap; /**< Number of bound params / allocated capacity */
-    int              limit, offset;          /**< LIMIT and OFFSET values (0 = none) */
-    bool             unscoped;               /**< Skip soft-delete WHERE clause when true */
-    bool             distinct;               /**< Enable DISTINCT for SELECT queries */
-    bool             no_cache;               /**< Bypass query cache for this query when true */
-    corm_lock_mode_t lock_mode;              /**< Row-level lock mode for SELECT (default NONE) */
-    char             table_override[64];     /**< Optional dynamic table override (empty = model) */
-    char             preload_rel[64];        /**< Target relation table name for eager preloading */
+        set_clause;                  /**< SQL clause buffers */
+    corm_expr_t*         expr_where; /**< Expression-tree WHERE (overrides where string) */
+    corm_value_t*        params;     /**< Bound parameter values (deep-copied on bind) */
+    int                  param_count, param_cap; /**< Number of bound params / allocated capacity */
+    int                  limit, offset;          /**< LIMIT and OFFSET values (0 = none) */
+    bool                 unscoped;               /**< Skip soft-delete WHERE clause when true */
+    bool                 distinct;               /**< Enable DISTINCT for SELECT queries */
+    bool                 no_cache;               /**< Bypass query cache for this query when true */
+    corm_lock_mode_t     lock_mode;          /**< Row-level lock mode for SELECT (default NONE) */
+    char                 table_override[64]; /**< Optional dynamic table override (empty = model) */
+    char                 preload_rel[64];    /**< First preload relation name (legacy alias) */
+    corm_preload_spec_t* preloads;           /**< Dynamic list of preload specifications */
+    int                  preload_count, preload_cap; /**< Number / capacity of preload specs */
 
     /* ── Structured metadata for non-SQL backends ── */
     corm_set_item_t*   set_items;
@@ -104,9 +118,6 @@ extern corm_query_t* corm_query_unscoped(corm_query_t* q);
 
 /** Bypass attached read cache for this query. */
 extern corm_query_t* corm_query_no_cache(corm_query_t* q);
-
-/** Reusable query modifier callback for corm_query_scope(). */
-typedef corm_query_t* (*corm_scope_fn)(corm_query_t* q, void* ctx);
 
 /** Return the effective table name for a query (table_override if set, else model->table_name). */
 static inline const char*
@@ -210,8 +221,16 @@ extern corm_query_t* corm_query_bind(corm_query_t* q, corm_value_t val);
 extern corm_query_t* corm_query_set(corm_query_t* q, const char* field, corm_value_t val);
 /** Set the entire SET clause verbatim (no placeholder conversion). */
 extern corm_query_t* corm_query_set_raw(corm_query_t* q, const char* clause);
-/** Preload relation by table name for eager loading. */
+/** Preload relation by name or dotted nested path (e.g. "orders" or "orders.items").
+ *  Can be called multiple times to preload multiple relations in one query. */
 extern corm_query_t* corm_query_preload(corm_query_t* q, const char* relation_name);
+
+/** Preload relation (or dotted nested path) with an optional scope callback applied
+ *  to the leaf relation query (for filtering, ordering, or limiting preloaded rows). */
+extern corm_query_t* corm_query_preload_scoped(corm_query_t* q,
+                                               const char*   relation_path,
+                                               corm_scope_fn scope,
+                                               void*         scope_ctx);
 /** Add a RETURNING clause to INSERT/UPDATE/DELETE.
  *  \p columns is a comma-separated list of column names or "*".
  *  Pass NULL to clear the clause. Supported: SQLite 3.35+, PostgreSQL. */

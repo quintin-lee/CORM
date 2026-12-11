@@ -18,19 +18,27 @@ struct corm_dt_cache;
 /** Number of hash buckets for the datetime string cache. */
 #define CORM_DT_CACHE_BUCKETS 32
 
+/** Named per-row preloaded relation slot (used for multi-relation & nested preload). */
+typedef struct corm_preloaded_slot {
+    char*                name; /**< Relation name (owned) */
+    struct corm_result** rows; /**< Array of length parent->row_count (owned) */
+} corm_preloaded_slot_t;
+
 /** Query result set. Use corm_result_release() when done. */
 struct corm_result {
-    int                  column_count;  /**< Number of columns */
-    char**               column_names;  /**< Array of column name strings (owned) */
-    corm_field_type_t*   column_types;  /**< Array of column type enums */
-    corm_value_t**       rows;          /**< 2D array: rows[row][col] */
-    int                  row_count;     /**< Number of rows in the result set */
-    int                  current_row;   /**< Iterator position for corm_result_next() */
-    int                  refcount;      /**< Shared-ownership reference count */
-    pthread_mutex_t      refcount_lock; /**< Protects refcount for async/thread-safe usage */
-    struct corm_result** preloaded;     /**< Per-row preloaded relation results (NULL if unused) */
-    corm_value_t*        _data_block;   /**< Single block allocation for all row data (internal) */
-    bool                 is_arena_backed; /**< Owned by corm_arena_result_t; skip heap frees */
+    int                    column_count;    /**< Number of columns */
+    char**                 column_names;    /**< Array of column name strings (owned) */
+    corm_field_type_t*     column_types;    /**< Array of column type enums */
+    corm_value_t**         rows;            /**< 2D array: rows[row][col] */
+    int                    row_count;       /**< Number of rows in the result set */
+    int                    current_row;     /**< Iterator position for corm_result_next() */
+    int                    refcount;        /**< Shared-ownership reference count */
+    pthread_mutex_t        refcount_lock;   /**< Protects refcount for async/thread-safe usage */
+    struct corm_result**   preloaded;       /**< Alias to slot 0 rows (NULL if unused) */
+    corm_preloaded_slot_t* preloaded_slots; /**< Named preloaded relation slots */
+    int                    preloaded_slot_count; /**< Number of named preloaded slots */
+    corm_value_t*          _data_block; /**< Single block allocation for all row data (internal) */
+    bool                   is_arena_backed; /**< Owned by corm_arena_result_t; skip heap frees */
     struct corm_dt_cache*
         _dt_cache; /**< Internal formatted CORM_DATETIME string cache (hash buckets) */
 };
@@ -94,6 +102,11 @@ extern const char* corm_result_json(corm_result_t* r, int row, int col);
 /** Return the preloaded relation result for a given row, or NULL if no
  *  preloaded data exists or the row index is out of range. */
 extern corm_result_t* corm_result_preloaded(corm_result_t* r, int row);
+
+/** Return the named preloaded relation result for a given row (e.g. "orders"),
+ *  or NULL if the relation was not preloaded or row is out of range. */
+extern corm_result_t*
+corm_result_preloaded_by_name(corm_result_t* r, int row, const char* rel_name);
 
 /** RAII scope guard cleanup function for corm_result_t pointers. */
 static inline void

@@ -105,7 +105,7 @@ async_exec_structured(corm_query_t*   q,
     corm_err_t err = CORM_OK;
     if (bt->find_query && q->op == CORM_OP_SELECT) {
         *handled = true;
-        if (q->preload_rel[0] != '\0') {
+        if (q->preload_rel[0] != '\0' || q->preload_count > 0) {
             return CORM_ERR_UNSUPPORTED;
         }
         pthread_mutex_lock(&q->db->backend_lock);

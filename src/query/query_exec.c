@@ -115,7 +115,7 @@ corm_find(corm_query_t* q, corm_result_t** out)
          (q->select_cols.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->select_cols))));
     bool     use_cache = (q->db->cache != NULL && q->model != NULL && !q->no_cache &&
                       q->lock_mode == CORM_LOCK_NONE && !has_join_or_subq && q->db->tx_depth == 0 &&
-                      q->preload_rel[0] == '\0');
+                      q->preload_rel[0] == '\0' && q->preload_count == 0);
     uint64_t start_tx_seq = q->db->tx_seq;
     pthread_mutex_unlock(&q->db->backend_lock);
     char ver_snapshot[32] = "";
@@ -163,8 +163,8 @@ corm_find(corm_query_t* q, corm_result_t** out)
     }
 
     /* ── Preload relations (batch IN-clause — avoids N+1) ── */
-    if (err == CORM_OK && *out && q->preload_rel[0] && q->model && q->model->relations &&
-        q->model->relation_count > 0 && q->db->backend->query != NULL) {
+    if (err == CORM_OK && *out && (q->preload_count > 0 || q->preload_rel[0]) && q->model &&
+        q->model->relations && q->model->relation_count > 0 && q->db->backend->query != NULL) {
         corm_err_t perr = corm_preload_execute_relation(q, *out);
         if (perr != CORM_OK) {
             corm_result_release(*out);

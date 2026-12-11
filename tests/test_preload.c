@@ -235,10 +235,183 @@ test_prod21_preload_coercion_chunking_and_soft_delete(void)
     printf("test_prod21_preload_coercion_chunking_and_soft_delete PASSED\n");
 }
 
+typedef struct {
+    int  id;
+    char name[32];
+} m4_user_t;
+
+typedef struct {
+    int  id;
+    int  user_id;
+    char bio[64];
+} m4_profile_t;
+
+typedef struct {
+    int  id;
+    int  user_id;
+    char title[64];
+    int  published;
+} m4_post_t;
+
+typedef struct {
+    int  id;
+    int  post_id;
+    char body[64];
+} m4_comment_t;
+
+static corm_query_t*
+m4_published_posts_scope(corm_query_t* q, void* ctx)
+{
+    (void)ctx;
+    corm_query_where(q, "published = ?");
+    corm_query_bind(q, (corm_value_t){.type = CORM_INT, .v.i = 1});
+    corm_query_order(q, "id ASC");
+    return q;
+}
+
+static corm_query_t*
+m4_comment_order_scope(corm_query_t* q, void* ctx)
+{
+    (void)ctx;
+    return corm_query_order(q, "id DESC");
+}
+
+static void
+test_multi_scoped_and_nested_preload(void)
+{
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_field_t u_fields[] = {
+        CORM_FIELD(m4_user_t, id, CORM_INT, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+        CORM_FIELD(m4_user_t, name, CORM_STRING, CORM_FLAG_NOT_NULL, NULL),
+    };
+    corm_relation_t u_rels[] = {
+        {.name = "profile",
+         .type = CORM_REL_HAS_ONE,
+         .target_table = "m4_profiles",
+         .foreign_key = "user_id"},
+        {.name = "posts",
+         .type = CORM_REL_HAS_MANY,
+         .target_table = "m4_posts",
+         .foreign_key = "user_id"},
+    };
+    corm_model_t um = {.table_name = "m4_users",
+                       .struct_size = sizeof(m4_user_t),
+                       .fields = u_fields,
+                       .field_count = 2,
+                       .primary_key = &u_fields[0],
+                       .relations = u_rels,
+                       .relation_count = 2};
+
+    corm_field_t prof_fields[] = {
+        CORM_FIELD(m4_profile_t, id, CORM_INT, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+        CORM_FIELD(m4_profile_t, user_id, CORM_INT, CORM_FLAG_NOT_NULL, NULL),
+        CORM_FIELD(m4_profile_t, bio, CORM_STRING, 0, NULL),
+    };
+    corm_model_t profm = {.table_name = "m4_profiles",
+                          .struct_size = sizeof(m4_profile_t),
+                          .fields = prof_fields,
+                          .field_count = 3,
+                          .primary_key = &prof_fields[0]};
+
+    corm_field_t p_fields[] = {
+        CORM_FIELD(m4_post_t, id, CORM_INT, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+        CORM_FIELD(m4_post_t, user_id, CORM_INT, CORM_FLAG_NOT_NULL, NULL),
+        CORM_FIELD(m4_post_t, title, CORM_STRING, 0, NULL),
+        CORM_FIELD(m4_post_t, published, CORM_INT, 0, NULL),
+    };
+    corm_relation_t p_rels[] = {
+        {.name = "comments",
+         .type = CORM_REL_HAS_MANY,
+         .target_table = "m4_comments",
+         .foreign_key = "post_id"},
+    };
+    corm_model_t pm = {.table_name = "m4_posts",
+                       .struct_size = sizeof(m4_post_t),
+                       .fields = p_fields,
+                       .field_count = 4,
+                       .primary_key = &p_fields[0],
+                       .relations = p_rels,
+                       .relation_count = 1};
+
+    corm_field_t c_fields[] = {
+        CORM_FIELD(m4_comment_t, id, CORM_INT, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+        CORM_FIELD(m4_comment_t, post_id, CORM_INT, CORM_FLAG_NOT_NULL, NULL),
+        CORM_FIELD(m4_comment_t, body, CORM_STRING, 0, NULL),
+    };
+    corm_model_t cm = {.table_name = "m4_comments",
+                       .struct_size = sizeof(m4_comment_t),
+                       .fields = c_fields,
+                       .field_count = 3,
+                       .primary_key = &c_fields[0]};
+
+    corm_model_t* models[4] = {&um, &profm, &pm, &cm};
+    assert(corm_auto_migrate(db, models, 4) == CORM_OK);
+    for (int i = 0; i < 4; i++) {
+        assert(corm_register_model(db, models[i]) == CORM_OK);
+    }
+
+    assert(corm_exec(db, "INSERT INTO m4_users (id, name) VALUES (1, 'Alice')") == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO m4_profiles (user_id, bio) VALUES (1, 'Systems eng')") ==
+           CORM_OK);
+    assert(corm_exec(db,
+                     "INSERT INTO m4_posts (id, user_id, title, published) VALUES "
+                     "(10, 1, 'Draft', 0), (11, 1, 'Live', 1)") == CORM_OK);
+    assert(corm_exec(db,
+                     "INSERT INTO m4_comments (id, post_id, body) VALUES "
+                     "(100, 11, 'first'), (101, 11, 'second')") == CORM_OK);
+
+    /* Multi-relation + scoped + 3-level nested preload in one query */
+    corm_query_t* q = corm_query_new(db, &um);
+    corm_query_preload(q, "profile");
+    corm_query_preload_scoped(q, "posts", m4_published_posts_scope, NULL);
+    corm_query_preload_scoped(q, "posts.comments", m4_comment_order_scope, NULL);
+
+    corm_result_t* res = NULL;
+    assert(corm_find(q, &res) == CORM_OK && res && res->row_count == 1);
+
+    /* Legacy slot-0 accessor returns profile */
+    corm_result_t* prof = corm_result_preloaded(res, 0);
+    assert(prof && prof->row_count == 1);
+    assert(strcmp(corm_result_string(prof, 0, 2), "Systems eng") == 0);
+
+    /* Named accessor returns scoped posts (only published=1 -> id=11) */
+    corm_result_t* posts = corm_result_preloaded_by_name(res, 0, "posts");
+    assert(posts && posts->row_count == 1);
+    assert(corm_result_int(posts, 0, 0) == 11);
+    assert(strcmp(corm_result_string(posts, 0, 2), "Live") == 0);
+
+    /* Nested 3rd level: comments under post 11, ordered DESC by scope */
+    corm_result_t* comments = corm_result_preloaded_by_name(posts, 0, "comments");
+    assert(comments && comments->row_count == 2);
+    assert(corm_result_int(comments, 0, 0) == 101);
+    assert(strcmp(corm_result_string(comments, 0, 2), "second") == 0);
+    assert(corm_result_int(comments, 1, 0) == 100);
+
+    corm_result_release(res);
+
+    /* Invalid / over-deep preload paths fail closed */
+    corm_query_reset(q);
+    corm_query_preload(q, "a.b.c.d.e");
+    res = NULL;
+    assert(corm_find(q, &res) == CORM_ERR_TYPE && res == NULL);
+
+    corm_query_reset(q);
+    corm_query_preload(q, "posts; DROP TABLE m4_posts");
+    res = NULL;
+    assert(corm_find(q, &res) == CORM_ERR_TYPE && res == NULL);
+
+    corm_query_free(q);
+    corm_close(db);
+    printf("test_multi_scoped_and_nested_preload PASSED\n");
+}
+
 int
 main(void)
 {
     test_relation_preload();
     test_prod21_preload_coercion_chunking_and_soft_delete();
+    test_multi_scoped_and_nested_preload();
     return 0;
 }
