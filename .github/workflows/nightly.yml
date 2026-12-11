@@ -158,13 +158,26 @@ jobs:
           esac
 
       - name: Configure & build Release soak binary
-        run: >
-          cmake -B build
-          -DCMAKE_C_COMPILER=gcc
-          -DCMAKE_BUILD_TYPE=Release
-          ${{ matrix.cmake_flags }}
-          -DCORM_BUILD_TESTS=ON &&
-          cmake --build build --target test_soak --parallel $(nproc)
+        run: |
+          cmake -B build \
+            -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_BUILD_TYPE=Release \
+            ${{ matrix.cmake_flags }} \
+            -DCORM_BUILD_TESTS=ON
+          if [ "${{ matrix.backend }}" = "oracle" ]; then
+            cmake --build build --target test_soak test_oracle_integration --parallel $(nproc)
+          else
+            cmake --build build --target test_soak --parallel $(nproc)
+          fi
+
+      - name: Run Oracle integration tests
+        if: matrix.backend == 'oracle'
+        env:
+          CORM_ORACLE_DSN: ${{ matrix.dsn }}
+        run: |
+          set -euo pipefail
+          echo "--- Oracle End-to-End Integration Tests ---"
+          ./build/test_oracle_integration
 
       - name: Run soak test (${{ matrix.backend }})
         env:
