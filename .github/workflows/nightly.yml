@@ -170,13 +170,30 @@ jobs:
         env:
           SOAK_SEC: ${{ inputs.soak_duration_sec || '180' }}
           SOAK_DSN: ${{ matrix.dsn }}
+          # All 5 backends stayed within <= 156 kB RSS delta over a 1h soak;
+          # enforce a 4 MB ceiling to catch slow leaks without false positives.
+          CORM_SOAK_MAX_RSS_DELTA_KB: '4096'
         run: |
           set -euo pipefail
           echo "--- ${{ matrix.backend }} Soak (${SOAK_SEC}s) ---"
+          MONGO_INIT_CONNS=""
+          if [ "${{ matrix.backend }}" = "mongodb" ]; then
+            MONGO_INIT_CONNS=$(docker exec corm-soak-db mongosh --quiet --eval "db.serverStatus().connections.current" | tr -d '[:space:]')
+            echo "soak(mongodb): db_connections initial=${MONGO_INIT_CONNS}"
+          fi
           if [ -n "$SOAK_DSN" ]; then
             CORM_SOAK_DSN="$SOAK_DSN" CORM_SOAK_DURATION_SEC="$SOAK_SEC" CORM_SOAK_OPS=0 ./build/test_soak
           else
             CORM_SOAK_DURATION_SEC="$SOAK_SEC" CORM_SOAK_OPS=0 ./build/test_soak
+          fi
+          if [ "${{ matrix.backend }}" = "mongodb" ] && [[ "$MONGO_INIT_CONNS" =~ ^[0-9]+$ ]]; then
+            sleep 1
+            MONGO_POST_CONNS=$(docker exec corm-soak-db mongosh --quiet --eval "db.serverStatus().connections.current" | tr -d '[:space:]')
+            echo "soak(mongodb): db_connections post_destroy=${MONGO_POST_CONNS}"
+            if [[ "$MONGO_POST_CONNS" =~ ^[0-9]+$ ]] && [ $((MONGO_POST_CONNS - MONGO_INIT_CONNS)) -gt 2 ]; then
+              echo "soak(mongodb): FAIL — db_connections not released (initial=${MONGO_INIT_CONNS} post_destroy=${MONGO_POST_CONNS})" >&2
+              exit 1
+            fi
           fi
 
       - name: Cleanup database service

@@ -159,18 +159,29 @@ soak_sleep_ms(int64_t ms)
     nanosleep(&ts, NULL);
 }
 
+static int
+supports_db_conn_query(soak_backend_kind_t kind)
+{
+    return kind == SOAK_MYSQL || kind == SOAK_POSTGRES || kind == SOAK_ORACLE;
+}
+
 static int64_t
 query_db_connections_on_conn(corm_t* db, soak_backend_kind_t kind)
 {
-    if (!db || (kind != SOAK_MYSQL && kind != SOAK_POSTGRES)) {
+    if (!db || !supports_db_conn_query(kind)) {
         return -1;
     }
     corm_result_t* res = NULL;
-    const char*    sql =
-        (kind == SOAK_MYSQL)
-               ? "SHOW STATUS LIKE 'Threads_connected'"
-               : "SELECT count(*) FROM pg_stat_activity "
-                 "WHERE datname = current_database() AND backend_type = 'client backend'";
+    const char*    sql = NULL;
+    if (kind == SOAK_MYSQL) {
+        sql = "SHOW STATUS LIKE 'Threads_connected'";
+    } else if (kind == SOAK_POSTGRES) {
+        sql = "SELECT count(*) FROM pg_stat_activity "
+              "WHERE datname = current_database() AND backend_type = 'client backend'";
+    } else {
+        sql = "SELECT COUNT(*) FROM v$session "
+              "WHERE username = USER AND status <> 'KILLED'";
+    }
     int64_t conns = -1;
     if (corm_raw(db, sql, &res) == CORM_OK && res && res->row_count > 0) {
         if (kind == SOAK_MYSQL && corm_result_col_count(res) >= 2) {
@@ -189,7 +200,7 @@ query_db_connections_on_conn(corm_t* db, soak_backend_kind_t kind)
 static int64_t
 query_db_connections(corm_pool_t* pool, soak_backend_kind_t kind)
 {
-    if (kind != SOAK_MYSQL && kind != SOAK_POSTGRES) {
+    if (!supports_db_conn_query(kind)) {
         return -1;
     }
     corm_t* db = NULL;
@@ -204,7 +215,7 @@ query_db_connections(corm_pool_t* pool, soak_backend_kind_t kind)
 static int64_t
 query_db_connections_direct(const char* dsn, soak_backend_kind_t kind)
 {
-    if (!dsn || (kind != SOAK_MYSQL && kind != SOAK_POSTGRES)) {
+    if (!dsn || !supports_db_conn_query(kind)) {
         return -1;
     }
     corm_t* db = NULL;
@@ -618,7 +629,7 @@ main(void)
 
     corm_pool_destroy(pool);
 
-    if (kind == SOAK_MYSQL || kind == SOAK_POSTGRES) {
+    if (supports_db_conn_query(kind)) {
         soak_sleep_ms(200);
         int64_t post_destroy_db_conns = query_db_connections_direct(dsn, kind);
         printf("soak: db_connections post_destroy=%" PRId64 "\n", post_destroy_db_conns);
