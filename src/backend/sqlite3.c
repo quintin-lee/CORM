@@ -203,6 +203,7 @@ sqlite_get_stmt(corm_t*        db,
         int xrc = sqlite3_extended_errcode(handle);
         db->os_errno = xrc;
         corm_set_err_msg(db, "%s", sqlite3_errmsg(handle));
+        corm_set_err_sql(db, sql);
         return corm_map_sqlite_err(xrc);
     }
     if (out_tail) {
@@ -218,6 +219,7 @@ sqlite_get_stmt(corm_t*        db,
         if (cerr != CORM_OK) {
             sqlite3_finalize(stmt);
             corm_set_err_msg(db, "Failed to cache prepared statement");
+            corm_set_err_sql(db, sql);
             return cerr;
         }
     }
@@ -264,6 +266,7 @@ sqlite_open(corm_t* db, const char* dsn)
         rc = sqlite3_exec(handle, "PRAGMA journal_mode=WAL", NULL, NULL, &errmsg);
         if (rc != SQLITE_OK) {
             corm_set_err_msg(db, "%s", errmsg ? errmsg : "PRAGMA journal_mode failed");
+            corm_set_err_sql(db, "PRAGMA journal_mode=WAL");
             sqlite3_free(errmsg);
             sqlite3_close(handle);
             return CORM_ERR_BACKEND;
@@ -273,6 +276,7 @@ sqlite_open(corm_t* db, const char* dsn)
     rc = sqlite3_exec(handle, "PRAGMA foreign_keys=ON", NULL, NULL, &errmsg);
     if (rc != SQLITE_OK) {
         corm_set_err_msg(db, "%s", errmsg ? errmsg : "PRAGMA foreign_keys failed");
+        corm_set_err_sql(db, "PRAGMA foreign_keys=ON");
         sqlite3_free(errmsg);
         sqlite3_close(handle);
         return CORM_ERR_BACKEND;
@@ -355,6 +359,7 @@ sqlite_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
         if (is_first && param_count > 0 && has_more) {
             sqlite3_finalize(stmt);
             corm_set_err_msg(db, "Parameterized query cannot contain multiple statements");
+            corm_set_err_sql(db, cur);
             return CORM_ERR_BOUNDS;
         }
 
@@ -368,6 +373,7 @@ sqlite_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
                                  berr == CORM_ERR_BOUNDS
                                      ? "blob or datetime parameter out of bounds"
                                      : sqlite3_errmsg(handle));
+                corm_set_err_sql(db, cur);
                 if (cached) {
                     sqlite_cleanup_stmt(db, cur);
                 } else {
@@ -387,6 +393,7 @@ sqlite_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
             int xrc = sqlite3_extended_errcode(handle);
             db->os_errno = xrc;
             corm_set_err_msg(db, "%s", sqlite3_errmsg(handle));
+            corm_set_err_sql(db, cur);
             if (cached) {
                 sqlite_cleanup_stmt(db, cur);
             } else {
@@ -462,6 +469,7 @@ sqlite_query(
     if (sqlite_has_more_sql(tail)) {
         sqlite3_finalize(stmt);
         corm_set_err_msg(db, "Query cannot contain multiple statements");
+        corm_set_err_sql(db, sql);
         return CORM_ERR_BOUNDS;
     }
 
@@ -471,6 +479,7 @@ sqlite_query(
                          "%s",
                          berr == CORM_ERR_BOUNDS ? "blob or datetime parameter out of bounds"
                                                  : sqlite3_errmsg(handle));
+        corm_set_err_sql(db, sql);
         sqlite_cleanup_stmt(db, sql);
         return berr;
     }
@@ -669,6 +678,7 @@ sqlite_query(
         free(col_resolved);
         sqlite_cleanup_stmt(db, sql);
         corm_set_err_msg(db, "%s", sqlite3_errmsg(handle));
+        corm_set_err_sql(db, sql);
         return corm_map_sqlite_err(xrc);
     }
 

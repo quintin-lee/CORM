@@ -733,12 +733,14 @@ mysql_get_or_prepare_stmt(corm_t*                   db,
         entry = (corm_mysql_stmt_entry_t*)calloc(1, sizeof(corm_mysql_stmt_entry_t));
         if (!entry) {
             corm_set_err_msg(db, "Out of memory allocating MySQL statement entry");
+            corm_set_err_sql(db, sql);
             return CORM_ERR_NOMEM;
         }
         entry->stmt = mysql_stmt_init(handle);
         if (!entry->stmt) {
             mysql_stmt_entry_destroy(entry);
             corm_set_err_msg(db, "mysql_stmt_init failed");
+            corm_set_err_sql(db, sql);
             return CORM_ERR_NOMEM;
         }
 
@@ -746,6 +748,7 @@ mysql_get_or_prepare_stmt(corm_t*                   db,
             unsigned int myerr = mysql_stmt_errno(entry->stmt);
             db->os_errno = (int)myerr;
             corm_set_err_msg(db, "%s", mysql_stmt_error(entry->stmt));
+            corm_set_err_sql(db, sql);
             mysql_stmt_entry_destroy(entry);
             return corm_map_mysql_err(myerr);
         }
@@ -754,6 +757,7 @@ mysql_get_or_prepare_stmt(corm_t*                   db,
         if (cerr != CORM_OK) {
             mysql_stmt_entry_destroy(entry);
             corm_set_err_msg(db, "Failed to cache prepared statement");
+            corm_set_err_sql(db, sql);
             return cerr == CORM_ERR_NOMEM ? CORM_ERR_NOMEM : CORM_ERR_BACKEND;
         }
     } else {
@@ -797,6 +801,7 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
             unsigned int myerr = mysql_errno(handle);
             db->os_errno = (int)myerr;
             corm_set_err_msg(db, "%s", mysql_error(handle));
+            corm_set_err_sql(db, sql);
             return corm_map_mysql_err(myerr);
         }
         db->last_insert_id_val = (int64_t)mysql_insert_id(handle);
@@ -813,6 +818,7 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
                 unsigned int myerr = mysql_errno(handle);
                 db->os_errno = (int)myerr;
                 corm_set_err_msg(db, "%s", mysql_error(handle));
+                corm_set_err_sql(db, sql);
                 return corm_map_mysql_err(myerr);
             }
             nrc = mysql_next_result(handle);
@@ -821,6 +827,7 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
             unsigned int myerr = mysql_errno(handle);
             db->os_errno = (int)myerr;
             corm_set_err_msg(db, "%s", mysql_error(handle));
+            corm_set_err_sql(db, sql);
             return corm_map_mysql_err(myerr);
         }
         return CORM_OK;
@@ -828,8 +835,8 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 
     corm_mysql_stmt_entry_t* entry = NULL;
     corm_err_t               perr = mysql_get_or_prepare_stmt(db, handle, sql, &entry);
-    if (perr != CORM_OK) {
-        return perr;
+    if (perr != CORM_OK || !entry) {
+        return perr != CORM_OK ? perr : CORM_ERR_BACKEND;
     }
     MYSQL_STMT* stmt = entry->stmt;
 
@@ -837,6 +844,7 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
     if (corm_mysql_check_param_count(expected, param_count) != CORM_OK) {
         corm_set_err_msg(
             db, "Parameter count mismatch: expected %lu, got %d", expected, param_count);
+        corm_set_err_sql(db, sql);
         return CORM_ERR_BOUNDS;
     }
 
@@ -850,6 +858,7 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
         unsigned int myerr = mysql_stmt_errno(stmt);
         db->os_errno = (int)myerr;
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+        corm_set_err_sql(db, sql);
         mysql_evict_or_clear_stmt(db, entry, sql);
         mysql_free_bind(bind, params, param_count);
         return corm_map_mysql_err(myerr);
@@ -859,6 +868,7 @@ mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
         unsigned int myerr = mysql_stmt_errno(stmt);
         db->os_errno = (int)myerr;
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+        corm_set_err_sql(db, sql);
         mysql_evict_or_clear_stmt(db, entry, sql);
         mysql_free_bind(bind, params, param_count);
         return corm_map_mysql_err(myerr);
@@ -1119,8 +1129,8 @@ mysql_stmt_query(corm_t*         db,
 {
     corm_mysql_stmt_entry_t* entry = NULL;
     corm_err_t               perr = mysql_get_or_prepare_stmt(db, handle, sql, &entry);
-    if (perr != CORM_OK) {
-        return perr;
+    if (perr != CORM_OK || !entry) {
+        return perr != CORM_OK ? perr : CORM_ERR_BACKEND;
     }
     MYSQL_STMT* stmt = entry->stmt;
 
@@ -1128,6 +1138,7 @@ mysql_stmt_query(corm_t*         db,
     if (corm_mysql_check_param_count(expected, param_count) != CORM_OK) {
         corm_set_err_msg(
             db, "Parameter count mismatch: expected %lu, got %d", expected, param_count);
+        corm_set_err_sql(db, sql);
         return CORM_ERR_BOUNDS;
     }
 
@@ -1141,6 +1152,7 @@ mysql_stmt_query(corm_t*         db,
             unsigned int myerr = mysql_stmt_errno(stmt);
             db->os_errno = (int)myerr;
             corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+            corm_set_err_sql(db, sql);
             mysql_evict_or_clear_stmt(db, entry, sql);
             mysql_free_bind(bind, params, param_count);
             return corm_map_mysql_err(myerr);
@@ -1152,6 +1164,7 @@ mysql_stmt_query(corm_t*         db,
         unsigned int myerr = mysql_stmt_errno(stmt);
         db->os_errno = (int)myerr;
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+        corm_set_err_sql(db, sql);
         mysql_evict_or_clear_stmt(db, entry, sql);
         mysql_free_bind(bind, params, param_count);
         return corm_map_mysql_err(myerr);
@@ -1168,6 +1181,7 @@ mysql_stmt_query(corm_t*         db,
         unsigned int myerr = mysql_stmt_errno(stmt);
         db->os_errno = (int)myerr;
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+        corm_set_err_sql(db, sql);
         mysql_evict_or_clear_stmt(db, entry, sql);
         mysql_free_bind(bind, params, param_count);
         return corm_map_mysql_err(myerr);
@@ -1414,9 +1428,14 @@ corm_mysql_query(
             unsigned int myerr = mysql_errno(handle);
             db->os_errno = (int)myerr;
             corm_set_err_msg(db, "%s", mysql_error(handle));
+            corm_set_err_sql(db, sql);
             return corm_map_mysql_err(myerr);
         }
-        return mysql_simple_query(db, handle, out);
+        corm_err_t qerr = mysql_simple_query(db, handle, out);
+        if (qerr != CORM_OK) {
+            corm_set_err_sql(db, sql);
+        }
+        return qerr;
     }
 
     return mysql_stmt_query(db, handle, sql, params, param_count, out);
@@ -1537,6 +1556,7 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
 
     if (mysql_query(handle, sql) != 0) {
         corm_set_err_msg(db, "%s", mysql_error(handle));
+        corm_set_err_sql(db, sql);
         return CORM_ERR_BACKEND;
     }
 
@@ -1544,6 +1564,7 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
     if (!mysql_res) {
         if (mysql_field_count(handle) != 0 || mysql_errno(handle) != 0) {
             corm_set_err_msg(db, "%s", mysql_error(handle));
+            corm_set_err_sql(db, sql);
             return CORM_ERR_BACKEND;
         }
         *out = NULL;
@@ -1594,6 +1615,7 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
     }
     if (mysql_errno(handle) != 0) {
         corm_set_err_msg(db, "%s", mysql_error(handle));
+        corm_set_err_sql(db, sql);
         corm_column_info_free(*out, n);
         *out = NULL;
         mysql_free_result(mysql_res);
@@ -1677,6 +1699,7 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
 
     if (mysql_query(handle, sql) != 0) {
         corm_set_err_msg(db, "%s", mysql_error(handle));
+        corm_set_err_sql(db, sql);
         return CORM_ERR_BACKEND;
     }
 
@@ -1684,6 +1707,7 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
     if (!mysql_res) {
         if (mysql_field_count(handle) != 0 || mysql_errno(handle) != 0) {
             corm_set_err_msg(db, "%s", mysql_error(handle));
+            corm_set_err_sql(db, sql);
             return CORM_ERR_BACKEND;
         }
         return CORM_OK;
@@ -1736,6 +1760,7 @@ mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** o
     }
     if (mysql_errno(handle) != 0) {
         corm_set_err_msg(db, "%s", mysql_error(handle));
+        corm_set_err_sql(db, sql);
         mysql_idx_rows_free(rows, row_cnt);
         mysql_free_result(mysql_res);
         return CORM_ERR_BACKEND;
@@ -1995,6 +2020,9 @@ static corm_backend_t mysql_backend = {
     .exec2 = mysql_exec2,
     .create_index = mysql_create_index,
     .drop_index = mysql_drop_index,
+    /* MySQL KILL QUERY requires a secondary control connection, which would force
+     * retaining plaintext credentials instead of scrubbing them via corm_secure_zero().
+     * Long-running queries rely on MYSQL_OPT_READ_TIMEOUT / server MAX_EXECUTION_TIME. */
     .interrupt = NULL,
 };
 

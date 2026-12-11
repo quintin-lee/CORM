@@ -46,6 +46,12 @@ test_pg_connect(void)
         corm_close(db);
         return 0;
     }
+    corm_backend_t* pg_bt = corm_get_backend(CORM_BACKEND_POSTGRES);
+    if (!pg_bt || !pg_bt->interrupt) {
+        fprintf(stderr, "PG backend missing interrupt hook\n");
+        corm_close(db);
+        return 0;
+    }
     printf("PostgreSQL connection successful\n");
     corm_close(db);
     return 1;

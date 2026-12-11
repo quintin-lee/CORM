@@ -539,6 +539,32 @@ test_sqlite_escape_and_describe_indexes_deterministic(void)
     PASS();
 }
 
+static void
+test_sqlite_direct_backend_error_sql(void)
+{
+    TEST("SQLite backend directly populates error SQL context");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_backend_t* bt = corm_get_backend(CORM_BACKEND_SQLITE);
+    assert(bt && bt->exec && bt->query);
+
+    const char*    bad_sql = "SELECT * FROM sqlite_missing_direct_tbl";
+    corm_result_t* r = NULL;
+    assert(bt->query(db, bad_sql, NULL, 0, &r) != CORM_OK);
+    assert(r == NULL);
+    const corm_error_t* err = corm_get_error(db);
+    assert(err && err->sql && strcmp(err->sql, bad_sql) == 0);
+
+    corm_value_t p = {.type = CORM_INT, .v.i = 1};
+    const char*  multi_sql = "SELECT ?; SELECT 2";
+    assert(bt->exec(db, multi_sql, &p, 1) == CORM_ERR_BOUNDS);
+    err = corm_get_error(db);
+    assert(err && err->sql && strcmp(err->sql, multi_sql) == 0);
+
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -554,6 +580,7 @@ main(void)
     test_sqlite_multi_stmt_reset_uri_and_null_guards();
     test_sqlite_constraint_error_mapping();
     test_sqlite_escape_and_describe_indexes_deterministic();
+    test_sqlite_direct_backend_error_sql();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

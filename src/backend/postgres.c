@@ -5,6 +5,7 @@
 
 #ifdef CORM_HAVE_POSTGRES
 #include <libpq-fe.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #endif
 
@@ -416,10 +417,12 @@ corm_map_pg_sqlstate(const char* sqlstate)
 #ifdef CORM_HAVE_POSTGRES
 
 typedef struct {
-    PGconn* conn;
-    char**  pending_dealloc;
-    int     pending_count;
-    int     pending_cap;
+    PGconn*         conn;
+    char**          pending_dealloc;
+    int             pending_count;
+    int             pending_cap;
+    pthread_mutex_t cancel_lock;
+    PGcancel*       cancel;
 } pg_conn_t;
 
 typedef struct {
@@ -563,6 +566,7 @@ pg_get_or_prepare_stmt(
         corm_err_t  mapped =
             (PQstatus(handle) != CONNECTION_OK) ? CORM_ERR_RESET : corm_map_pg_sqlstate(sqlstate);
         corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+        corm_set_err_sql(db, sql);
         if (pp) {
             PQclear(pp);
         }
@@ -627,6 +631,7 @@ pg_open(corm_t* db, const char* dsn)
         PGresult* tr = PQexec(handle, stmt_sql);
         if (!tr || PQresultStatus(tr) != PGRES_COMMAND_OK) {
             corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+            corm_set_err_sql(db, stmt_sql);
             if (tr) {
                 PQclear(tr);
             }
@@ -641,6 +646,12 @@ pg_open(corm_t* db, const char* dsn)
         PQfinish(handle);
         return CORM_ERR_NOMEM;
     }
+    if (pthread_mutex_init(&pconn->cancel_lock, NULL) != 0) {
+        corm_free(pconn);
+        PQfinish(handle);
+        return CORM_ERR_LOCK;
+    }
+    pconn->cancel = PQgetCancel(handle);
     pconn->conn = handle;
     db->conn = pconn;
     /* Wire up statement cache: on eviction, DEALLOCATE and free entry */
@@ -659,6 +670,14 @@ pg_close(corm_t* db)
     pg_conn_t* pconn = (pg_conn_t*)db->conn;
     if (pconn) {
         pg_free_pending_dealloc(pconn);
+        pthread_mutex_lock(&pconn->cancel_lock);
+        PGcancel* cancel = pconn->cancel;
+        pconn->cancel = NULL;
+        pthread_mutex_unlock(&pconn->cancel_lock);
+        if (cancel) {
+            PQfreeCancel(cancel);
+        }
+        pthread_mutex_destroy(&pconn->cancel_lock);
         if (pconn->conn) {
             PQfinish(pconn->conn);
             pconn->conn = NULL;
@@ -667,6 +686,22 @@ pg_close(corm_t* db)
         db->conn = NULL;
     }
     return CORM_OK;
+}
+
+/* Cancel an in-flight PostgreSQL query using a preallocated PGcancel object. */
+static void
+pg_interrupt(corm_t* db)
+{
+    if (!db || !db->conn) {
+        return;
+    }
+    pg_conn_t* pconn = (pg_conn_t*)db->conn;
+    pthread_mutex_lock(&pconn->cancel_lock);
+    if (pconn->cancel) {
+        char errbuf[256];
+        (void)PQcancel(pconn->cancel, errbuf, (int)sizeof(errbuf));
+    }
+    pthread_mutex_unlock(&pconn->cancel_lock);
 }
 
 static corm_err_t
@@ -869,6 +904,7 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
                                      ? CORM_ERR_RESET
                                      : corm_map_pg_sqlstate(sqlstate);
             corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+            corm_set_err_sql(db, sql);
             pg_handle_exec_failure(db, pconn, pgres, sql);
             PQclear(pgres);
             return mapped;
@@ -894,6 +930,7 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
                                      ? CORM_ERR_RESET
                                      : corm_map_pg_sqlstate(sqlstate);
             corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+            corm_set_err_sql(db, sql);
             PQclear(pgres);
             return mapped;
         }
@@ -961,6 +998,7 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
         corm_err_t  mapped =
             (PQstatus(handle) != CONNECTION_OK) ? CORM_ERR_RESET : corm_map_pg_sqlstate(sqlstate);
         corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+        corm_set_err_sql(db, sql);
         if (param_count > 0) {
             pg_handle_exec_failure(db, pconn, pgres, sql);
         }
@@ -1195,6 +1233,7 @@ pg_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, 
             PQclear(pgres);
         }
         corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+        corm_set_err_sql(db, sql);
         return CORM_ERR_BACKEND;
     }
 
@@ -1268,6 +1307,7 @@ pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out,
             PQclear(pgres);
         }
         corm_set_err_msg(db, "%s", PQerrorMessage(handle));
+        corm_set_err_sql(db, sql);
         return CORM_ERR_BACKEND;
     }
 
@@ -1452,7 +1492,7 @@ static corm_backend_t postgres_backend = {
     .exec2 = pg_exec2,
     .create_index = pg_create_index,
     .drop_index = pg_drop_index,
-    .interrupt = NULL,
+    .interrupt = pg_interrupt,
 };
 
 __attribute__((constructor)) static void
