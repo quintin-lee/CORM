@@ -97,6 +97,48 @@ jobs:
           /tmp/corm-consumer/pc_consumer
           rm -rf /tmp/corm-stage /tmp/corm-consumer
 
+      - name: Prometheus bridge smoke test
+        if: matrix.config.name == 'gcc Release'
+        run: |
+          set -euo pipefail
+          CORM_PROM_PORT=19090 CORM_PROM_BIND=127.0.0.1 ./build/corm_prometheus_bridge &
+          BRIDGE_PID=$!
+          trap "kill -TERM $BRIDGE_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:19090/metrics > /tmp/corm_metrics.txt 2>/dev/null; then
+              break
+            fi
+            sleep 0.2
+          done
+          cat /tmp/corm_metrics.txt
+          grep -q '^corm_connections_total ' /tmp/corm_metrics.txt
+          grep -q '^corm_sql_queries_total [1-9]' /tmp/corm_metrics.txt
+          grep -q '^corm_sql_duration_us_sum ' /tmp/corm_metrics.txt
+          kill -TERM "$BRIDGE_PID"
+          wait "$BRIDGE_PID"
+          rm -f /tmp/corm_metrics.txt
+
+      - name: Fuzzer smoke test
+        if: matrix.config.name == 'clang Release'
+        run: |
+          set -euo pipefail
+          cmake -B build-fuzz \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_FLAGS="-fsanitize=fuzzer-no-link,address" \
+            -DCORM_WITH_SQLITE3=ON \
+            -DCORM_WITH_MYSQL=OFF \
+            -DCORM_WITH_POSTGRES=OFF \
+            -DCORM_WITH_MONGODB=OFF \
+            -DCORM_WITH_REDIS=OFF \
+            -DCORM_BUILD_TESTS=OFF \
+            -DCORM_BUILD_EXAMPLES=OFF \
+            -DCORM_ENABLE_BENCHMARKS=ON
+          cmake --build build-fuzz --target fuzz_builder fuzz_dialect --parallel $(nproc)
+          ./build-fuzz/fuzz_dialect -max_total_time=5 -rss_limit_mb=2048
+          ./build-fuzz/fuzz_builder -max_total_time=5 -rss_limit_mb=2048
+          rm -rf build-fuzz
+
       - name: Sanitizer output
         if: failure()
         working-directory: build
@@ -188,6 +230,7 @@ jobs:
             openssl \
             mysql-client \
             postgresql-client \
+            pgbouncer \
             redis-tools
 
       - name: Wait for databases
@@ -210,11 +253,11 @@ jobs:
           done
           echo "Databases ready."
 
-      - name: Start TLS database services (MySQL, PostgreSQL & Redis)
+      - name: Start TLS database services (MySQL, PostgreSQL, Redis, MongoDB RS) & PgBouncer
         run: |
           set -euo pipefail
-          rm -rf /tmp/corm-tls
-          mkdir -p /tmp/corm-tls
+          rm -rf /tmp/corm-tls /tmp/corm-pgb
+          mkdir -p /tmp/corm-tls /tmp/corm-pgb
           cat > /tmp/corm-tls/san.cnf <<'EOF'
           basicConstraints=CA:FALSE
           keyUsage=digitalSignature,keyEncipherment
@@ -237,9 +280,11 @@ jobs:
           openssl x509 -req -in /tmp/corm-tls/server.csr \
             -CA /tmp/corm-tls/ca.crt -CAkey /tmp/corm-tls/ca.key -CAcreateserial \
             -out /tmp/corm-tls/server.crt -days 2 -extfile /tmp/corm-tls/san.cnf
+          cat /tmp/corm-tls/server.crt /tmp/corm-tls/server.key > /tmp/corm-tls/mongodb.pem
+          openssl rand -base64 756 > /tmp/corm-tls/mongo.keyfile
           chmod 644 /tmp/corm-tls/*
 
-          docker rm -f corm-mysql-tls corm-pg-tls corm-redis-tls 2>/dev/null || true
+          docker rm -f corm-mysql-tls corm-pg-tls corm-redis-tls corm-mongo-tls 2>/dev/null || true
 
           docker run -d --name corm-mysql-tls -p 127.0.0.1:3307:3306 \
             -e MYSQL_ROOT_PASSWORD=testpassword -e MYSQL_DATABASE=corm_test \
@@ -254,6 +299,10 @@ jobs:
           docker run -d --name corm-redis-tls -p 127.0.0.1:6380:6380 \
             -v /tmp/corm-tls:/tls:ro redis:7 \
             redis-server --port 0 --tls-port 6380 --tls-cert-file /tls/server.crt --tls-key-file /tls/server.key --tls-ca-cert-file /tls/ca.crt --tls-auth-clients no
+
+          docker run -d --name corm-mongo-tls -p 127.0.0.1:27018:27018 \
+            -v /tmp/corm-tls:/tls:ro --entrypoint bash mongo:7 \
+            -c 'mkdir -p /etc/mongo-tls && cp /tls/ca.crt /tls/mongodb.pem /tls/mongo.keyfile /etc/mongo-tls/ && chown -R mongodb:mongodb /etc/mongo-tls && chmod 600 /etc/mongo-tls/mongodb.pem /etc/mongo-tls/mongo.keyfile && exec mongod --port 27018 --bind_ip_all --replSet rs0 --tlsMode requireTLS --tlsCertificateKeyFile /etc/mongo-tls/mongodb.pem --tlsCAFile /etc/mongo-tls/ca.crt --auth --keyFile /etc/mongo-tls/mongo.keyfile'
 
           echo "Waiting for TLS MySQL..."
           for i in $(seq 1 90); do
@@ -290,7 +339,84 @@ jobs:
             fi
             sleep 1
           done
-          echo "TLS services ready."
+
+          echo "Initializing TLS + SCRAM MongoDB Replica Set..."
+          for i in $(seq 1 60); do
+            if docker exec corm-mongo-tls mongosh --quiet --host 127.0.0.1 --port 27018 --tls --tlsCAFile /etc/mongo-tls/ca.crt --eval 'db.adminCommand({ping:1}).ok' >/dev/null 2>&1; then
+              break
+            fi
+            if [ "$i" -eq 60 ]; then
+              docker logs corm-mongo-tls || true
+              exit 1
+            fi
+            sleep 1
+          done
+          docker exec corm-mongo-tls mongosh --quiet --host 127.0.0.1 --port 27018 --tls --tlsCAFile /etc/mongo-tls/ca.crt --eval 'rs.initiate({_id:"rs0", members:[{_id:0, host:"127.0.0.1:27018"}]})'
+          for i in $(seq 1 60); do
+            if docker exec corm-mongo-tls mongosh --quiet --host 127.0.0.1 --port 27018 --tls --tlsCAFile /etc/mongo-tls/ca.crt --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)' >/dev/null 2>&1; then
+              break
+            fi
+            if [ "$i" -eq 60 ]; then
+              docker logs corm-mongo-tls || true
+              exit 1
+            fi
+            sleep 1
+          done
+          docker exec corm-mongo-tls mongosh --quiet --host 127.0.0.1 --port 27018 --tls --tlsCAFile /etc/mongo-tls/ca.crt --eval 'db.getSiblingDB("admin").createUser({user:"cormuser",pwd:"cormpass",roles:[{role:"root",db:"admin"}]})'
+
+          echo "Starting PgBouncer (transaction + noprep)..."
+          sudo systemctl stop pgbouncer 2>/dev/null || true
+          pgbouncer --version
+          cat > /tmp/corm-pgb/userlist.txt <<'EOF'
+          "postgres" "testpassword"
+          EOF
+          cat > /tmp/corm-pgb/txn.ini <<'EOF'
+          [databases]
+          postgres = host=127.0.0.1 port=5432 dbname=postgres
+
+          [pgbouncer]
+          listen_addr = 127.0.0.1
+          listen_port = 6432
+          auth_type = scram-sha-256
+          auth_file = /tmp/corm-pgb/userlist.txt
+          pool_mode = transaction
+          max_client_conn = 100
+          default_pool_size = 10
+          max_prepared_statements = 100
+          pidfile = /tmp/corm-pgb/pgb-txn.pid
+          logfile = /tmp/corm-pgb/pgb-txn.log
+          EOF
+          cat > /tmp/corm-pgb/noprep.ini <<'EOF'
+          [databases]
+          postgres = host=127.0.0.1 port=5432 dbname=postgres
+
+          [pgbouncer]
+          listen_addr = 127.0.0.1
+          listen_port = 6433
+          auth_type = scram-sha-256
+          auth_file = /tmp/corm-pgb/userlist.txt
+          pool_mode = transaction
+          max_client_conn = 100
+          default_pool_size = 10
+          max_prepared_statements = 0
+          pidfile = /tmp/corm-pgb/pgb-noprep.pid
+          logfile = /tmp/corm-pgb/pgb-noprep.log
+          EOF
+          pgbouncer -d /tmp/corm-pgb/txn.ini
+          pgbouncer -d /tmp/corm-pgb/noprep.ini
+          for port in 6432 6433; do
+            for i in $(seq 1 30); do
+              if PGPASSWORD=testpassword psql "host=127.0.0.1 port=$port user=postgres dbname=postgres" -c 'SELECT 1' >/dev/null 2>&1; then
+                break
+              fi
+              if [ "$i" -eq 30 ]; then
+                cat /tmp/corm-pgb/pgb-*.log || true
+                exit 1
+              fi
+              sleep 1
+            done
+          done
+          echo "TLS & PgBouncer services ready."
 
       - name: Configure & build integration tests (ASan + UBSan)
         run: >
@@ -306,7 +432,7 @@ jobs:
           -DCORM_ENABLE_ASAN=ON
           -DCORM_ENABLE_UBSAN=ON &&
           cmake --build build-san
-          --target test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration test_redis_fencing test_mongodb_tls_txn
+          --target test_mysql_integration test_postgres_integration test_pgbouncer_integration test_mongodb_integration test_redis_integration test_redis_fencing test_mongodb_tls_txn test_soak
           --parallel $(nproc)
 
       - name: Run integration tests (ASan + UBSan)
@@ -316,6 +442,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: testpassword
           POSTGRES_PASSWORD: testpassword
           MONGODB_URI: mongodb://127.0.0.1:27017/corm_test
+          MONGODB_TLS_URI: mongodb://cormuser:cormpass@127.0.0.1:27018/corm_test?authSource=admin&replicaSet=rs0&tls=true&tlsCAFile=/tmp/corm-tls/ca.crt
+          MONGODB_TLS_BAD_CA_URI: mongodb://cormuser:cormpass@127.0.0.1:27018/corm_test?authSource=admin&replicaSet=rs0&tls=true&tlsCAFile=/tmp/corm-tls/wrong-ca.crt
+          MONGODB_REPLICA_SET: rs0
+          CORM_REQUIRE_MONGO_TLS_TXN: "1"
+          PGBOUNCER_TXN_DSN: postgres://postgres:testpassword@127.0.0.1:6432/postgres
+          PGBOUNCER_NOPREP_DSN: postgres://postgres:testpassword@127.0.0.1:6433/postgres
+          CORM_REQUIRE_PGBOUNCER: "1"
           REDIS_URI: redis://127.0.0.1:6379/0
           MYSQL_TLS_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/ca.crt
           MYSQL_TLS_BAD_CA_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/wrong-ca.crt
@@ -325,8 +458,14 @@ jobs:
           REDIS_TLS_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/ca.crt
           REDIS_TLS_BAD_CA_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/wrong-ca.crt
         run: |
-          for bin in test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration test_redis_fencing test_mongodb_tls_txn; do
+          for bin in test_mysql_integration test_postgres_integration test_pgbouncer_integration test_mongodb_integration test_redis_integration test_redis_fencing test_mongodb_tls_txn; do
             "./build-san/$bin"
+          done
+          for dsn in \
+            "mysql://root:testpassword@127.0.0.1:3306/corm_test" \
+            "postgres://postgres:testpassword@127.0.0.1:5432/postgres" \
+            "mongodb://127.0.0.1:27017/corm_test"; do
+            CORM_SOAK_DSN="$dsn" CORM_SOAK_DURATION_SEC=5 CORM_SOAK_OPS=0 ./build-san/test_soak
           done
 
       - name: Configure CMake (with MySQL, PostgreSQL, MongoDB & Redis)
@@ -349,6 +488,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: testpassword
           POSTGRES_PASSWORD: testpassword
           MONGODB_URI: mongodb://127.0.0.1:27017/corm_test
+          MONGODB_TLS_URI: mongodb://cormuser:cormpass@127.0.0.1:27018/corm_test?authSource=admin&replicaSet=rs0&tls=true&tlsCAFile=/tmp/corm-tls/ca.crt
+          MONGODB_TLS_BAD_CA_URI: mongodb://cormuser:cormpass@127.0.0.1:27018/corm_test?authSource=admin&replicaSet=rs0&tls=true&tlsCAFile=/tmp/corm-tls/wrong-ca.crt
+          MONGODB_REPLICA_SET: rs0
+          CORM_REQUIRE_MONGO_TLS_TXN: "1"
+          PGBOUNCER_TXN_DSN: postgres://postgres:testpassword@127.0.0.1:6432/postgres
+          PGBOUNCER_NOPREP_DSN: postgres://postgres:testpassword@127.0.0.1:6433/postgres
+          CORM_REQUIRE_PGBOUNCER: "1"
           REDIS_URI: redis://127.0.0.1:6379/0
           MYSQL_TLS_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/ca.crt
           MYSQL_TLS_BAD_CA_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/wrong-ca.crt
@@ -358,19 +504,28 @@ jobs:
           REDIS_TLS_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/ca.crt
           REDIS_TLS_BAD_CA_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/wrong-ca.crt
         run: |
-          for bin in test_mysql_integration test_postgres_integration test_mongodb_integration test_redis_integration test_redis_fencing test_mongodb_tls_txn; do
+          for bin in test_mysql_integration test_postgres_integration test_pgbouncer_integration test_mongodb_integration test_redis_integration test_redis_fencing test_mongodb_tls_txn; do
             if [ ! -f "./build/$bin" ]; then
               echo "$bin binary not built"
               exit 1
             fi
             "./build/$bin"
           done
+          for dsn in \
+            "mysql://root:testpassword@127.0.0.1:3306/corm_test" \
+            "postgres://postgres:testpassword@127.0.0.1:5432/postgres" \
+            "mongodb://127.0.0.1:27017/corm_test"; do
+            CORM_SOAK_DSN="$dsn" CORM_SOAK_DURATION_SEC=5 CORM_SOAK_OPS=0 ./build/test_soak
+          done
 
       - name: Cleanup TLS services
         if: always()
         run: |
-          docker rm -f corm-mysql-tls corm-pg-tls corm-redis-tls 2>/dev/null || true
-          rm -rf /tmp/corm-tls
+          for p in /tmp/corm-pgb/pgb-*.pid; do
+            [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null || true
+          done
+          docker rm -f corm-mysql-tls corm-pg-tls corm-redis-tls corm-mongo-tls 2>/dev/null || true
+          rm -rf /tmp/corm-tls /tmp/corm-pgb
 
   macos-build:
     name: macOS Clang Release (SQLite3)

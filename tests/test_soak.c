@@ -1,21 +1,16 @@
-/* test_soak.c — hour-level long soak test for CORM
+/* test_soak.c — multi-backend continuous soak test for CORM
  *
- * Purpose: CI currently validates seconds-level concurrency and disconnect
- * recovery only.  Before release, run this test for 1–2 hours against real
- * business SQL to validate long-term stability:
+ * Purpose: Validates long-term stability (RSS, FD count, DB connection count,
+ * and clean connection release) across SQLite3, MySQL, PostgreSQL, and MongoDB.
  *
- *   * Process RSS memory must remain flat (no leak growth).
- *   * Process FD count must remain flat (no leak growth).
- *   * Database-side Threads_connected (MySQL) / pg_stat_activity (PG) /
- *     connections (MongoDB) must remain flat.
- *   * Every borrow/release cycle must leave the connection clean
- *     (tx_depth == 0, no poisoned state, no error residue).
- *
- * Default runtime is short (so CI can run it in seconds).  Set
- * CORM_SOAK_DURATION_SEC to a large value (e.g. 7200 for 2 hours) and
- * CORM_SOAK_WORKERS / CORM_SOAK_OPS to scale load before a production cutover.
- *
- * Backend: SQLite3 (always available, no external server required).
+ * Environment knobs:
+ *   CORM_SOAK_DSN            — Target DSN (default: temp WAL SQLite DB)
+ *   CORM_SOAK_DURATION_SEC   — Wall-clock duration in seconds (default: 3)
+ *   CORM_SOAK_WORKERS        — Concurrent worker threads (default: 4)
+ *   CORM_SOAK_OPS            — Max ops/worker; 0 = run continuously until
+ *                              duration elapses (default: 50 when DSN unset,
+ *                              0 when CORM_SOAK_DSN is set)
+ *   CORM_SOAK_MAX_FD_GROWTH  — Max allowed FD delta from warmup (default: 16)
  */
 
 #ifndef __APPLE__
@@ -34,6 +29,30 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+typedef struct {
+    int64_t id;
+    char    code[48];
+    int     worker;
+    int64_t seq;
+    char    val[64];
+} soak_item_t;
+
+static corm_field_t soak_item_fields[] = {
+    CORM_FIELD(soak_item_t, id, CORM_INT64, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+    CORM_FIELD(soak_item_t, code, CORM_STRING, CORM_FLAG_NOT_NULL | CORM_FLAG_UNIQUE, NULL),
+    CORM_FIELD(soak_item_t, worker, CORM_INT, CORM_FLAG_INDEX, NULL),
+    CORM_FIELD(soak_item_t, seq, CORM_INT64, CORM_FLAG_INDEX, NULL),
+    CORM_FIELD(soak_item_t, val, CORM_STRING, CORM_FLAG_NOT_NULL, NULL),
+};
+
+static corm_model_t soak_item_model = {
+    .table_name = "corm_soak_items",
+    .struct_size = sizeof(soak_item_t),
+    .fields = soak_item_fields,
+    .field_count = 5,
+    .primary_key = &soak_item_fields[0],
+};
 
 /* ── Process-level RSS / FD sampling (Linux /proc self, macOS mach/dev/fd) ── */
 
@@ -89,7 +108,29 @@ proc_fd_count(void)
     return n;
 }
 
-/* ── Test knobs ───────────────────────────────────────────────────────── */
+/* ── Backend helpers ──────────────────────────────────────────────────── */
+
+typedef enum {
+    SOAK_SQLITE = 0,
+    SOAK_MYSQL,
+    SOAK_POSTGRES,
+    SOAK_MONGODB,
+} soak_backend_kind_t;
+
+static soak_backend_kind_t
+detect_backend(const char* dsn)
+{
+    if (strncmp(dsn, "mysql://", 8) == 0) {
+        return SOAK_MYSQL;
+    }
+    if (strncmp(dsn, "postgres://", 11) == 0 || strncmp(dsn, "postgresql://", 13) == 0) {
+        return SOAK_POSTGRES;
+    }
+    if (strncmp(dsn, "mongodb://", 10) == 0 || strncmp(dsn, "mongodb+srv://", 14) == 0) {
+        return SOAK_MONGODB;
+    }
+    return SOAK_SQLITE;
+}
 
 static int64_t
 env_i64(const char* name, int64_t def)
@@ -101,14 +142,6 @@ env_i64(const char* name, int64_t def)
     return strtoll(v, NULL, 10);
 }
 
-typedef struct {
-    corm_pool_t*          pool;
-    int                   worker_id;
-    int64_t               ops;
-    atomic_int*           failures;
-    atomic_uint_fast64_t* total_ops;
-} soak_worker_arg_t;
-
 static void
 soak_sleep_ms(int64_t ms)
 {
@@ -116,192 +149,296 @@ soak_sleep_ms(int64_t ms)
     nanosleep(&ts, NULL);
 }
 
-/* Each worker repeatedly acquires a connection, runs a small business-like
- * SQL batch (CREATE if not exists / INSERT / SELECT within a transaction),
- * then releases.  This exercises the pool, statement cache, transaction
- * cleanup, and the backend driver over a long duration. */
+static int64_t
+query_db_connections(corm_pool_t* pool, soak_backend_kind_t kind)
+{
+    if (kind != SOAK_MYSQL && kind != SOAK_POSTGRES) {
+        return -1;
+    }
+    corm_t* db = NULL;
+    if (corm_pool_acquire(pool, &db) != CORM_OK || !db) {
+        return -1;
+    }
+    corm_result_t* res = NULL;
+    const char*    sql =
+        (kind == SOAK_MYSQL)
+               ? "SHOW STATUS LIKE 'Threads_connected'"
+               : "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()";
+    int64_t conns = -1;
+    if (corm_raw(db, sql, &res) == CORM_OK && res && res->row_count > 0) {
+        if (kind == SOAK_MYSQL && corm_result_col_count(res) >= 2) {
+            const char* val = corm_result_string(res, 0, 1);
+            if (val) {
+                conns = strtoll(val, NULL, 10);
+            }
+        } else {
+            conns = corm_result_int(res, 0, 0);
+        }
+    }
+    corm_result_release(res);
+    corm_pool_release(pool, db);
+    return conns;
+}
+
+typedef struct {
+    corm_pool_t*          pool;
+    soak_backend_kind_t   kind;
+    bool                  use_txn;
+    int                   worker_id;
+    int64_t               max_ops; /* 0 = run until *stop_flag */
+    atomic_int*           stop_flag;
+    atomic_int*           failures;
+    atomic_uint_fast64_t* total_ops;
+} soak_worker_arg_t;
+
+static bool
+soak_run_one_op(soak_worker_arg_t* w, corm_t* db, int64_t seq)
+{
+    if (w->use_txn && corm_begin(db) != CORM_OK) {
+        return false;
+    }
+
+    soak_item_t rec = {.worker = w->worker_id, .seq = seq};
+    snprintf(rec.code, sizeof(rec.code), "W%d-%" PRId64, w->worker_id, seq);
+    snprintf(rec.val, sizeof(rec.val), "soak-%d-%" PRId64, w->worker_id, seq);
+
+    int64_t id = 0;
+    if (corm_create_one(db, &soak_item_model, &rec, &id) != CORM_OK || id <= 0) {
+        if (w->use_txn) {
+            corm_rollback(db);
+        }
+        return false;
+    }
+
+    corm_query_t* q = corm_query_new(db, &soak_item_model);
+    if (!q) {
+        if (w->use_txn) {
+            corm_rollback(db);
+        }
+        return false;
+    }
+    corm_query_where_expr(q, corm_expr_eq(corm_expr_column("code"), corm_expr_text(rec.code)));
+    corm_query_limit(q, 1);
+    corm_result_t* res = NULL;
+    corm_err_t     ferr = corm_find(q, &res);
+    bool           found = (ferr == CORM_OK && res && res->row_count == 1);
+    corm_result_release(res);
+    corm_query_free(q);
+    if (!found) {
+        if (w->use_txn) {
+            corm_rollback(db);
+        }
+        return false;
+    }
+
+    if (w->use_txn && corm_commit(db) != CORM_OK) {
+        corm_rollback(db);
+        return false;
+    }
+
+    /* Keep table size bounded over multi-hour soak runs. */
+    if (seq > 0 && seq % 200 == 0) {
+        corm_query_t* dq = corm_query_new(db, &soak_item_model);
+        if (dq) {
+            corm_query_where_expr(
+                dq,
+                corm_expr_and(corm_expr_eq(corm_expr_column("worker"), corm_expr_int(w->worker_id)),
+                              corm_expr_lt(corm_expr_column("seq"), corm_expr_int(seq - 100))));
+            int deleted = 0;
+            (void)corm_delete(dq, &deleted);
+            corm_query_free(dq);
+        }
+    }
+    return true;
+}
+
 static void*
 soak_worker(void* arg)
 {
     soak_worker_arg_t* w = (soak_worker_arg_t*)arg;
-
-    /* One-time schema setup per worker (idempotent). */
-    corm_t* setup = NULL;
-    if (corm_pool_acquire(w->pool, &setup) != CORM_OK || !setup) {
-        atomic_fetch_add(w->failures, 1);
-        return NULL;
-    }
-    if (corm_exec(setup,
-                  "CREATE TABLE IF NOT EXISTS soak_items("
-                  "id INTEGER PRIMARY KEY AUTOINCREMENT,"
-                  "worker INT NOT NULL,"
-                  "seq INT NOT NULL,"
-                  "val TEXT NOT NULL)") != CORM_OK) {
-        fprintf(stderr,
-                "worker %d: soak schema setup failed: %s\n",
-                w->worker_id,
-                corm_get_error(setup)->message);
-    }
-    corm_pool_release(w->pool, setup);
-
-    for (int64_t i = 0; i < w->ops; i++) {
+    for (int64_t i = 0; (w->max_ops <= 0 || i < w->max_ops) && !atomic_load(w->stop_flag); i++) {
         corm_t* db = NULL;
         if (corm_pool_acquire(w->pool, &db) != CORM_OK || !db) {
             atomic_fetch_add(w->failures, 1);
             continue;
         }
-
-        /* Business-like SQL: insert + select within a transaction. */
-        if (corm_begin(db) != CORM_OK) {
+        if (!soak_run_one_op(w, db, i)) {
+            fprintf(stderr,
+                    "soak worker %d op %" PRId64 " failed: %s\n",
+                    w->worker_id,
+                    i,
+                    corm_get_error(db)->message);
             atomic_fetch_add(w->failures, 1);
-            corm_pool_release(w->pool, db);
-            continue;
         }
-
-        char sql[256];
-        snprintf(sql,
-                 sizeof(sql),
-                 "INSERT INTO soak_items(worker, seq, val) "
-                 "VALUES (%d, %" PRId64 ", 'soak-%d-%" PRId64 "')",
-                 w->worker_id,
-                 i,
-                 w->worker_id,
-                 i);
-
-        if (corm_exec(db, sql) != CORM_OK) {
-            atomic_fetch_add(w->failures, 1);
-            corm_rollback(db);
-            corm_pool_release(w->pool, db);
-            continue;
-        }
-
-        corm_result_t* res = NULL;
-        corm_value_t   params[2] = {
-            {.type = CORM_INT, .v.i = w->worker_id},
-            {.type = CORM_INT, .v.i = i           },
-        };
-        if (corm_raw_params(db,
-                            "SELECT COUNT(*) FROM soak_items WHERE worker = ? AND seq = ?",
-                            params,
-                            2,
-                            &res) != CORM_OK ||
-            !res || res->row_count != 1) {
-            atomic_fetch_add(w->failures, 1);
-            corm_result_release(res);
-            corm_rollback(db);
-            corm_pool_release(w->pool, db);
-            continue;
-        }
-        corm_result_release(res);
-
-        if (corm_commit(db) != CORM_OK) {
-            atomic_fetch_add(w->failures, 1);
-            corm_rollback(db);
-            corm_pool_release(w->pool, db);
-            continue;
-        }
-
-        /* Every release must succeed and leave a clean connection. */
         if (corm_pool_release(w->pool, db) != CORM_OK) {
             atomic_fetch_add(w->failures, 1);
         }
-
         atomic_fetch_add(w->total_ops, 1);
     }
     return NULL;
+}
+
+static int
+setup_soak_table(corm_pool_t* pool, const char* dsn)
+{
+    corm_t* setup = NULL;
+    if (corm_pool_acquire(pool, &setup) != CORM_OK || !setup) {
+        fprintf(stderr, "soak: failed to acquire setup connection\n");
+        return 0;
+    }
+    /* Clean leftover state first, then auto-migrate schema/indexes. */
+    corm_model_t* models[1] = {&soak_item_model};
+    if (corm_auto_migrate(setup, models, 1) != CORM_OK) {
+        fprintf(
+            stderr, "soak: auto_migrate failed for %s: %s\n", dsn, corm_get_error(setup)->message);
+        corm_pool_release(pool, setup);
+        return 0;
+    }
+    corm_query_t* dq = corm_query_new(setup, &soak_item_model);
+    if (dq) {
+        corm_query_unscoped(dq);
+        int deleted = 0;
+        (void)corm_delete(dq, &deleted);
+        corm_query_free(dq);
+    }
+    corm_pool_release(pool, setup);
+    return 1;
 }
 
 int
 main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    corm_init();
 
-    /* ── Configuration (overridable via env) ─────────────────────────── */
-    const int64_t duration_sec = env_i64("CORM_SOAK_DURATION_SEC", 10);
-    const int     n_workers = (int)env_i64("CORM_SOAK_WORKERS", 4);
-    const int64_t ops_per_worker = env_i64("CORM_SOAK_OPS", 50);
+    const char* env_dsn = getenv("CORM_SOAK_DSN");
+    char        default_sqlite_path[128] = {0};
+    char        default_dsn[160] = {0};
+    bool        remove_tmp_db = false;
+    const char* dsn = NULL;
+
+    if (env_dsn && env_dsn[0]) {
+        dsn = env_dsn;
+    } else {
+        snprintf(default_sqlite_path,
+                 sizeof(default_sqlite_path),
+                 "/tmp/corm_soak_%ld.db",
+                 (long)getpid());
+        snprintf(default_dsn, sizeof(default_dsn), "sqlite3://%s", default_sqlite_path);
+        dsn = default_dsn;
+        remove_tmp_db = true;
+    }
+
+    const soak_backend_kind_t kind = detect_backend(dsn);
+    const int64_t             duration_sec = env_i64("CORM_SOAK_DURATION_SEC", 3);
+    int                       n_workers = (int)env_i64("CORM_SOAK_WORKERS", 4);
+    if (n_workers < 1) {
+        n_workers = 1;
+    } else if (n_workers > 64) {
+        n_workers = 64;
+    }
+    const int64_t default_ops = (env_dsn && env_dsn[0]) ? 0 : 50;
+    const int64_t ops_per_worker = env_i64("CORM_SOAK_OPS", default_ops);
+    const int64_t max_fd_growth = env_i64("CORM_SOAK_MAX_FD_GROWTH", 16);
 
     printf("=== CORM Soak Test ===\n");
-    printf("duration=%lld sec, workers=%d, ops/worker=%lld\n",
-           (long long)duration_sec,
+    printf("backend=%d duration=%" PRId64 "s workers=%d ops/worker=%" PRId64 "\n",
+           (int)kind,
+           duration_sec,
            n_workers,
-           (long long)ops_per_worker);
+           ops_per_worker);
 
     corm_config_t cfg = CORM_DEFAULT_CONFIG;
-    cfg.max_open_conns = 8;
-    cfg.max_idle_conns = 4;
-    cfg.timeout_ms = 5000;
+    cfg.max_open_conns = (kind == SOAK_SQLITE) ? 4 : 8;
+    cfg.max_idle_conns = (kind == SOAK_SQLITE) ? 2 : 4;
+    cfg.timeout_ms = 10000;
 
     corm_pool_t* pool = NULL;
-    if (corm_pool_create("sqlite3://:memory:", cfg, &pool) != CORM_OK || !pool) {
+    if (corm_pool_create(dsn, cfg, &pool) != CORM_OK || !pool) {
         fprintf(stderr, "soak: pool create failed\n");
         return 1;
     }
 
+    if (!setup_soak_table(pool, dsn)) {
+        corm_pool_destroy(pool);
+        return 1;
+    }
+
+    int64_t initial_db_conns = query_db_connections(pool, kind);
+
+    atomic_int           stop_flag = 0;
     atomic_int           failures = 0;
     atomic_uint_fast64_t total_ops = 0;
 
-    pthread_t         threads[n_workers];
-    soak_worker_arg_t args[n_workers];
+    pthread_t         threads[64];
+    soak_worker_arg_t args[64];
 
-    int64_t start_wall = time(NULL);
-    int64_t end_wall = start_wall + duration_sec;
-
-    /* Launch workers.  Each worker runs ops_per_worker iterations; the
-   * overall test bounds wall-clock time by duration_sec. */
     for (int t = 0; t < n_workers; t++) {
-        args[t] = (soak_worker_arg_t){.pool = pool,
-                                      .worker_id = t,
-                                      .ops = ops_per_worker,
-                                      .failures = &failures,
-                                      .total_ops = &total_ops};
+        args[t] = (soak_worker_arg_t){
+            .pool = pool,
+            .kind = kind,
+            .use_txn = (kind != SOAK_MONGODB),
+            .worker_id = t,
+            .max_ops = ops_per_worker,
+            .stop_flag = &stop_flag,
+            .failures = &failures,
+            .total_ops = &total_ops,
+        };
         if (pthread_create(&threads[t], NULL, soak_worker, &args[t]) != 0) {
             perror("pthread_create");
+            atomic_store(&stop_flag, 1);
+            for (int j = 0; j < t; j++) {
+                pthread_join(threads[j], NULL);
+            }
             corm_pool_destroy(pool);
             return 1;
         }
     }
 
-    /* ── Soak monitoring loop ────────────────────────────────────────── */
-    /* Sample RSS / FD / pool stats every second while workers run. */
+    int64_t start_wall = (int64_t)time(NULL);
+    int64_t end_wall = start_wall + duration_sec;
+    int64_t warmup_rss_kb = -1;
+    int64_t warmup_fd = -1;
     int64_t max_rss_kb = 0;
     int64_t max_fd = 0;
     int64_t samples = 0;
 
-    while (time(NULL) < end_wall) {
+    while ((int64_t)time(NULL) < end_wall) {
         int64_t rss = proc_rss_kb();
         int64_t fd = proc_fd_count();
-        if (rss > 0 && rss > max_rss_kb) {
+        if (samples == 1) {
+            warmup_rss_kb = rss;
+            warmup_fd = fd;
+        }
+        if (rss > max_rss_kb) {
             max_rss_kb = rss;
         }
-        if (fd > 0 && fd > max_fd) {
+        if (fd > max_fd) {
             max_fd = fd;
         }
-
-        corm_pool_stats_t st = {0};
-        corm_pool_get_stats(pool, &st);
-        if (st.active > 0 || st.waiters > 0) {
-            /* During a soak, active/waiters should normally be 0 between
-       * borrow/release cycles; flag sustained nonzero. */
-            fprintf(stderr,
-                    "soak: warning active=%d waiters=%d at t=%lld\n",
-                    st.active,
-                    st.waiters,
-                    (long long)(time(NULL) - start_wall));
-        }
-
         samples++;
-        soak_sleep_ms(1000);
+        soak_sleep_ms(500);
     }
 
-    /* Wait for all workers to finish. */
+    atomic_store(&stop_flag, 1);
     for (int t = 0; t < n_workers; t++) {
         pthread_join(threads[t], NULL);
     }
 
-    /* Final stats. */
+    int64_t           end_rss_kb = proc_rss_kb();
+    int64_t           end_fd = proc_fd_count();
+    int64_t           final_db_conns = query_db_connections(pool, kind);
     corm_pool_stats_t st = {0};
     corm_pool_get_stats(pool, &st);
+
+    if (warmup_rss_kb < 0) {
+        warmup_rss_kb = end_rss_kb;
+    }
+    if (warmup_fd < 0) {
+        warmup_fd = end_fd;
+    }
+    int64_t rss_delta_kb = (warmup_rss_kb > 0 && end_rss_kb > 0) ? (end_rss_kb - warmup_rss_kb) : 0;
+    int64_t fd_delta = (warmup_fd >= 0 && end_fd >= 0) ? (end_fd - warmup_fd) : 0;
 
     printf("soak: total_ops=%" PRIuFAST64 " failures=%d\n",
            atomic_load(&total_ops),
@@ -311,33 +448,62 @@ main(void)
            st.idle,
            st.active,
            st.waiters);
-    printf("soak: max_rss_kb=%" PRId64 " max_fd=%" PRId64 " samples=%" PRId64 "\n",
+    printf("soak: rss_delta_kb=%" PRId64 " max_rss_kb=%" PRId64 " fd_delta=%" PRId64
+           " max_fd=%" PRId64 " samples=%" PRId64 "\n",
+           rss_delta_kb,
            max_rss_kb,
+           fd_delta,
            max_fd,
            samples);
+    if (initial_db_conns >= 0 || final_db_conns >= 0) {
+        printf("soak: db_connections initial=%" PRId64 " final=%" PRId64 "\n",
+               initial_db_conns,
+               final_db_conns);
+    }
 
-    /* ── Assertions ──────────────────────────────────────────────────── */
     int ok = 1;
-    if (atomic_load(&failures) != 0) {
-        fprintf(stderr, "soak: FAIL — %d failures observed\n", atomic_load(&failures));
+    if (atomic_load(&failures) != 0 || atomic_load(&total_ops) == 0) {
+        fprintf(stderr,
+                "soak: FAIL — total_ops=%" PRIuFAST64 " failures=%d\n",
+                atomic_load(&total_ops),
+                atomic_load(&failures));
         ok = 0;
     }
-    if (st.active != 0) {
-        fprintf(stderr, "soak: FAIL — %d connections still active at end\n", st.active);
+    if (st.active != 0 || st.waiters != 0) {
+        fprintf(stderr, "soak: FAIL — active=%d waiters=%d at end\n", st.active, st.waiters);
         ok = 0;
     }
-    if (st.waiters != 0) {
-        fprintf(stderr, "soak: FAIL — %d waiters still blocked at end\n", st.waiters);
+    if (end_rss_kb < 0 || end_fd < 0 || fd_delta > max_fd_growth) {
+        fprintf(stderr,
+                "soak: FAIL — rss=%" PRId64 " fd=%" PRId64 " fd_delta=%" PRId64 " (limit=%" PRId64
+                ")\n",
+                end_rss_kb,
+                end_fd,
+                fd_delta,
+                max_fd_growth);
         ok = 0;
     }
-    /* RSS / FD are informational in CI (baseline varies); the caller should
-   * trend them across runs.  We only assert they are non-negative. */
-    if (max_rss_kb < 0 || max_fd < 0) {
-        fprintf(stderr, "soak: FAIL — could not read process RSS/FD stats\n");
-        ok = 0;
+
+    /* Drop table on external servers to keep instances tidy. */
+    if (kind != SOAK_SQLITE && kind != SOAK_MONGODB) {
+        corm_t* clean = NULL;
+        if (corm_pool_acquire(pool, &clean) == CORM_OK && clean) {
+            (void)corm_exec(clean, "DROP TABLE IF EXISTS corm_soak_items");
+            corm_pool_release(pool, clean);
+        }
     }
 
     corm_pool_destroy(pool);
+
+    if (remove_tmp_db) {
+        char wal_path[160];
+        char shm_path[160];
+        snprintf(wal_path, sizeof(wal_path), "%s-wal", default_sqlite_path);
+        snprintf(shm_path, sizeof(shm_path), "%s-shm", default_sqlite_path);
+        unlink(default_sqlite_path);
+        unlink(wal_path);
+        unlink(shm_path);
+    }
 
     if (ok) {
         printf("soak: PASS\n");

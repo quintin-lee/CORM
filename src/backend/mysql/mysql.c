@@ -54,8 +54,8 @@ corm_mysql_stmt_free_result_buffers(corm_mysql_stmt_entry_t* entry)
 
 /* Adapter matching corm_stmt_cache destroy_fn signature; closes stmt BEFORE
  * freeing bound result buffers so mysql_stmt_close never touches freed ptrs. */
-static void
-mysql_stmt_entry_destroy(void* ptr)
+void
+corm_mysql_stmt_entry_destroy(void* ptr)
 {
     corm_mysql_stmt_entry_t* entry = (corm_mysql_stmt_entry_t*)ptr;
     if (!entry) {
@@ -197,7 +197,9 @@ mysql_open(corm_t* db, const char* dsn)
     db->conn = handle;
 
     /* Set up statement cache destroy function */
-    corm_stmt_cache_set_destroy_fn(db->stmt_cache, mysql_stmt_entry_destroy);
+    if (db->stmt_cache) {
+        corm_stmt_cache_set_destroy_fn(db->stmt_cache, corm_mysql_stmt_entry_destroy);
+    }
 
 cleanup:
     corm_secure_zero(&parsed, sizeof(parsed));
@@ -341,10 +343,14 @@ corm_err_t
 corm_mysql_get_or_prepare_stmt(corm_t*                   db,
                                MYSQL*                    handle,
                                const char*               sql,
-                               corm_mysql_stmt_entry_t** out_entry)
+                               corm_mysql_stmt_entry_t** out_entry,
+                               bool*                     out_owned)
 {
+    if (out_owned) {
+        *out_owned = false;
+    }
     corm_mysql_stmt_entry_t* entry =
-        (corm_mysql_stmt_entry_t*)corm_stmt_cache_get(db->stmt_cache, sql);
+        db->stmt_cache ? (corm_mysql_stmt_entry_t*)corm_stmt_cache_get(db->stmt_cache, sql) : NULL;
     if (!entry) {
         entry = (corm_mysql_stmt_entry_t*)calloc(1, sizeof(corm_mysql_stmt_entry_t));
         if (!entry) {
@@ -354,7 +360,7 @@ corm_mysql_get_or_prepare_stmt(corm_t*                   db,
         }
         entry->stmt = mysql_stmt_init(handle);
         if (!entry->stmt) {
-            mysql_stmt_entry_destroy(entry);
+            corm_mysql_stmt_entry_destroy(entry);
             corm_set_err_msg(db, "mysql_stmt_init failed");
             corm_set_err_sql(db, sql);
             return CORM_ERR_NOMEM;
@@ -365,16 +371,20 @@ corm_mysql_get_or_prepare_stmt(corm_t*                   db,
             db->os_errno = (int)myerr;
             corm_set_err_msg(db, "%s", mysql_stmt_error(entry->stmt));
             corm_set_err_sql(db, sql);
-            mysql_stmt_entry_destroy(entry);
+            corm_mysql_stmt_entry_destroy(entry);
             return corm_map_mysql_err(myerr);
         }
 
-        corm_err_t cerr = corm_stmt_cache_put(db->stmt_cache, sql, entry);
-        if (cerr != CORM_OK) {
-            mysql_stmt_entry_destroy(entry);
-            corm_set_err_msg(db, "Failed to cache prepared statement");
-            corm_set_err_sql(db, sql);
-            return cerr == CORM_ERR_NOMEM ? CORM_ERR_NOMEM : CORM_ERR_BACKEND;
+        if (db->stmt_cache) {
+            corm_err_t cerr = corm_stmt_cache_put(db->stmt_cache, sql, entry);
+            if (cerr != CORM_OK) {
+                corm_mysql_stmt_entry_destroy(entry);
+                corm_set_err_msg(db, "Failed to cache prepared statement");
+                corm_set_err_sql(db, sql);
+                return cerr == CORM_ERR_NOMEM ? CORM_ERR_NOMEM : CORM_ERR_BACKEND;
+            }
+        } else if (out_owned) {
+            *out_owned = true;
         }
     } else {
         mysql_stmt_reset(entry->stmt);
@@ -386,6 +396,10 @@ corm_mysql_get_or_prepare_stmt(corm_t*                   db,
 void
 corm_mysql_evict_or_clear_stmt(corm_t* db, corm_mysql_stmt_entry_t* entry, const char* sql)
 {
+    if (!db->stmt_cache) {
+        corm_mysql_stmt_entry_destroy(entry);
+        return;
+    }
     unsigned int myerr = (entry && entry->stmt) ? mysql_stmt_errno(entry->stmt) : 0;
     if (myerr == 2006 || myerr == 2013) {
         /* CR_SERVER_GONE_ERROR / CR_SERVER_LOST: clear stale statements across session */
@@ -393,7 +407,7 @@ corm_mysql_evict_or_clear_stmt(corm_t* db, corm_mysql_stmt_entry_t* entry, const
     } else {
         void* evicted = corm_stmt_cache_remove(db->stmt_cache, sql);
         if (evicted) {
-            mysql_stmt_entry_destroy(evicted);
+            corm_mysql_stmt_entry_destroy(evicted);
         }
     }
 }
@@ -450,7 +464,8 @@ corm_mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_cou
     }
 
     corm_mysql_stmt_entry_t* entry = NULL;
-    corm_err_t               perr = corm_mysql_get_or_prepare_stmt(db, handle, sql, &entry);
+    bool                     entry_owned = false;
+    corm_err_t perr = corm_mysql_get_or_prepare_stmt(db, handle, sql, &entry, &entry_owned);
     if (perr != CORM_OK || !entry) {
         return perr != CORM_OK ? perr : CORM_ERR_BACKEND;
     }
@@ -461,12 +476,18 @@ corm_mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_cou
         corm_set_err_msg(
             db, "Parameter count mismatch: expected %lu, got %d", expected, param_count);
         corm_set_err_sql(db, sql);
+        if (entry_owned) {
+            corm_mysql_stmt_entry_destroy(entry);
+        }
         return CORM_ERR_BOUNDS;
     }
 
     MYSQL_BIND* bind = NULL;
     corm_err_t  berr = corm_mysql_bind_params(params, param_count, &bind);
     if (berr != CORM_OK) {
+        if (entry_owned) {
+            corm_mysql_stmt_entry_destroy(entry);
+        }
         return berr;
     }
 
@@ -475,7 +496,11 @@ corm_mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_cou
         db->os_errno = (int)myerr;
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
         corm_set_err_sql(db, sql);
-        corm_mysql_evict_or_clear_stmt(db, entry, sql);
+        if (entry_owned) {
+            corm_mysql_stmt_entry_destroy(entry);
+        } else {
+            corm_mysql_evict_or_clear_stmt(db, entry, sql);
+        }
         corm_mysql_free_bind(bind, params, param_count);
         return corm_map_mysql_err(myerr);
     }
@@ -485,7 +510,11 @@ corm_mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_cou
         db->os_errno = (int)myerr;
         corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
         corm_set_err_sql(db, sql);
-        corm_mysql_evict_or_clear_stmt(db, entry, sql);
+        if (entry_owned) {
+            corm_mysql_stmt_entry_destroy(entry);
+        } else {
+            corm_mysql_evict_or_clear_stmt(db, entry, sql);
+        }
         corm_mysql_free_bind(bind, params, param_count);
         return corm_map_mysql_err(myerr);
     }
@@ -493,9 +522,12 @@ corm_mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_cou
     db->last_insert_id_val = (int64_t)mysql_stmt_insert_id(stmt);
     db->rows_affected_val = (int)mysql_stmt_affected_rows(stmt);
 
-    mysql_stmt_reset(stmt);
+    if (entry_owned) {
+        corm_mysql_stmt_entry_destroy(entry);
+    } else {
+        mysql_stmt_reset(stmt);
+    }
     corm_mysql_free_bind(bind, params, param_count);
-    /* Do NOT close cached stmt — reuse next time */
     return CORM_OK;
 }
 

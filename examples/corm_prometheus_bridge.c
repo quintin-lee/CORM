@@ -9,34 +9,35 @@
  *     snapshot (total / idle / active / waiters).
  *
  * This example shows how a host service can bridge those into Prometheus
- * (via a simple text-exposition HTTP endpoint) and how the same data can be
- * forwarded to OpenTelemetry.  It is a reference integration, not part of the
+ * (via a text-exposition HTTP endpoint) and how the same data can be
+ * forwarded to OpenTelemetry. It is a reference integration, not part of the
  * CORM library itself.
  *
- * Build (standalone, example only):
- *   gcc -I include -I src corm_prometheus_bridge.c src/corm.c -lsqlite3 -lpthread -o corm_prometheus_bridge
+ * Build (via CMake with -DCORM_BUILD_EXAMPLES=ON):
+ *   cmake -B build -DCORM_BUILD_EXAMPLES=ON && cmake --build build --target corm_prometheus_bridge
  *
  * Run:
- *   ./corm_prometheus_bridge
+ *   CORM_PROM_PORT=9090 CORM_PROM_BIND=127.0.0.1 ./build/corm_prometheus_bridge
  *   # then: curl http://127.0.0.1:9090/metrics
  */
 
 #define _POSIX_C_SOURCE 200809L
 #include "corm/corm_pub.h"
+#include <arpa/inet.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
-#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
-#include <errno.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
 
 /* ── Prometheus text-exposition metrics (in-process registry) ──────────── */
 
@@ -79,9 +80,30 @@ handle_signal(int sig)
     g_running = 0;
 }
 
+static int
+write_all(int fd, const char* buf, size_t len)
+{
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = write(fd, buf + sent, len - sent);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        sent += (size_t)n;
+    }
+    return 0;
+}
+
 static void
 emit_metrics(int client_fd)
 {
+    /* Drain request headers cleanly before replying. */
+    char req_buf[512];
+    (void)read(client_fd, req_buf, sizeof(req_buf));
+
     uint64_t total = atomic_load(&g_reg.corm_connections_total);
     uint64_t active = atomic_load(&g_reg.corm_connections_active);
     uint64_t idle = atomic_load(&g_reg.corm_connections_idle);
@@ -128,61 +150,56 @@ emit_metrics(int client_fd)
                      dur_sum,
                      avg_us);
 
-    char header[256];
-    int  h = snprintf(header,
-                     sizeof(header),
-                     "HTTP/1.1 200 OK\r\n"
-                      "Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n"
-                      "Content-Length: %d\r\n"
-                      "Connection: close\r\n"
-                      "\r\n",
-                     n);
-
-    write(client_fd, header, h);
-    write(client_fd, body, n);
+    if (n > 0 && (size_t)n < sizeof(body)) {
+        char header[256];
+        int  h = snprintf(header,
+                         sizeof(header),
+                         "HTTP/1.1 200 OK\r\n"
+                          "Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n"
+                          "Content-Length: %d\r\n"
+                          "Connection: close\r\n"
+                          "\r\n",
+                         n);
+        if (h > 0 && (size_t)h < sizeof(header)) {
+            if (write_all(client_fd, header, (size_t)h) == 0) {
+                (void)write_all(client_fd, body, (size_t)n);
+            }
+        }
+    }
     close(client_fd);
 }
+
+typedef struct {
+    const char* bind_ip;
+    uint16_t    port;
+    int         listen_fd;
+} corm_prom_http_arg_t;
 
 static void*
 http_server(void* arg)
 {
-    (void)arg;
-    /* Minimal HTTP listener on port 9090.  For brevity this example uses a
-     * blocking accept loop; production services should integrate with their
-     * existing HTTP framework (libmicrohttpd, civetweb, nginx sidecar, etc.). */
-    int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (listen_fd < 0) {
-        perror("socket");
-        return NULL;
-    }
-    int opt = 1;
-    setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    corm_prom_http_arg_t* cfg = (corm_prom_http_arg_t*)arg;
+    int                   listen_fd = cfg->listen_fd;
 
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons(9090);
-
-    if (bind(listen_fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-        perror("bind");
-        close(listen_fd);
-        return NULL;
-    }
-    if (listen(listen_fd, 16) < 0) {
-        perror("listen");
-        close(listen_fd);
-        return NULL;
-    }
-
-    printf("prometheus bridge: listening on :9090/metrics\n");
+    printf("prometheus bridge: listening on %s:%u/metrics\n", cfg->bind_ip, (unsigned)cfg->port);
 
     while (g_running) {
+        struct pollfd pfd = {.fd = listen_fd, .events = POLLIN};
+        int           prc = poll(&pfd, 1, 200);
+        if (prc < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (prc == 0 || !(pfd.revents & POLLIN)) {
+            continue;
+        }
         struct sockaddr_in client_addr;
         socklen_t          client_len = sizeof(client_addr);
         int client_fd = accept(listen_fd, (struct sockaddr*)&client_addr, &client_len);
         if (client_fd < 0) {
-            if (errno == EINTR) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
                 continue;
             }
             break;
@@ -205,7 +222,7 @@ static void*
 pool_sampler(void* arg)
 {
     corm_prom_sampler_arg_t* sa = (corm_prom_sampler_arg_t*)arg;
-    while (!atomic_load(&sa->stop)) {
+    while (!atomic_load(&sa->stop) && g_running) {
         corm_pool_stats_t st = {0};
         corm_pool_get_stats(sa->pool, &st);
         atomic_store(&g_reg.corm_connections_total, (uint64_t)st.total);
@@ -213,18 +230,68 @@ pool_sampler(void* arg)
         atomic_store(&g_reg.corm_connections_idle, (uint64_t)st.idle);
         atomic_store(&g_reg.corm_pool_waiters, (uint64_t)st.waiters);
 
-        struct timespec ts = {.tv_sec = 0, .tv_nsec = 500000000L}; /* 500 ms */
+        struct timespec ts = {.tv_sec = 0, .tv_nsec = 100000000L}; /* 100 ms */
         nanosleep(&ts, NULL);
     }
     return NULL;
+}
+
+static uint16_t
+parse_port_env(const char* name, uint16_t def)
+{
+    const char* v = getenv(name);
+    if (!v || !v[0]) {
+        return def;
+    }
+    char* end = NULL;
+    long  p = strtol(v, &end, 10);
+    if (!end || *end != '\0' || p < 1 || p > 65535) {
+        return def;
+    }
+    return (uint16_t)p;
 }
 
 int
 main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    signal(SIGPIPE, SIG_IGN);
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
+
+    const char* bind_ip = getenv("CORM_PROM_BIND");
+    if (!bind_ip || !bind_ip[0]) {
+        bind_ip = "127.0.0.1";
+    }
+    uint16_t port = parse_port_env("CORM_PROM_PORT", 9090);
+
+    int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (listen_fd < 0) {
+        perror("socket");
+        return 1;
+    }
+    int opt = 1;
+    setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (inet_pton(AF_INET, bind_ip, &addr.sin_addr) != 1) {
+        fprintf(stderr, "bridge: invalid CORM_PROM_BIND IP: %s\n", bind_ip);
+        close(listen_fd);
+        return 1;
+    }
+    if (bind(listen_fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+        perror("bind");
+        close(listen_fd);
+        return 1;
+    }
+    if (listen(listen_fd, 16) < 0) {
+        perror("listen");
+        close(listen_fd);
+        return 1;
+    }
 
     /* Open a SQLite-backed pool. */
     corm_config_t cfg = CORM_DEFAULT_CONFIG;
@@ -235,28 +302,29 @@ main(void)
     corm_pool_t* pool = NULL;
     if (corm_pool_create("sqlite3://:memory:", cfg, &pool) != CORM_OK || !pool) {
         fprintf(stderr, "bridge: pool create failed\n");
+        close(listen_fd);
         return 1;
     }
 
     /* Seed schema. */
     corm_t* setup = NULL;
-    corm_pool_acquire(pool, &setup);
-    corm_exec(setup,
-              "CREATE TABLE IF NOT EXISTS bridge_items("
-              "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)");
-    corm_pool_release(pool, setup);
+    if (corm_pool_acquire(pool, &setup) == CORM_OK && setup) {
+        corm_exec(setup,
+                  "CREATE TABLE IF NOT EXISTS bridge_items("
+                  "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)");
+        corm_pool_release(pool, setup);
+    }
 
-    /* Start Prometheus HTTP endpoint. */
-    pthread_t http_tid;
-    pthread_create(&http_tid, NULL, http_server, NULL);
+    corm_prom_http_arg_t http_arg = {.bind_ip = bind_ip, .port = port, .listen_fd = listen_fd};
+    pthread_t            http_tid;
+    pthread_create(&http_tid, NULL, http_server, &http_arg);
 
-    /* Start pool stats sampler (feeds Prometheus gauges). */
     corm_prom_sampler_arg_t sa = {.pool = pool, .stop = 0};
     pthread_t               sampler_tid;
     pthread_create(&sampler_tid, NULL, pool_sampler, &sa);
 
-    /* Drive some load so metrics are non-zero. */
-    for (int i = 0; i < 20; i++) {
+    /* Drive initial load so metrics are immediately populated. */
+    for (int i = 0; i < 10 && g_running; i++) {
         corm_t* db = NULL;
         if (corm_pool_acquire(pool, &db) != CORM_OK || !db) {
             continue;
@@ -271,16 +339,15 @@ main(void)
         corm_set_logger(db, NULL, NULL);
         corm_pool_release(pool, db);
 
-        struct timespec ts = {.tv_sec = 0, .tv_nsec = 50000000L}; /* 50 ms */
+        struct timespec ts = {.tv_sec = 0, .tv_nsec = 20000000L}; /* 20 ms */
         nanosleep(&ts, NULL);
     }
 
-    printf("bridge: scrape http://127.0.0.1:9090/metrics\n");
+    printf("bridge: scrape http://%s:%u/metrics\n", bind_ip, (unsigned)port);
     printf("bridge: Ctrl-C to stop\n");
 
-    /* Run until signalled. */
     while (g_running) {
-        struct timespec ts = {.tv_sec = 1, .tv_nsec = 0};
+        struct timespec ts = {.tv_sec = 0, .tv_nsec = 100000000L}; /* 100 ms */
         nanosleep(&ts, NULL);
     }
 

@@ -445,6 +445,28 @@ mysql_stmt_prepare_result(corm_t*         db,
     return CORM_OK;
 }
 
+static void
+mysql_stmt_finish(corm_mysql_stmt_entry_t* entry, bool entry_owned)
+{
+    if (entry_owned) {
+        corm_mysql_stmt_entry_destroy(entry);
+    } else {
+        mysql_stmt_reset(entry->stmt);
+    }
+}
+
+static corm_err_t
+mysql_stmt_record_err(corm_t* db, MYSQL_STMT* stmt, const char* sql, bool stored_result)
+{
+    unsigned int myerr = mysql_stmt_errno(stmt);
+    db->os_errno = (int)myerr;
+    corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+    if (!stored_result) {
+        corm_set_err_sql(db, sql);
+    }
+    return corm_map_mysql_err(myerr);
+}
+
 /* Query using MySQL prepared statements (supports parameter binding) */
 /* Prepare/execute parameterized `sql` via cached MYSQL_STMT and materialize `corm_result_t`. */
 static corm_err_t
@@ -456,7 +478,8 @@ mysql_stmt_query(corm_t*         db,
                  corm_result_t** out)
 {
     corm_mysql_stmt_entry_t* entry = NULL;
-    corm_err_t               err = corm_mysql_get_or_prepare_stmt(db, handle, sql, &entry);
+    bool                     entry_owned = false;
+    corm_err_t err = corm_mysql_get_or_prepare_stmt(db, handle, sql, &entry, &entry_owned);
     if (err != CORM_OK || !entry) {
         return err != CORM_OK ? err : CORM_ERR_BACKEND;
     }
@@ -466,6 +489,9 @@ mysql_stmt_query(corm_t*         db,
         corm_set_err_msg(
             db, "Parameter count mismatch: expected %lu, got %d", expected, param_count);
         corm_set_err_sql(db, sql);
+        if (entry_owned) {
+            corm_mysql_stmt_entry_destroy(entry);
+        }
         return CORM_ERR_BOUNDS;
     }
 
@@ -476,6 +502,9 @@ mysql_stmt_query(corm_t*         db,
     if (param_count > 0) {
         err = corm_mysql_bind_params(params, param_count, &bind);
         if (err != CORM_OK) {
+            if (entry_owned) {
+                corm_mysql_stmt_entry_destroy(entry);
+            }
             return err;
         }
         if (mysql_stmt_bind_param(stmt, bind) != 0) {
@@ -488,7 +517,7 @@ mysql_stmt_query(corm_t*         db,
         goto stmt_err;
     }
     if (mysql_stmt_field_count(stmt) == 0) {
-        mysql_stmt_reset(stmt);
+        mysql_stmt_finish(entry, entry_owned);
         corm_mysql_free_bind(bind, params, param_count);
         *out = NULL;
         return CORM_OK;
@@ -502,7 +531,7 @@ mysql_stmt_query(corm_t*         db,
     meta = mysql_stmt_result_metadata(stmt);
     if (!meta) {
         mysql_stmt_free_result(stmt);
-        mysql_stmt_reset(stmt);
+        mysql_stmt_finish(entry, entry_owned);
         corm_mysql_free_bind(bind, params, param_count);
         *out = NULL;
         return CORM_OK;
@@ -537,20 +566,13 @@ mysql_stmt_query(corm_t*         db,
 
     mysql_free_result(meta);
     mysql_stmt_free_result(stmt);
-    mysql_stmt_reset(stmt);
+    mysql_stmt_finish(entry, entry_owned);
     corm_mysql_free_bind(bind, params, param_count);
     *out = res;
     return CORM_OK;
 
-stmt_err: {
-    unsigned int myerr = mysql_stmt_errno(stmt);
-    db->os_errno = (int)myerr;
-    corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-    if (!stored_result) {
-        corm_set_err_sql(db, sql);
-    }
-    err = corm_map_mysql_err(myerr);
-}
+stmt_err:
+    err = mysql_stmt_record_err(db, stmt, sql, stored_result);
 cleanup_meta:
     if (meta) {
         mysql_free_result(meta);
@@ -558,7 +580,9 @@ cleanup_meta:
     if (stored_result) {
         mysql_stmt_free_result(stmt);
     }
-    if (evict_stmt) {
+    if (entry_owned) {
+        corm_mysql_stmt_entry_destroy(entry);
+    } else if (evict_stmt) {
         corm_mysql_evict_or_clear_stmt(db, entry, sql);
     } else {
         mysql_stmt_reset(stmt);

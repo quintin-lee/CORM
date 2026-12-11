@@ -137,6 +137,9 @@ pg_destroy_cached_stmt(void* p)
 static void
 pg_handle_exec_failure(corm_t* db, pg_conn_t* pconn, PGresult* pgres, const char* sql)
 {
+    if (!db->stmt_cache) {
+        return;
+    }
     const char* sqlstate = pgres ? PQresultErrorField(pgres, PG_DIAG_SQLSTATE) : NULL;
     if (PQstatus(pconn->conn) != CONNECTION_OK || (sqlstate && strncmp(sqlstate, "08", 2) == 0)) {
         corm_stmt_cache_clear(db->stmt_cache);
@@ -464,6 +467,41 @@ pg_bind_params(const corm_value_t* params, int count, pg_prepared_params_t* out)
 }
 
 static corm_err_t
+pg_run_param_stmt(corm_t*       db,
+                  pg_conn_t*    pconn,
+                  const char*   sql,
+                  corm_value_t* params,
+                  int           param_count,
+                  PGresult**    out_pgres)
+{
+    if (!params) {
+        return CORM_ERR_NULL;
+    }
+    pg_prepared_params_t p = {0};
+    corm_err_t           berr = pg_bind_params(params, param_count, &p);
+    if (berr != CORM_OK) {
+        return berr;
+    }
+    PGresult* pgres = NULL;
+    if (db->stmt_cache) {
+        const char* stmt_name = NULL;
+        corm_err_t  perr = pg_get_or_prepare_stmt(db, pconn, sql, param_count, &stmt_name);
+        if (perr != CORM_OK) {
+            pg_free_params(&p);
+            return perr;
+        }
+        pgres =
+            PQexecPrepared(pconn->conn, stmt_name, param_count, p.values, p.lengths, p.formats, 0);
+    } else {
+        pgres =
+            PQexecParams(pconn->conn, sql, param_count, NULL, p.values, p.lengths, p.formats, 0);
+    }
+    pg_free_params(&p);
+    *out_pgres = pgres;
+    return CORM_OK;
+}
+
+static corm_err_t
 pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 {
     if (!db || !sql) {
@@ -481,26 +519,11 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
     db->rows_affected_val = 0;
 
     if (param_count > 0) {
-        if (!params) {
-            return CORM_ERR_NULL;
+        PGresult*  pgres = NULL;
+        corm_err_t rerr = pg_run_param_stmt(db, pconn, sql, params, param_count, &pgres);
+        if (rerr != CORM_OK) {
+            return rerr;
         }
-        pg_prepared_params_t p = {0};
-        corm_err_t           berr = pg_bind_params(params, param_count, &p);
-        if (berr != CORM_OK) {
-            return berr;
-        }
-
-        const char* stmt_name = NULL;
-        corm_err_t  perr = pg_get_or_prepare_stmt(db, pconn, sql, param_count, &stmt_name);
-        if (perr != CORM_OK) {
-            pg_free_params(&p);
-            return perr;
-        }
-
-        PGresult* pgres =
-            PQexecPrepared(handle, stmt_name, param_count, p.values, p.lengths, p.formats, 0);
-
-        pg_free_params(&p);
 
         ExecStatusType status = PQresultStatus(pgres);
         if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) {
@@ -663,24 +686,10 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
     PGresult* pgres;
 
     if (param_count > 0) {
-        if (!params) {
-            return CORM_ERR_NULL;
+        corm_err_t rerr = pg_run_param_stmt(db, pconn, sql, params, param_count, &pgres);
+        if (rerr != CORM_OK) {
+            return rerr;
         }
-        pg_prepared_params_t p = {0};
-        corm_err_t           berr = pg_bind_params(params, param_count, &p);
-        if (berr != CORM_OK) {
-            return berr;
-        }
-
-        const char* stmt_name = NULL;
-        corm_err_t  perr = pg_get_or_prepare_stmt(db, pconn, sql, param_count, &stmt_name);
-        if (perr != CORM_OK) {
-            pg_free_params(&p);
-            return perr;
-        }
-
-        pgres = PQexecPrepared(handle, stmt_name, param_count, p.values, p.lengths, p.formats, 0);
-        pg_free_params(&p);
     } else {
         pgres = PQexec(handle, sql);
     }

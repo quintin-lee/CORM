@@ -220,6 +220,19 @@ sqlite_cleanup_stmt(corm_t* db, const char* sql)
     }
 }
 
+static void
+sqlite_finish_stmt(corm_t* db, sqlite3_stmt* stmt, const char* sql, bool evict)
+{
+    if (!db->stmt_cache) {
+        sqlite3_finalize(stmt);
+    } else if (evict) {
+        sqlite_cleanup_stmt(db, sql);
+    } else {
+        sqlite3_reset(stmt);
+        sqlite3_clear_bindings(stmt);
+    }
+}
+
 static corm_err_t
 sqlite_open(corm_t* db, const char* dsn)
 {
@@ -679,7 +692,7 @@ sqlite_query(
                          err == CORM_ERR_BOUNDS ? "blob or datetime parameter out of bounds"
                                                 : sqlite3_errmsg(handle));
         corm_set_err_sql(db, sql);
-        sqlite_cleanup_stmt(db, sql);
+        sqlite_finish_stmt(db, stmt, sql, true);
         return err;
     }
 
@@ -742,8 +755,7 @@ sqlite_query(
 
     free(col_types);
     free(col_resolved);
-    sqlite3_reset(stmt);
-    sqlite3_clear_bindings(stmt);
+    sqlite_finish_stmt(db, stmt, sql, false);
     *out = res;
     return CORM_OK;
 
@@ -754,7 +766,7 @@ cleanup:
     }
     free(col_types);
     free(col_resolved);
-    sqlite_cleanup_stmt(db, sql);
+    sqlite_finish_stmt(db, stmt, sql, true);
     return err;
 }
 

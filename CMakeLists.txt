@@ -503,6 +503,9 @@ endif()
 if(CORM_WITH_POSTGRES AND PostgreSQL_FOUND)
     add_executable(test_postgres_integration tests/test_postgres_integration.c)
     target_link_libraries(test_postgres_integration corm ${PostgreSQL_LIBRARIES} pthread)
+
+    add_executable(test_pgbouncer_integration tests/test_pgbouncer_integration.c)
+    target_link_libraries(test_pgbouncer_integration corm ${PostgreSQL_LIBRARIES} pthread)
 endif()
 
 if(CORM_WITH_MONGODB AND MONGODB_FOUND)
@@ -571,6 +574,8 @@ if(CORM_BUILD_EXAMPLES)
     target_link_libraries(mongodb_example corm ${CORM_EXTRA_LIBS})
     add_executable(redis_cache_example examples/redis_cache_example.c)
     target_link_libraries(redis_cache_example corm ${CORM_EXTRA_LIBS})
+    add_executable(corm_prometheus_bridge examples/corm_prometheus_bridge.c)
+    target_link_libraries(corm_prometheus_bridge corm ${CORM_EXTRA_LIBS} pthread)
 endif()
 
 
@@ -602,18 +607,18 @@ if(CORM_ENABLE_BENCHMARKS)
 
     # Fuzzer targets (compiled with -fsanitize=fuzzer)
     if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
-        add_executable(fuzz_builder fuzzers/fuzz_builder.c src/query/builder.c)
-        target_link_libraries(fuzz_builder corm ${CORM_EXTRA_LIBS})
-        target_include_directories(fuzz_builder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        add_executable(fuzz_builder fuzzers/fuzz_builder.c)
+        target_link_libraries(fuzz_builder corm ${CORM_EXTRA_LIBS} pthread)
+        target_include_directories(fuzz_builder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
         set_target_properties(fuzz_builder PROPERTIES
             COMPILE_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
             LINK_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
             EXCLUDE_FROM_ALL TRUE
         )
 
-        add_executable(fuzz_dialect fuzzers/fuzz_dialect.c src/query/dialect.c)
-        target_include_directories(fuzz_dialect PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
-        target_link_libraries(fuzz_dialect corm)
+        add_executable(fuzz_dialect fuzzers/fuzz_dialect.c)
+        target_include_directories(fuzz_dialect PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_link_libraries(fuzz_dialect corm ${CORM_EXTRA_LIBS} pthread)
         set_target_properties(fuzz_dialect PROPERTIES
             COMPILE_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
             LINK_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"

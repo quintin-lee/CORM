@@ -565,6 +565,43 @@ test_sqlite_direct_backend_error_sql(void)
     PASS();
 }
 
+static void
+test_sqlite_disabled_stmt_cache(void)
+{
+    TEST("SQLite executes parameterized queries when stmt_cache_size < 0");
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    cfg.stmt_cache_size = -1;
+
+    corm_t* db = NULL;
+    assert(corm_open_with_config("sqlite3://:memory:", cfg, &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE no_cache(id INTEGER PRIMARY KEY, name TEXT)") == CORM_OK);
+
+    corm_value_t ins[2] = {
+        {.type = CORM_INT,  .v.i = 1      },
+        {.type = CORM_TEXT, .v.s = "alpha"},
+    };
+    assert(corm_exec_params(db, "INSERT INTO no_cache(id, name) VALUES(?, ?)", ins, 2) == CORM_OK);
+
+    corm_value_t   sel = {.type = CORM_INT, .v.i = 1};
+    corm_result_t* res = NULL;
+    assert(corm_raw_params(db, "SELECT name FROM no_cache WHERE id = ?", &sel, 1, &res) == CORM_OK);
+    assert(res && res->row_count == 1);
+    assert(strcmp(corm_result_string(res, 0, 0), "alpha") == 0);
+    corm_result_release(res);
+
+    corm_value_t upd[2] = {
+        {.type = CORM_TEXT, .v.s = "beta"},
+        {.type = CORM_INT,  .v.i = 1     },
+    };
+    assert(corm_exec_params(db, "UPDATE no_cache SET name = ? WHERE id = ?", upd, 2) == CORM_OK);
+
+    corm_value_t del = {.type = CORM_INT, .v.i = 1};
+    assert(corm_exec_params(db, "DELETE FROM no_cache WHERE id = ?", &del, 1) == CORM_OK);
+
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -581,6 +618,7 @@ main(void)
     test_sqlite_constraint_error_mapping();
     test_sqlite_escape_and_describe_indexes_deterministic();
     test_sqlite_direct_backend_error_sql();
+    test_sqlite_disabled_stmt_cache();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

@@ -484,13 +484,16 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     reg_init = true;
 
     db->stmt_cache = NULL;
-    size_t cache_size = (size_t)(db->config.stmt_cache_size > 0 ? db->config.stmt_cache_size : 64);
-    err = corm_stmt_cache_create(cache_size, &db->stmt_cache);
-    if (err != CORM_OK || !db->stmt_cache) {
-        err = (err != CORM_OK) ? err : CORM_ERR_NOMEM;
-        goto cleanup;
+    if (db->config.stmt_cache_size >= 0) {
+        size_t cache_size =
+            (size_t)(db->config.stmt_cache_size > 0 ? db->config.stmt_cache_size : 64);
+        err = corm_stmt_cache_create(cache_size, &db->stmt_cache);
+        if (err != CORM_OK || !db->stmt_cache) {
+            err = (err != CORM_OK) ? err : CORM_ERR_NOMEM;
+            goto cleanup;
+        }
+        cache_created = true;
     }
-    cache_created = true;
 
     const char*         dsn_body;
     corm_backend_type_t backend_type;

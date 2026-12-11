@@ -37,12 +37,14 @@ typedef struct {
 } corm_mysql_stmt_entry_t;
 
 void       corm_mysql_stmt_free_result_buffers(corm_mysql_stmt_entry_t* entry);
+void       corm_mysql_stmt_entry_destroy(void* ptr);
 void       corm_mysql_free_bind(MYSQL_BIND* bind, corm_value_t* params, int param_count);
 corm_err_t corm_mysql_bind_params(corm_value_t* params, int param_count, MYSQL_BIND** out_bind);
 corm_err_t corm_mysql_get_or_prepare_stmt(corm_t*                   db,
                                           MYSQL*                    handle,
                                           const char*               sql,
-                                          corm_mysql_stmt_entry_t** out_entry);
+                                          corm_mysql_stmt_entry_t** out_entry,
+                                          bool*                     out_owned);
 void corm_mysql_evict_or_clear_stmt(corm_t* db, corm_mysql_stmt_entry_t* entry, const char* sql);
 corm_err_t corm_mysql_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count);
 corm_err_t corm_mysql_query(

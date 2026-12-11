@@ -1,0 +1,134 @@
+name: Nightly Soak & Continuous Fuzz
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      soak_duration_sec:
+        description: 'Per-backend soak duration in seconds (e.g. 180 or 3600)'
+        required: false
+        default: '180'
+        type: string
+      fuzz_seconds:
+        description: 'Per-target libFuzzer duration in seconds'
+        required: false
+        default: '60'
+        type: string
+
+jobs:
+  soak-multi-backend:
+    name: Multi-backend Soak Test
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        ports:
+          - 3306:3306
+        env:
+          MYSQL_ROOT_PASSWORD: testpassword
+          MYSQL_DATABASE: corm_test
+      postgres:
+        image: postgres:15
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-upgrade \
+            libsqlite3-dev \
+            libmysqlclient-dev \
+            libpq-dev \
+            libmongoc-dev \
+            libbson-dev \
+            libhiredis-dev \
+            libssl-dev \
+            mysql-client \
+            postgresql-client
+
+      - name: Wait for databases
+        run: |
+          until mysql -h 127.0.0.1 -u root -ptestpassword -e 'SELECT 1'; do sleep 1; done
+          until PGPASSWORD=testpassword pg_isready -h 127.0.0.1 -p 5432 -U postgres; do sleep 1; done
+          until timeout 1 bash -c '</dev/tcp/127.0.0.1/27017' 2>/dev/null; do sleep 1; done
+
+      - name: Configure & build Release soak binary
+        run: >
+          cmake -B build
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_BUILD_TYPE=Release
+          -DCORM_WITH_SQLITE3=ON
+          -DCORM_WITH_MYSQL=ON
+          -DCORM_WITH_POSTGRES=ON
+          -DCORM_WITH_MONGODB=ON
+          -DCORM_WITH_REDIS=ON
+          -DCORM_BUILD_TESTS=ON &&
+          cmake --build build --target test_soak --parallel $(nproc)
+
+      - name: Run soak suite (SQLite3, MySQL, PostgreSQL, MongoDB)
+        env:
+          SOAK_SEC: ${{ inputs.soak_duration_sec || '180' }}
+        run: |
+          set -euo pipefail
+          echo "--- SQLite3 Soak ($SOAK_SEC s) ---"
+          CORM_SOAK_DURATION_SEC="$SOAK_SEC" CORM_SOAK_OPS=0 ./build/test_soak
+          for dsn in \
+            "mysql://root:testpassword@127.0.0.1:3306/corm_test" \
+            "postgres://postgres:testpassword@127.0.0.1:5432/postgres" \
+            "mongodb://127.0.0.1:27017/corm_test"; do
+            echo "--- Soak: $dsn ($SOAK_SEC s) ---"
+            CORM_SOAK_DSN="$dsn" CORM_SOAK_DURATION_SEC="$SOAK_SEC" CORM_SOAK_OPS=0 ./build/test_soak
+          done
+
+  continuous-fuzz:
+    name: Continuous Fuzzing (libFuzzer + ASan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang libsqlite3-dev
+
+      - name: Build fuzzers
+        run: |
+          cmake -B build-fuzz \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_FLAGS="-fsanitize=fuzzer-no-link,address" \
+            -DCORM_WITH_SQLITE3=ON \
+            -DCORM_WITH_MYSQL=OFF \
+            -DCORM_WITH_POSTGRES=OFF \
+            -DCORM_WITH_MONGODB=OFF \
+            -DCORM_WITH_REDIS=OFF \
+            -DCORM_BUILD_TESTS=OFF \
+            -DCORM_BUILD_EXAMPLES=OFF \
+            -DCORM_ENABLE_BENCHMARKS=ON
+          cmake --build build-fuzz --target fuzz_builder fuzz_dialect --parallel $(nproc)
+
+      - name: Run fuzzers
+        env:
+          FUZZ_SEC: ${{ inputs.fuzz_seconds || '60' }}
+        run: |
+          mkdir -p fuzz-artifacts
+          ./build-fuzz/fuzz_dialect -max_total_time="$FUZZ_SEC" -rss_limit_mb=2048 -artifact_prefix=fuzz-artifacts/
+          ./build-fuzz/fuzz_builder -max_total_time="$FUZZ_SEC" -rss_limit_mb=2048 -artifact_prefix=fuzz-artifacts/
+
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz-artifacts/

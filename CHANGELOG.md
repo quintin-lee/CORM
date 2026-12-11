@@ -5,6 +5,11 @@ All notable changes to CORM will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Stateless proxy compatibility (`stmt_cache_size < 0`)**: Setting `corm_config_t.stmt_cache_size < 0` disables `corm_stmt_cache_t` across all SQL backends, using unnamed `PQexecParams` on PostgreSQL (compatible with `max_prepared_statements = 0` proxies) and uncached per-call statements on SQLite3/MySQL
+- **PgBouncer CI verification (`tests/test_pgbouncer_integration.c`)**: Live `pool_mode = transaction` integration test against both prepared-statement-enabled (`max_prepared_statements = 100`) and disabled (`max_prepared_statements = 0`) PgBouncer instances under ASan+UBSan and Clang Debug
+- **MongoDB TLS + SCRAM + replica set CI**: `ci.yml` now provisions a real TLS + SCRAM + `rs0` MongoDB 7 container and enforces `test_mongodb_tls_txn` (`CORM_REQUIRE_MONGO_TLS_TXN=1`, including bad-CA rejection, rollback atomicity, and pooled multi-document transactions)
+- **Nightly soak & continuous fuzzing (`.github/workflows/nightly.yml`)**: Multi-backend soak runs (SQLite3, MySQL, PostgreSQL, MongoDB) and `libFuzzer` + ASan runs (`fuzz_builder`, `fuzz_dialect`), plus 5-second fuzz smoke tests in `ci.yml`
+- **Observability & deployment docs**: Built `corm_prometheus_bridge` in `CORM_BUILD_EXAMPLES=ON` with configurable bind/port and clean `SIGTERM` shutdown, verified `/metrics` scrape in CI, and added `docs/PRODUCTION_DEPLOYMENT.md`
 - **Async cancel**: Implemented PostgreSQL `PQcancel` query interrupt hook (`pg_interrupt()`); documented MySQL `interrupt` omission (`corm_secure_zero()` credential scrubbing rationale)
 - **Error context**: Direct backend failure paths in `sqlite3.c`, `mysql.c`, and `postgres.c` now populate `corm_error_t.sql` via `corm_set_err_sql()`
 - **Packaging**: Added `corm::corm` CMake alias, `cormConfigVersion.cmake`, `find_dependency(Threads)` / conditional `OpenSSL` in `cormConfig.cmake.in`, and relocatable `${pcfiledir}` prefix + `Libs.private` in `corm.pc.in`

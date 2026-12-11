@@ -42,7 +42,10 @@ typedef struct {
                              forever) */
     int  timeout_ms;           /**< Pool acquire timeout in ms (default: 30000) */
     bool verbose_logging;      /**< Log all SQL queries when true */
-    int  stmt_cache_size;      /**< Prepared statement cache size (0 = default 64) */
+    int  stmt_cache_size;      /**< Prepared statement cache size (0 = default 64,
+                                * > 0 = explicit capacity, < 0 = disable cache
+                                * to use unnamed / uncached execution for
+                                * stateless proxies like older PgBouncer) */
     bool sanitize_errors;      /**< Redact string literals in error SQL messages
                                 * when true (prevents leaking sensitive data via
                                 * corm_get_error()) */
