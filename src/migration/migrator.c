@@ -20,12 +20,37 @@ struct corm_migrator {
 
 /* ── Helpers ── */
 
+static const char*
+migrations_table_sql(const corm_t* db)
+{
+    if (db && db->backend && db->backend->type == CORM_BACKEND_ORACLE) {
+        /* Oracle unquoted identifiers cannot begin with '_'. */
+        return "\"" MIGRATIONS_TABLE "\"";
+    }
+    return MIGRATIONS_TABLE;
+}
+
 static corm_err_t
 ensure_tracking_table(corm_t* db)
 {
-    const char*   name_col = (db && db->backend && db->backend->type == CORM_BACKEND_MYSQL)
-                                 ? "name VARCHAR(255) PRIMARY KEY, "
-                                 : "name TEXT PRIMARY KEY, ";
+    corm_backend_type_t bt = (db && db->backend) ? db->backend->type : CORM_BACKEND_SQLITE;
+    if (bt == CORM_BACKEND_ORACLE) {
+        if (db->backend->describe_table) {
+            corm_column_info_t* cols = NULL;
+            int                 col_cnt = 0;
+            corm_err_t derr = db->backend->describe_table(db, MIGRATIONS_TABLE, &cols, &col_cnt);
+            corm_column_info_free(cols, col_cnt);
+            if (derr == CORM_OK && col_cnt > 0) {
+                return CORM_OK;
+            }
+        }
+        return corm_exec(db,
+                         "CREATE TABLE \"" MIGRATIONS_TABLE
+                         "\" (name VARCHAR2(255) PRIMARY KEY, applied_at NUMBER(19) NOT NULL)");
+    }
+
+    const char* name_col =
+        (bt == CORM_BACKEND_MYSQL) ? "name VARCHAR(255) PRIMARY KEY, " : "name TEXT PRIMARY KEY, ";
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
     corm_err_t sb_err = corm_strbuf_appendf(&sql,
@@ -41,6 +66,24 @@ ensure_tracking_table(corm_t* db)
     corm_err_t err = corm_exec(db, corm_strbuf_cstr(&sql));
     corm_strbuf_free(&sql);
     return err;
+}
+
+static corm_err_t
+build_rollback_select_sql(const corm_t* db, corm_strbuf_t* sql, int steps)
+{
+    if (db->backend && db->backend->type == CORM_BACKEND_ORACLE) {
+        return corm_strbuf_appendf(sql,
+                                   "SELECT name FROM %s"
+                                   " ORDER BY applied_at DESC, name DESC"
+                                   " FETCH NEXT %d ROWS ONLY",
+                                   migrations_table_sql(db),
+                                   steps);
+    }
+    return corm_strbuf_appendf(sql,
+                               "SELECT name FROM %s"
+                               " ORDER BY applied_at DESC, name DESC LIMIT %d",
+                               migrations_table_sql(db),
+                               steps);
 }
 
 /* Build a dialect-aware placeholder string for index 0 (e.g. "?" or "$1"). */
@@ -61,7 +104,7 @@ is_migration_applied(corm_t* db, const char* name, int* applied)
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
     corm_err_t sb_err =
-        corm_strbuf_appendf(&sql, "SELECT 1 FROM " MIGRATIONS_TABLE " WHERE name = %s", ph);
+        corm_strbuf_appendf(&sql, "SELECT 1 FROM %s WHERE name = %s", migrations_table_sql(db), ph);
     if (sb_err != CORM_OK) {
         corm_strbuf_free(&sql);
         return sb_err;
@@ -174,7 +217,8 @@ corm_migrator_up(corm_migrator_t* m, int steps)
     corm_strbuf_t insert_sql;
     corm_strbuf_init(&insert_sql);
     if (corm_strbuf_appendf(&insert_sql,
-                            "INSERT INTO " MIGRATIONS_TABLE " (name, applied_at) VALUES (%s, %s)",
+                            "INSERT INTO %s (name, applied_at) VALUES (%s, %s)",
+                            migrations_table_sql(m->db),
                             ph1,
                             ph2) != CORM_OK) {
         corm_strbuf_free(&insert_sql);
@@ -261,10 +305,7 @@ corm_migrator_down(corm_migrator_t* m, int steps)
      * recorded timestamp (name breaks same-second ties deterministically). */
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
-    if (corm_strbuf_appendf(&sql,
-                            "SELECT name FROM " MIGRATIONS_TABLE
-                            " ORDER BY applied_at DESC, name DESC LIMIT %d",
-                            steps) != CORM_OK) {
+    if (build_rollback_select_sql(m->db, &sql, steps) != CORM_OK) {
         corm_strbuf_free(&sql);
         corm_rollback(m->db);
         unlock_migrations(m->db);
@@ -291,7 +332,8 @@ corm_migrator_down(corm_migrator_t* m, int steps)
     placeholder1(m->db, ph, sizeof(ph));
     corm_strbuf_t del_sql;
     corm_strbuf_init(&del_sql);
-    if (corm_strbuf_appendf(&del_sql, "DELETE FROM " MIGRATIONS_TABLE " WHERE name = %s", ph) !=
+    if (corm_strbuf_appendf(
+            &del_sql, "DELETE FROM %s WHERE name = %s", migrations_table_sql(m->db), ph) !=
         CORM_OK) {
         corm_strbuf_free(&del_sql);
         corm_result_release(res);
@@ -380,7 +422,8 @@ corm_migrator_status(corm_migrator_t* m, corm_migration_info_t** out, int* count
     corm_strbuf_t at_sql;
     corm_strbuf_init(&at_sql);
     if (corm_strbuf_appendf(&at_sql,
-                            "SELECT applied_at FROM " MIGRATIONS_TABLE " WHERE name = %s",
+                            "SELECT applied_at FROM %s WHERE name = %s",
+                            migrations_table_sql(m->db),
                             ph) != CORM_OK) {
         corm_strbuf_free(&at_sql);
         corm_free(info);

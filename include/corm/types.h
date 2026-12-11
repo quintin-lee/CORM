@@ -92,7 +92,8 @@ typedef enum {
     CORM_BACKEND_SQLITE,   /**< SQLite3 */
     CORM_BACKEND_MYSQL,    /**< MySQL / MariaDB */
     CORM_BACKEND_POSTGRES, /**< PostgreSQL */
-    CORM_BACKEND_MONGODB   /**< MongoDB (document store) */
+    CORM_BACKEND_MONGODB,  /**< MongoDB (document store) */
+    CORM_BACKEND_ORACLE    /**< Oracle Database (via ODPI-C) */
 } corm_backend_type_t;
 
 /** Field data types used in model definitions and result sets. */

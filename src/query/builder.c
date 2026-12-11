@@ -353,8 +353,15 @@ build_select_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
     if (q->limit < 0 || q->offset < 0) {
         return CORM_ERR_BOUNDS;
     }
-    if (q->limit > 0) {
-        /* All backends: inline literal numbers — LIMIT/OFFSET are always
+    if (bt == CORM_BACKEND_ORACLE) {
+        if (q->offset > 0) {
+            SQL_TRY(corm_strbuf_appendf(sql, " OFFSET %d ROWS", q->offset));
+        }
+        if (q->limit > 0) {
+            SQL_TRY(corm_strbuf_appendf(sql, " FETCH NEXT %d ROWS ONLY", q->limit));
+        }
+    } else if (q->limit > 0) {
+        /* All other SQL backends: inline literal numbers — LIMIT/OFFSET are always
          * integers, no injection risk, avoids PG $N placeholder complexity */
         SQL_TRY(corm_strbuf_appendf(sql, " LIMIT %d", q->limit));
         if (q->offset > 0) {
@@ -372,11 +379,168 @@ build_select_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
     return CORM_OK;
 }
 
+/* ── Oracle MERGE INTO builder for upsert ── */
+
+static corm_err_t
+oracle_append_merge_on(corm_strbuf_t* sql, const char* cols)
+{
+    const char* p = cols;
+    int         ci = 0;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
+        const char* start = p;
+        while (*p && *p != ',' && *p != ' ' && *p != '\t') {
+            p++;
+        }
+        size_t len = (size_t)(p - start);
+        if (len == 0 || len >= 128) {
+            return CORM_ERR_TYPE;
+        }
+        char col_buf[128];
+        memcpy(col_buf, start, len);
+        col_buf[len] = '\0';
+        if (ci > 0) {
+            SQL_TRY(corm_strbuf_append(sql, " AND "));
+        }
+        SQL_TRY(corm_strbuf_append(sql, "tgt."));
+        SQL_TRY(qident(sql, CORM_BACKEND_ORACLE, col_buf));
+        SQL_TRY(corm_strbuf_append(sql, " = src."));
+        SQL_TRY(qident(sql, CORM_BACKEND_ORACLE, col_buf));
+        ci++;
+    }
+    return ci > 0 ? CORM_OK : CORM_ERR_TYPE;
+}
+
+static corm_err_t
+oracle_append_merge_update(corm_strbuf_t* sql, const char* set_expr, int* val_pi)
+{
+    /* Translate SQLite/PG "excluded.<col>" references into Oracle MERGE "src.\"<col>\"". */
+    corm_strbuf_t rewritten;
+    corm_strbuf_init(&rewritten);
+    const char* p = set_expr;
+    corm_err_t  err = CORM_OK;
+    while (*p && err == CORM_OK) {
+        if ((p == set_expr || !is_ident_char_or_digit(p[-1])) &&
+            corm_ascii_strncasecmp(p, "excluded.", 9) == 0 && is_ident_start_char(p[9])) {
+            const char* col_start = p + 9;
+            const char* col_end = col_start;
+            while (is_ident_char_or_digit(*col_end)) {
+                col_end++;
+            }
+            size_t clen = (size_t)(col_end - col_start);
+            if (clen >= 128) {
+                err = CORM_ERR_BOUNDS;
+                break;
+            }
+            char col_buf[128];
+            memcpy(col_buf, col_start, clen);
+            col_buf[clen] = '\0';
+            err = corm_strbuf_append(&rewritten, "src.");
+            if (err == CORM_OK) {
+                err = qident(&rewritten, CORM_BACKEND_ORACLE, col_buf);
+            }
+            p = col_end;
+            continue;
+        }
+        err = corm_strbuf_appendn(&rewritten, p, 1);
+        p++;
+    }
+    if (err == CORM_OK) {
+        err = corm_strbuf_append(sql, " WHEN MATCHED THEN UPDATE SET ");
+    }
+    if (err == CORM_OK) {
+        err = append_with_placeholders(
+            sql, CORM_BACKEND_ORACLE, corm_strbuf_cstr(&rewritten), val_pi);
+    }
+    corm_strbuf_free(&rewritten);
+    return err;
+}
+
+static corm_err_t
+build_oracle_merge_sql(corm_query_t* q, corm_strbuf_t* sql, const char* cols, const char* action)
+{
+    SQL_TRY(corm_strbuf_append(sql, "MERGE INTO "));
+    SQL_TRY(qident(sql, CORM_BACKEND_ORACLE, q->model->table_name));
+    SQL_TRY(corm_strbuf_append(sql, " tgt USING (SELECT "));
+
+    char ph_buf[16];
+    int  val_pi = 0;
+    for (int i = 0; i < q->model->field_count; i++) {
+        corm_field_t* f = &q->model->fields[i];
+        if (f->flags & CORM_FLAG_AUTOINC) {
+            continue;
+        }
+        if (val_pi > 0) {
+            SQL_TRY(corm_strbuf_append(sql, ", "));
+        }
+        corm_dialect_placeholder_str(CORM_BACKEND_ORACLE, val_pi++, ph_buf, sizeof(ph_buf));
+        SQL_TRY(corm_strbuf_append(sql, ph_buf));
+        SQL_TRY(corm_strbuf_append(sql, " AS "));
+        SQL_TRY(qident(sql, CORM_BACKEND_ORACLE, f->name));
+    }
+    SQL_TRY(corm_strbuf_append(sql, " FROM DUAL) src ON ("));
+    SQL_TRY(oracle_append_merge_on(sql, cols));
+    SQL_TRY(corm_strbuf_append(sql, ")"));
+
+    while (*action == ' ' || *action == '\t') {
+        action++;
+    }
+    if (corm_ascii_strncasecmp(action, "DO UPDATE SET ", 14) == 0) {
+        SQL_TRY(oracle_append_merge_update(sql, action + 14, &val_pi));
+    } else if (corm_ascii_strcasecmp(action, "DO NOTHING") != 0) {
+        return CORM_ERR_UNSUPPORTED;
+    }
+
+    SQL_TRY(corm_strbuf_append(sql, " WHEN NOT MATCHED THEN INSERT ("));
+    int ci = 0;
+    for (int i = 0; i < q->model->field_count; i++) {
+        corm_field_t* f = &q->model->fields[i];
+        if (f->flags & CORM_FLAG_AUTOINC) {
+            continue;
+        }
+        if (ci > 0) {
+            SQL_TRY(corm_strbuf_append(sql, ", "));
+        }
+        SQL_TRY(qident(sql, CORM_BACKEND_ORACLE, f->name));
+        ci++;
+    }
+    SQL_TRY(corm_strbuf_append(sql, ") VALUES ("));
+    ci = 0;
+    for (int i = 0; i < q->model->field_count; i++) {
+        corm_field_t* f = &q->model->fields[i];
+        if (f->flags & CORM_FLAG_AUTOINC) {
+            continue;
+        }
+        if (ci > 0) {
+            SQL_TRY(corm_strbuf_append(sql, ", "));
+        }
+        SQL_TRY(corm_strbuf_append(sql, "src."));
+        SQL_TRY(qident(sql, CORM_BACKEND_ORACLE, f->name));
+        ci++;
+    }
+    SQL_TRY(corm_strbuf_append(sql, ")"));
+    return CORM_OK;
+}
+
 /* ── INSERT SQL builder ── */
 
 static corm_err_t
 build_insert_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 {
+    if (bt == CORM_BACKEND_ORACLE && q->conflict_cols.len > 0 && q->conflict_action.len > 0) {
+        const char* cols = corm_strbuf_cstr(&q->conflict_cols);
+        const char* action = corm_strbuf_cstr(&q->conflict_action);
+        if (!corm_is_valid_conflict_cols(cols) || !corm_is_valid_conflict_action(action)) {
+            return CORM_ERR_TYPE;
+        }
+        return build_oracle_merge_sql(q, sql, cols, action);
+    }
+
     SQL_TRY(corm_strbuf_append(sql, "INSERT INTO "));
     SQL_TRY(qident(sql, bt, q->model->table_name));
     SQL_TRY(corm_strbuf_append(sql, " ("));
@@ -450,6 +614,23 @@ build_insert_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
         } else if (m->primary_key) {
             SQL_TRY(corm_strbuf_append(sql, " RETURNING "));
             SQL_TRY(qident(sql, bt, m->primary_key->name));
+        }
+    } else if (bt == CORM_BACKEND_ORACLE) {
+        /* Auto-add RETURNING "pk" INTO :N for single integer primary keys so
+         * oracle_exec can bind an OUT int64 variable and populate last_insert_id. */
+        const corm_model_t* m = q->model;
+        const corm_field_t* pk = NULL;
+        if (m->primary_key_count == 1) {
+            pk = m->primary_keys[0];
+        } else if (m->primary_key_count == 0 && m->primary_key) {
+            pk = m->primary_key;
+        }
+        if (pk && (pk->type == CORM_INT || pk->type == CORM_INT64)) {
+            char out_ph[16];
+            corm_dialect_placeholder_str(bt, val_pi, out_ph, sizeof(out_ph));
+            SQL_TRY(corm_strbuf_append(sql, " RETURNING "));
+            SQL_TRY(qident(sql, bt, pk->name));
+            SQL_TRY(corm_strbuf_appendf(sql, " INTO %s", out_ph));
         }
     }
     return CORM_OK;

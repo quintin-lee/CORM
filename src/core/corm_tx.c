@@ -100,7 +100,10 @@ corm_begin(corm_t* db)
         if (db->has_pending_isolation) {
             const char* iso_sql = isolation_level_sql(db->pending_isolation);
             db->has_pending_isolation = 0;
-            if (iso_sql && db->backend->type == CORM_BACKEND_POSTGRES && db->backend->exec) {
+            if (iso_sql &&
+                (db->backend->type == CORM_BACKEND_POSTGRES ||
+                 db->backend->type == CORM_BACKEND_ORACLE) &&
+                db->backend->exec) {
                 char buf[256];
                 snprintf(buf, sizeof(buf), "SET TRANSACTION ISOLATION LEVEL %s", iso_sql);
                 err = db->backend->exec(db, buf, NULL, 0);
@@ -251,6 +254,23 @@ corm_set_isolation(corm_t* db, corm_isolation_level_t level)
         return CORM_ERR_UNSUPPORTED;
     }
 
+    if (db->backend->type == CORM_BACKEND_ORACLE) {
+        if (level != CORM_ISOLATION_READ_COMMITTED && level != CORM_ISOLATION_SERIALIZABLE) {
+            corm_set_error(db,
+                           CORM_ERR_UNSUPPORTED,
+                           "Oracle only supports READ COMMITTED and SERIALIZABLE isolation levels");
+            pthread_mutex_unlock(&db->backend_lock);
+            return CORM_ERR_UNSUPPORTED;
+        }
+        if (db->tx_depth == 0) {
+            db->has_pending_isolation = 1;
+            db->pending_isolation = level;
+            corm_record_op_begin_locked(db);
+            pthread_mutex_unlock(&db->backend_lock);
+            return CORM_OK;
+        }
+    }
+
     if (db->backend->type == CORM_BACKEND_POSTGRES && db->tx_depth == 0) {
         /* PostgreSQL ignores SET TRANSACTION outside a transaction block; apply it
          * right after BEGIN in corm_begin() / corm_tx_begin() for cross-DB parity.
@@ -292,6 +312,20 @@ corm_rollback_to(corm_t* db, const char* name)
 corm_err_t
 corm_release_savepoint(corm_t* db, const char* name)
 {
+    if (!db || !name) {
+        return CORM_ERR_NULL;
+    }
+    if (db->backend && db->backend->type == CORM_BACKEND_ORACLE) {
+        if (!is_valid_savepoint_name(name)) {
+            pthread_mutex_lock(&db->backend_lock);
+            corm_set_error(db, CORM_ERR_TYPE, "Invalid savepoint name: '%.64s'", name);
+            pthread_mutex_unlock(&db->backend_lock);
+            return CORM_ERR_TYPE;
+        }
+        /* Oracle does not support RELEASE SAVEPOINT; savepoints are released automatically
+         * when the enclosing transaction commits or rolls back. */
+        return CORM_OK;
+    }
     return exec_savepoint_cmd(db, "RELEASE SAVEPOINT", name);
 }
 
@@ -336,7 +370,10 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
         if (err == CORM_OK && db->has_pending_isolation) {
             const char* iso_sql = isolation_level_sql(db->pending_isolation);
             db->has_pending_isolation = 0;
-            if (iso_sql && db->backend->type == CORM_BACKEND_POSTGRES && db->backend->exec) {
+            if (iso_sql &&
+                (db->backend->type == CORM_BACKEND_POSTGRES ||
+                 db->backend->type == CORM_BACKEND_ORACLE) &&
+                db->backend->exec) {
                 char buf[256];
                 snprintf(buf, sizeof(buf), "SET TRANSACTION ISOLATION LEVEL %s", iso_sql);
                 err = db->backend->exec(db, buf, NULL, 0);

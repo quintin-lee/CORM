@@ -24,7 +24,7 @@
   cmake .. -DCORM_ENABLE_UBSAN=ON  # UndefinedBehaviorSanitizer
   cmake .. -DCORM_ENABLE_TSAN=ON   # ThreadSanitizer
   ```
-- **后端选项**: `CORM_WITH_SQLITE3`/`CORM_WITH_MYSQL`/`CORM_WITH_POSTGRES`/`CORM_WITH_MONGODB`/`CORM_WITH_REDIS` (默认 ON，MONGODB 缺失依赖时为 stub)
+- **后端选项**: `CORM_WITH_SQLITE3`/`CORM_WITH_MYSQL`/`CORM_WITH_POSTGRES`/`CORM_WITH_MONGODB`/`CORM_WITH_ORACLE`/`CORM_WITH_REDIS` (默认 ON，MONGODB/ORACLE 缺失依赖时为 stub)
 
 ## 2. 代码格式 (clang-format)
 
@@ -109,7 +109,7 @@ src/query/          # 查询构建、校验、执行、预加载、批量、SQL 
 src/model/          # 模型注册、字段映射与 Schema 序列化
 src/migration/      # 自动建表与版本化迁移管理
 src/runtime/        # 连接池、预处理语句缓存与异步执行器
-src/backend/        # 数据库驱动（sqlite3/mysql/postgres/mongodb）
+src/backend/        # 数据库驱动（sqlite3/mysql/postgres/mongodb/oracle）
 src/cache/          # 缓存层（内存 LRU & Redis）
 src/internal/       # 纯内部私有头文件（corm_internal.h/pool.h/hash.h 等）
 src/memory/         # 实验性分配器（不在 libcorm 中）

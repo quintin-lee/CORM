@@ -42,13 +42,20 @@ LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     corm_dialect_quote(CORM_BACKEND_MYSQL, copy);
     corm_dialect_quote(CORM_BACKEND_POSTGRES, copy);
     corm_dialect_quote(CORM_BACKEND_MONGODB, copy);
+    corm_dialect_quote(CORM_BACKEND_ORACLE, copy);
 
     char buf[32];
     int  idx = (int)(unsigned char)data[0] - 16;
     corm_dialect_placeholder_str(CORM_BACKEND_SQLITE, idx, buf, sizeof(buf));
     corm_dialect_placeholder_str(CORM_BACKEND_MYSQL, idx, buf, sizeof(buf));
     corm_dialect_placeholder_str(CORM_BACKEND_POSTGRES, idx, buf, sizeof(buf));
+    corm_dialect_placeholder_str(CORM_BACKEND_ORACLE, idx, buf, sizeof(buf));
     corm_dialect_type_name_str(CORM_BACKEND_POSTGRES,
+                               (corm_field_type_t)((unsigned char)data[0] % 12),
+                               size,
+                               buf,
+                               sizeof(buf));
+    corm_dialect_type_name_str(CORM_BACKEND_ORACLE,
                                (corm_field_type_t)((unsigned char)data[0] % 12),
                                size,
                                buf,

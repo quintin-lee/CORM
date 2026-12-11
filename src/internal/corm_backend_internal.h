@@ -52,6 +52,29 @@ corm_err_t        corm_pg_build_conninfo_ex(const char* dsn,
 corm_err_t        corm_pg_build_conninfo(
            const char* dsn, char* conninfo, size_t conninfo_sz, char* err_buf, size_t err_buf_sz);
 
+/* ── Oracle DSN, connect-string & type helpers (always compiled for unit tests) ── */
+typedef struct corm_oracle_dsn {
+    char     user[256];
+    char     pass[256];
+    char     host[256];
+    int      port;
+    char     service_name[256];
+    char     sid[128];
+    char     protocol[16]; /**< "tcp" (default) or "tcps" */
+    char     wallet_dir[512];
+    char     edition[128];
+    char     encoding[64];
+    bool     ssl_server_dn_match;
+    int      connect_timeout_sec;
+    uint32_t stmt_cache_size;
+} corm_oracle_dsn_t;
+
+corm_err_t
+corm_oracle_parse_dsn(const char* dsn, corm_oracle_dsn_t* out, char* err_buf, size_t err_buf_sz);
+corm_err_t corm_oracle_build_connect_str(const corm_oracle_dsn_t* dsn, char* out, size_t out_sz);
+corm_field_type_t corm_oracle_type_to_corm(uint32_t oracle_type_num, int scale);
+bool              corm_oracle_has_returning_into(const char* sql);
+
 /* ── Redis DSN, namespaced key formatter & exponential-backoff circuit breaker ── */
 typedef struct corm_redis_dsn {
     char host[256];
@@ -112,12 +135,20 @@ corm_validate_param_bounds(corm_backend_type_t bt, const corm_value_t* v)
         if (bt == CORM_BACKEND_MONGODB && v->v.blob.len > (size_t)UINT32_MAX) {
             return CORM_ERR_BOUNDS;
         }
+        if (bt == CORM_BACKEND_ORACLE && v->v.blob.len > (size_t)UINT32_MAX) {
+            return CORM_ERR_BOUNDS;
+        }
         if (bt == CORM_BACKEND_MYSQL && v->v.blob.len > (size_t)ULONG_MAX) {
             return CORM_ERR_BOUNDS;
         }
     } else if (bt == CORM_BACKEND_POSTGRES && (v->type == CORM_STRING || v->type == CORM_TEXT ||
                                                v->type == CORM_JSON || v->type == CORM_JSONB)) {
         if (v->v.s && strlen(v->v.s) > (size_t)INT_MAX) {
+            return CORM_ERR_BOUNDS;
+        }
+    } else if (bt == CORM_BACKEND_ORACLE && (v->type == CORM_STRING || v->type == CORM_TEXT ||
+                                             v->type == CORM_JSON || v->type == CORM_JSONB)) {
+        if (v->v.s && strlen(v->v.s) > (size_t)UINT32_MAX) {
             return CORM_ERR_BOUNDS;
         }
     }

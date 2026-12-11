@@ -36,6 +36,7 @@ option(CORM_WITH_SQLITE3  "Build with SQLite3 support"           ON)
 option(CORM_WITH_MYSQL    "Build with MySQL support"             ON)
 option(CORM_WITH_POSTGRES "Build with PostgreSQL support"        ON)
 option(CORM_WITH_MONGODB  "Build with MongoDB support"           ON)
+option(CORM_WITH_ORACLE   "Build with Oracle support (ODPI-C)"   ON)
 option(CORM_WITH_REDIS    "Build with Redis cache/lock support"  ON)
 option(CORM_BUILD_TESTS   "Build tests"                          ON)
 option(CORM_BUILD_EXAMPLES "Build examples"                      ON)
@@ -158,6 +159,37 @@ if(CORM_WITH_MONGODB)
     endif()
 endif()
 
+if(CORM_WITH_ORACLE)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(ODPIC odpic)
+    endif()
+    if(NOT ODPIC_FOUND)
+        find_path(ODPIC_INCLUDE_DIR dpi.h
+            PATHS /usr/include /usr/local/include /opt/homebrew/include
+                  /usr/include/odpi /usr/local/include/odpi
+        )
+        find_library(ODPIC_LIBRARY NAMES odpic)
+        if(ODPIC_INCLUDE_DIR AND ODPIC_LIBRARY)
+            set(ODPIC_FOUND TRUE)
+            set(ODPIC_INCLUDE_DIRS ${ODPIC_INCLUDE_DIR})
+            set(ODPIC_LIBRARIES ${ODPIC_LIBRARY})
+        endif()
+    endif()
+    if(ODPIC_FOUND)
+        set(ORACLE_FOUND TRUE)
+        if(ODPIC_LINK_LIBRARIES)
+            set(ODPIC_LIBS_USED ${ODPIC_LINK_LIBRARIES})
+        else()
+            set(ODPIC_LIBS_USED ${ODPIC_LIBRARIES})
+        endif()
+        list(APPEND CORM_EXTRA_LIBS ${ODPIC_LIBS_USED})
+        message(STATUS "Oracle (ODPI-C): FOUND (${ODPIC_LIBS_USED})")
+    else()
+        message(STATUS "Oracle (ODPI-C): NOT FOUND (using stub)")
+    endif()
+endif()
+
 if(CORM_WITH_REDIS)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
@@ -249,6 +281,9 @@ set(CORM_SOURCES
     src/backend/mongodb/mongodb.c
     src/backend/mongodb/mongodb_crud.c
     src/backend/mongodb/mongodb_admin.c
+    src/backend/oracle/oracle.c
+    src/backend/oracle/oracle_dsn.c
+    src/backend/oracle/oracle_query.c
     src/cache/cache.c
     src/cache/cache_mem.c
     src/cache/cache_codec.c
@@ -324,6 +359,10 @@ endif()
 if(CORM_WITH_MONGODB AND MONGODB_FOUND)
     target_compile_definitions(corm PRIVATE CORM_HAVE_MONGODB)
     target_include_directories(corm PRIVATE ${MONGOC_INCLUDE_DIRS})
+endif()
+if(CORM_WITH_ORACLE AND ORACLE_FOUND)
+    target_compile_definitions(corm PRIVATE CORM_HAVE_ORACLE)
+    target_include_directories(corm PRIVATE ${ODPIC_INCLUDE_DIRS})
 endif()
 if(CORM_WITH_REDIS AND REDIS_FOUND)
     target_compile_definitions(corm PUBLIC CORM_HAVE_REDIS)
@@ -514,6 +553,11 @@ if(CORM_WITH_MONGODB AND MONGODB_FOUND)
     target_include_directories(test_mongodb_integration PRIVATE src ${MONGOC_INCLUDE_DIRS})
 endif()
 
+if(CORM_WITH_ORACLE AND ORACLE_FOUND)
+    add_executable(test_oracle_integration tests/test_oracle_integration.c)
+    target_link_libraries(test_oracle_integration corm ${ODPIC_LIBS_USED} pthread)
+endif()
+
 if(CORM_WITH_REDIS AND REDIS_FOUND)
     add_executable(test_redis_integration tests/test_redis_integration.c)
     if(REDIS_SSL_FOUND)
@@ -572,6 +616,8 @@ if(CORM_BUILD_EXAMPLES)
     target_link_libraries(postgres_example corm ${CORM_EXTRA_LIBS})
     add_executable(mongodb_example examples/mongodb_example.c)
     target_link_libraries(mongodb_example corm ${CORM_EXTRA_LIBS})
+    add_executable(oracle_example examples/oracle_example.c)
+    target_link_libraries(oracle_example corm ${CORM_EXTRA_LIBS})
     add_executable(redis_cache_example examples/redis_cache_example.c)
     target_link_libraries(redis_cache_example corm ${CORM_EXTRA_LIBS})
     add_executable(corm_prometheus_bridge examples/corm_prometheus_bridge.c)

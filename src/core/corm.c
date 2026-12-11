@@ -137,6 +137,12 @@ corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_
     } else if (strncmp(dsn, "mongodb://", 10) == 0 || strncmp(dsn, "mongodb+srv://", 14) == 0) {
         *out_type = CORM_BACKEND_MONGODB;
         *out_body = dsn; /* libmongoc consumes full URI */
+    } else if (strncmp(dsn, "oracle://", 9) == 0) {
+        *out_type = CORM_BACKEND_ORACLE;
+        *out_body = dsn + 9;
+    } else if (strncmp(dsn, "oci://", 6) == 0) {
+        *out_type = CORM_BACKEND_ORACLE;
+        *out_body = dsn + 6;
     } else {
         *out_type = CORM_BACKEND_SQLITE;
         *out_body = dsn;
@@ -434,6 +440,7 @@ corm_err_t
 corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
 {
     if (!dsn || !out) {
+        corm_error_set_open_msg("NULL dsn or output pointer");
         return CORM_ERR_NULL;
     }
 
@@ -445,6 +452,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
 
     db = (corm_t*)corm_calloc(1, sizeof(corm_t));
     if (!db) {
+        corm_error_set_open_msg("Out of memory allocating connection");
         return CORM_ERR_NOMEM;
     }
 
@@ -452,7 +460,9 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     pthread_mutexattr_init(&attr);
     pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
     if (pthread_mutex_init(&db->backend_lock, &attr) != 0) {
+        pthread_mutexattr_destroy(&attr);
         corm_free(db);
+        corm_error_set_open_msg("Failed to initialise connection mutex");
         return CORM_ERR_NOMEM;
     }
     pthread_mutexattr_destroy(&attr);
@@ -509,6 +519,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
                          backend_type == CORM_BACKEND_MYSQL      ? "mysql"
                          : backend_type == CORM_BACKEND_POSTGRES ? "postgres"
                          : backend_type == CORM_BACKEND_MONGODB  ? "mongodb"
+                         : backend_type == CORM_BACKEND_ORACLE   ? "oracle"
                                                                  : "sqlite3");
         err = CORM_ERR_NOTFOUND;
         goto cleanup;
@@ -532,10 +543,16 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     db->created_at_ms = (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
 
+    corm_error_set_open_msg(NULL);
     *out = db;
     return CORM_OK;
 
 cleanup:
+    /* No handle survives a failed open: hand the reason to thread-local
+     * storage, then release every buffer the error helpers allocated. */
+    corm_error_set_open_msg(db->err_msg ? db->err_msg : corm_err_string(err));
+    corm_free(db->err_msg);
+    corm_free(db->err_sql);
     if (cache_created && db->stmt_cache) {
         corm_stmt_cache_destroy(db->stmt_cache);
     }
@@ -922,6 +939,7 @@ extern corm_err_t corm_register_sqlite3_backend(void);
 extern corm_err_t corm_register_mysql_backend(void);
 extern corm_err_t corm_register_postgres_backend(void);
 extern corm_err_t corm_register_mongodb_backend(void);
+extern corm_err_t corm_register_oracle_backend(void);
 
 corm_err_t
 corm_init(void)
@@ -940,6 +958,10 @@ corm_init(void)
         return err;
     }
     err = corm_register_mongodb_backend();
+    if (err) {
+        return err;
+    }
+    err = corm_register_oracle_backend();
     if (err) {
         return err;
     }

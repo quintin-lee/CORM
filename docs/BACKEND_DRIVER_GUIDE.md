@@ -8,7 +8,7 @@ This guide explains how to develop, register, and integrate custom database back
 
 CORM abstracts database access through the `corm_backend_t` virtual method table defined in [`include/corm/backend.h`](../include/corm/backend.h). 
 
-Each backend driver implements functions for connection lifecycle, query execution, transaction control, table introspection, and distributed advisory locking. The in-tree backends are SQLite3, MySQL, PostgreSQL, and MongoDB; non-SQL backends may implement the optional structured hooks instead of relying on the SQL builder.
+Each backend driver implements functions for connection lifecycle, query execution, transaction control, table introspection, and distributed advisory locking. The in-tree backends are SQLite3, MySQL, PostgreSQL, MongoDB, and Oracle (via ODPI-C); non-SQL backends may implement the optional structured hooks instead of relying on the SQL builder.
 
 ```
 +-------------------------------------------------------------+
@@ -100,6 +100,7 @@ typedef struct corm_backend {
 - Required for safe concurrent schema migrations across processes/nodes.
 - PostgreSQL: `SELECT pg_advisory_lock(id)` / `SELECT pg_advisory_unlock(id)`
 - MySQL: `SELECT GET_LOCK('corm_lock_id', timeout)` / `SELECT RELEASE_LOCK('corm_lock_id')`
+- Oracle: `DBMS_LOCK.ALLOCATE_UNIQUE` + `DBMS_LOCK.REQUEST` / `DBMS_LOCK.RELEASE`
 - Embedded DBs (SQLite): Can be no-ops (`return CORM_OK;`).
 
 ---

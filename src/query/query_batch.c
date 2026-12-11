@@ -29,9 +29,98 @@ batch_max_params(corm_backend_type_t bt)
         return 65534; /* MySQL protocol limit is uint16 (65535) */
     case CORM_BACKEND_POSTGRES:
         return 10000; /* PostgreSQL practical limit */
+    case CORM_BACKEND_ORACLE:
+        return 1000;  /* Oracle bind limit per statement */
     default:
         return 500;
     }
+}
+
+static corm_err_t
+batch_exec_oracle_insert_chunk(
+    corm_t* db, corm_model_t* model, uint8_t* bytes, int start_idx, int current_batch)
+{
+    /* Oracle 12c-21c does not support multi-row VALUES (...), (...) and restricts
+     * INSERT ALL on IDENTITY columns. Reuse one parameterized INSERT per row inside
+     * the batch transaction so ODPI-C statement caching handles it safely. */
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    corm_err_t sb_err = corm_strbuf_append(&sql, "INSERT INTO ");
+    if (sb_err == CORM_OK) {
+        sb_err = corm_append_quoted_ident(&sql, CORM_BACKEND_ORACLE, model->table_name);
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_strbuf_append(&sql, " (");
+    }
+    int ci = 0;
+    for (int j = 0; sb_err == CORM_OK && j < model->field_count; j++) {
+        corm_field_t* f = &model->fields[j];
+        if (f->flags & CORM_FLAG_AUTOINC) {
+            continue;
+        }
+        if (ci > 0) {
+            sb_err = corm_strbuf_append(&sql, ", ");
+        }
+        if (sb_err == CORM_OK) {
+            sb_err = corm_append_quoted_ident(&sql, CORM_BACKEND_ORACLE, f->name);
+        }
+        ci++;
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_strbuf_append(&sql, ") VALUES (");
+    }
+    for (int p = 0; sb_err == CORM_OK && p < ci; p++) {
+        if (p > 0) {
+            sb_err = corm_strbuf_append(&sql, ", ");
+        }
+        if (sb_err == CORM_OK) {
+            char ph_buf[16];
+            corm_dialect_placeholder_str(CORM_BACKEND_ORACLE, p, ph_buf, sizeof(ph_buf));
+            sb_err = corm_strbuf_append(&sql, ph_buf);
+        }
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_strbuf_append(&sql, ")");
+    }
+    if (sb_err != CORM_OK) {
+        corm_strbuf_free(&sql);
+        corm_record_op_result(db, sb_err, NULL, 0);
+        return sb_err;
+    }
+
+    corm_err_t err = CORM_OK;
+    for (int r = 0; r < current_batch; r++) {
+        corm_query_t* q = corm_query_new(db, model);
+        if (!q) {
+            err = CORM_ERR_NOMEM;
+            corm_record_op_result(db, err, NULL, 0);
+            break;
+        }
+        void* rec = bytes + ((size_t)start_idx + (size_t)r) * model->struct_size;
+        for (int j = 0; j < model->field_count; j++) {
+            corm_field_t* f = &model->fields[j];
+            if (f->flags & CORM_FLAG_AUTOINC) {
+                continue;
+            }
+            corm_query_bind(q, corm_field_get_value(rec, f));
+            if (q->build_err != CORM_OK) {
+                err = q->build_err;
+                break;
+            }
+        }
+        if (err == CORM_OK) {
+            err = corm_exec_write_recorded(
+                db, corm_strbuf_cstr(&sql), q->params, q->param_count, NULL, NULL);
+        } else {
+            corm_record_op_result(db, err, NULL, 0);
+        }
+        corm_query_free(q);
+        if (err != CORM_OK) {
+            break;
+        }
+    }
+    corm_strbuf_free(&sql);
+    return err;
 }
 
 static corm_err_t
@@ -39,7 +128,10 @@ batch_exec_insert_chunk(
     corm_t* db, corm_model_t* model, uint8_t* bytes, int start_idx, int current_batch)
 {
     corm_backend_type_t bt = db->backend->type;
-    corm_strbuf_t       sql;
+    if (bt == CORM_BACKEND_ORACLE) {
+        return batch_exec_oracle_insert_chunk(db, model, bytes, start_idx, current_batch);
+    }
+    corm_strbuf_t sql;
     corm_strbuf_init(&sql);
     corm_err_t sb_err = corm_strbuf_append(&sql, "INSERT INTO ");
     if (sb_err == CORM_OK) {

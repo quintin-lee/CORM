@@ -228,6 +228,64 @@ test_build_mysql_upsert(void)
 }
 
 static void
+test_build_oracle_upsert(void)
+{
+    TEST("Oracle: MERGE INTO (DO NOTHING & DO UPDATE SET)");
+    corm_query_t mock;
+    memset(&mock, 0, sizeof(mock));
+    mock.model = &upsert_user_model;
+    mock.op = CORM_OP_INSERT;
+    corm_strbuf_init(&mock.where);
+    corm_strbuf_init(&mock.order);
+    corm_strbuf_init(&mock.group);
+    corm_strbuf_init(&mock.having);
+    corm_strbuf_init(&mock.joins);
+    corm_strbuf_init(&mock.select_cols);
+    corm_strbuf_init(&mock.set_clause);
+    corm_strbuf_init(&mock.conflict_cols);
+    corm_strbuf_init(&mock.conflict_action);
+    corm_strbuf_init(&mock.last_build_sql);
+
+    corm_strbuf_append(&mock.conflict_cols, "name");
+    corm_strbuf_append(&mock.conflict_action, "DO NOTHING");
+
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(&mock, &sql, CORM_BACKEND_ORACLE) == CORM_OK);
+    const char* res_nothing = corm_strbuf_cstr(&sql);
+    assert(strstr(res_nothing, "MERGE INTO \"upsert_users\" tgt") != NULL);
+    assert(strstr(res_nothing, "FROM DUAL) src ON (tgt.\"name\" = src.\"name\")") != NULL);
+    assert(strstr(res_nothing, "WHEN MATCHED") == NULL);
+    assert(strstr(res_nothing, "WHEN NOT MATCHED THEN INSERT") != NULL);
+    assert(strstr(res_nothing, ":1 AS \"name\"") != NULL);
+    corm_strbuf_free(&sql);
+
+    corm_strbuf_free(&mock.conflict_action);
+    corm_strbuf_init(&mock.conflict_action);
+    corm_strbuf_append(&mock.conflict_action,
+                       "DO UPDATE SET age=excluded.age, score=excluded.score");
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(&mock, &sql, CORM_BACKEND_ORACLE) == CORM_OK);
+    const char* res_upd = corm_strbuf_cstr(&sql);
+    assert(strstr(res_upd, "WHEN MATCHED THEN UPDATE SET age=src.\"age\", score=src.\"score\"") !=
+           NULL);
+    assert(strstr(res_upd, "WHEN NOT MATCHED THEN INSERT") != NULL);
+    corm_strbuf_free(&sql);
+
+    corm_strbuf_free(&mock.where);
+    corm_strbuf_free(&mock.order);
+    corm_strbuf_free(&mock.group);
+    corm_strbuf_free(&mock.having);
+    corm_strbuf_free(&mock.joins);
+    corm_strbuf_free(&mock.select_cols);
+    corm_strbuf_free(&mock.set_clause);
+    corm_strbuf_free(&mock.conflict_cols);
+    corm_strbuf_free(&mock.conflict_action);
+    corm_strbuf_free(&mock.last_build_sql);
+    PASS();
+}
+
+static void
 test_build_no_upsert(void)
 {
     TEST("No ON CONFLICT clause when not configured");
@@ -412,6 +470,7 @@ main(void)
     test_build_sqlite_upsert_update();
     test_build_pg_upsert();
     test_build_mysql_upsert();
+    test_build_oracle_upsert();
     test_build_no_upsert();
 
     /* API unit tests */

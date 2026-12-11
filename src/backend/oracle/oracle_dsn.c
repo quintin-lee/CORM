@@ -1,0 +1,509 @@
+/**
+ * @file oracle_dsn.c
+ * @brief Oracle URI/DSN parser, Easy Connect/TNS descriptor builder, and type mapper.
+ */
+#include <ctype.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "backend/oracle/oracle_internal.h"
+#include "corm/corm_pub.h"
+#include "internal/corm_internal.h"
+
+/* ── Oracle DSN Validation & Parsing Helpers ── */
+
+static bool
+oracle_is_safe_tns_value(const char* s)
+{
+    if (!s || !s[0]) {
+        return false;
+    }
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
+        if (*p <= 0x1F || *p == 0x7F || *p == '(' || *p == ')' || *p == '=' || *p == '"' ||
+            *p == '\'' || *p == '\\') {
+            return false;
+        }
+    }
+    return true;
+}
+
+static corm_err_t
+oracle_set_err(char* err_buf, size_t err_buf_sz, corm_err_t code, const char* msg)
+{
+    if (err_buf && err_buf_sz > 0 && msg) {
+        snprintf(err_buf, err_buf_sz, "%s", msg);
+    }
+    return code;
+}
+
+static corm_err_t
+oracle_parse_authority(
+    char* buf, corm_oracle_dsn_t* out, const char** out_rest, char* err_buf, size_t err_buf_sz)
+{
+    char* auth_end = corm_find_authority_end(buf);
+    char* at = corm_find_last_at_before(buf, auth_end);
+    if (!at) {
+        *out_rest = buf;
+        return CORM_OK;
+    }
+    *at = '\0';
+    char* colon = strchr(buf, ':');
+    if (colon) {
+        corm_err_t uerr =
+            corm_uri_percent_decode(buf, (size_t)(colon - buf), out->user, sizeof(out->user));
+        corm_err_t perr = (uerr == CORM_OK)
+                              ? corm_uri_percent_decode(
+                                    colon + 1, strlen(colon + 1), out->pass, sizeof(out->pass))
+                              : CORM_OK;
+        if (uerr != CORM_OK || perr != CORM_OK) {
+            corm_err_t rc = (uerr != CORM_OK) ? uerr : perr;
+            return oracle_set_err(err_buf,
+                                  err_buf_sz,
+                                  rc,
+                                  rc == CORM_ERR_BOUNDS
+                                      ? "Oracle DSN user/password too long"
+                                      : "Malformed percent-encoding in Oracle DSN credentials");
+        }
+    } else {
+        corm_err_t uerr = corm_uri_percent_decode(buf, strlen(buf), out->user, sizeof(out->user));
+        if (uerr != CORM_OK) {
+            return oracle_set_err(err_buf,
+                                  err_buf_sz,
+                                  uerr,
+                                  uerr == CORM_ERR_BOUNDS
+                                      ? "Oracle DSN user too long"
+                                      : "Malformed percent-encoding in Oracle DSN user");
+        }
+    }
+    *out_rest = at + 1;
+    return CORM_OK;
+}
+
+static corm_err_t
+oracle_parse_host_port(const char*        host_port,
+                       corm_oracle_dsn_t* out,
+                       char*              err_buf,
+                       size_t             err_buf_sz)
+{
+    if (!host_port || !host_port[0]) {
+        return oracle_set_err(err_buf, err_buf_sz, CORM_ERR_TYPE, "Oracle DSN missing host");
+    }
+    const char* port_str = NULL;
+    if (host_port[0] == '[') {
+        const char* rb = strchr(host_port + 1, ']');
+        if (!rb || rb == host_port + 1) {
+            return oracle_set_err(
+                err_buf, err_buf_sz, CORM_ERR_TYPE, "Malformed IPv6 host in Oracle DSN");
+        }
+        size_t hlen = (size_t)(rb - (host_port + 1));
+        if (hlen >= sizeof(out->host)) {
+            return oracle_set_err(err_buf, err_buf_sz, CORM_ERR_BOUNDS, "Oracle DSN host too long");
+        }
+        memcpy(out->host, host_port + 1, hlen);
+        out->host[hlen] = '\0';
+        if (rb[1] == ':') {
+            port_str = rb + 2;
+        } else if (rb[1] != '\0') {
+            return oracle_set_err(
+                err_buf, err_buf_sz, CORM_ERR_TYPE, "Malformed host/port in Oracle DSN");
+        }
+    } else {
+        const char* colon = strrchr(host_port, ':');
+        size_t      hlen = colon ? (size_t)(colon - host_port) : strlen(host_port);
+        if (hlen == 0) {
+            return oracle_set_err(err_buf, err_buf_sz, CORM_ERR_TYPE, "Oracle DSN missing host");
+        }
+        if (hlen >= sizeof(out->host)) {
+            return oracle_set_err(err_buf, err_buf_sz, CORM_ERR_BOUNDS, "Oracle DSN host too long");
+        }
+        memcpy(out->host, host_port, hlen);
+        out->host[hlen] = '\0';
+        if (colon) {
+            port_str = colon + 1;
+        }
+    }
+
+    if (port_str) {
+        if (!port_str[0]) {
+            return oracle_set_err(err_buf, err_buf_sz, CORM_ERR_TYPE, "Empty port in Oracle DSN");
+        }
+        char* end = NULL;
+        long  p = strtol(port_str, &end, 10);
+        if (!end || *end != '\0' || p < 1 || p > 65535) {
+            return oracle_set_err(err_buf, err_buf_sz, CORM_ERR_TYPE, "Invalid port in Oracle DSN");
+        }
+        out->port = (int)p;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+oracle_parse_query_kv(
+    const char* key, const char* val, corm_oracle_dsn_t* out, char* err_buf, size_t err_buf_sz)
+{
+    char       dec[512];
+    corm_err_t derr = corm_uri_percent_decode(val, strlen(val), dec, sizeof(dec));
+    if (derr != CORM_OK) {
+        return oracle_set_err(err_buf, err_buf_sz, derr, "Malformed Oracle DSN query parameter");
+    }
+    if (strcmp(key, "sid") == 0) {
+        if (strlen(dec) >= sizeof(out->sid)) {
+            return oracle_set_err(err_buf, err_buf_sz, CORM_ERR_BOUNDS, "Oracle DSN sid too long");
+        }
+        strcpy(out->sid, dec);
+    } else if (strcmp(key, "service_name") == 0) {
+        if (strlen(dec) >= sizeof(out->service_name)) {
+            return oracle_set_err(
+                err_buf, err_buf_sz, CORM_ERR_BOUNDS, "Oracle DSN service_name too long");
+        }
+        strcpy(out->service_name, dec);
+    } else if (strcmp(key, "protocol") == 0) {
+        if (corm_ascii_strcasecmp(dec, "tcp") == 0) {
+            strcpy(out->protocol, "tcp");
+        } else if (corm_ascii_strcasecmp(dec, "tcps") == 0) {
+            strcpy(out->protocol, "tcps");
+        } else {
+            return oracle_set_err(
+                err_buf, err_buf_sz, CORM_ERR_TYPE, "Unsupported Oracle protocol (use tcp/tcps)");
+        }
+    } else if (strcmp(key, "wallet_dir") == 0) {
+        if (strlen(dec) >= sizeof(out->wallet_dir)) {
+            return oracle_set_err(
+                err_buf, err_buf_sz, CORM_ERR_BOUNDS, "Oracle DSN wallet_dir too long");
+        }
+        strcpy(out->wallet_dir, dec);
+    } else if (strcmp(key, "edition") == 0) {
+        if (strlen(dec) >= sizeof(out->edition)) {
+            return oracle_set_err(
+                err_buf, err_buf_sz, CORM_ERR_BOUNDS, "Oracle DSN edition too long");
+        }
+        strcpy(out->edition, dec);
+    } else if (strcmp(key, "encoding") == 0) {
+        if (strlen(dec) >= sizeof(out->encoding)) {
+            return oracle_set_err(
+                err_buf, err_buf_sz, CORM_ERR_BOUNDS, "Oracle DSN encoding too long");
+        }
+        strcpy(out->encoding, dec);
+    } else if (strcmp(key, "ssl_server_dn_match") == 0) {
+        if (corm_ascii_strcasecmp(dec, "true") == 0 || strcmp(dec, "1") == 0 ||
+            corm_ascii_strcasecmp(dec, "yes") == 0) {
+            out->ssl_server_dn_match = true;
+        } else if (corm_ascii_strcasecmp(dec, "false") == 0 || strcmp(dec, "0") == 0 ||
+                   corm_ascii_strcasecmp(dec, "no") == 0) {
+            out->ssl_server_dn_match = false;
+        } else {
+            return oracle_set_err(
+                err_buf, err_buf_sz, CORM_ERR_TYPE, "Invalid ssl_server_dn_match value");
+        }
+    } else if (strcmp(key, "connect_timeout") == 0) {
+        char* end = NULL;
+        long  sec = strtol(dec, &end, 10);
+        if (!end || *end != '\0' || sec < 1 || sec > 3600) {
+            return oracle_set_err(
+                err_buf, err_buf_sz, CORM_ERR_TYPE, "Invalid Oracle connect_timeout");
+        }
+        out->connect_timeout_sec = (int)sec;
+    } else if (strcmp(key, "stmt_cache_size") == 0) {
+        char*         end = NULL;
+        unsigned long sz = strtoul(dec, &end, 10);
+        if (!end || *end != '\0' || sz > 10000UL) {
+            return oracle_set_err(
+                err_buf, err_buf_sz, CORM_ERR_TYPE, "Invalid Oracle stmt_cache_size");
+        }
+        out->stmt_cache_size = (uint32_t)sz;
+    } else {
+        if (err_buf && err_buf_sz > 0) {
+            snprintf(err_buf, err_buf_sz, "Unsupported Oracle DSN parameter: %s", key);
+        }
+        return CORM_ERR_TYPE;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+oracle_parse_query(char* query_str, corm_oracle_dsn_t* out, char* err_buf, size_t err_buf_sz)
+{
+    char* cur = query_str;
+    while (cur && *cur) {
+        char* amp = strchr(cur, '&');
+        if (amp) {
+            *amp = '\0';
+        }
+        if (*cur) {
+            char* eq = strchr(cur, '=');
+            if (!eq || eq == cur || !eq[1]) {
+                return oracle_set_err(
+                    err_buf, err_buf_sz, CORM_ERR_TYPE, "Malformed Oracle DSN query parameter");
+            }
+            *eq = '\0';
+            corm_err_t err = oracle_parse_query_kv(cur, eq + 1, out, err_buf, err_buf_sz);
+            if (err != CORM_OK) {
+                return err;
+            }
+        }
+        cur = amp ? amp + 1 : NULL;
+    }
+    return CORM_OK;
+}
+
+/* ── Public/Internal Oracle DSN, Connect String & Type API ── */
+
+corm_err_t
+corm_oracle_parse_dsn(const char* dsn, corm_oracle_dsn_t* out, char* err_buf, size_t err_buf_sz)
+{
+    if (!dsn || !out) {
+        return CORM_ERR_NULL;
+    }
+    if (err_buf && err_buf_sz > 0) {
+        err_buf[0] = '\0';
+    }
+    memset(out, 0, sizeof(*out));
+    out->port = 1521;
+    strcpy(out->protocol, "tcp");
+    strcpy(out->encoding, "UTF-8");
+    out->ssl_server_dn_match = true;
+    out->stmt_cache_size = 20;
+
+    if (strncmp(dsn, "oracle://", 9) == 0) {
+        dsn += 9;
+    } else if (strncmp(dsn, "oci://", 6) == 0) {
+        dsn += 6;
+    }
+
+    size_t dsn_len = strlen(dsn);
+    if (dsn_len == 0) {
+        return oracle_set_err(err_buf, err_buf_sz, CORM_ERR_TYPE, "Empty Oracle DSN");
+    }
+    char* buf = (char*)corm_malloc(dsn_len + 1);
+    if (!buf) {
+        return CORM_ERR_NOMEM;
+    }
+    memcpy(buf, dsn, dsn_len + 1);
+
+    corm_err_t  err = CORM_OK;
+    const char* rest = NULL;
+    err = oracle_parse_authority(buf, out, &rest, err_buf, err_buf_sz);
+    if (err != CORM_OK) {
+        goto cleanup;
+    }
+
+    char* work = (char*)rest;
+    char* qmark = strchr(work, '?');
+    if (qmark) {
+        *qmark = '\0';
+        err = oracle_parse_query(qmark + 1, out, err_buf, err_buf_sz);
+        if (err != CORM_OK) {
+            goto cleanup;
+        }
+    }
+
+    char* slash = strchr(work, '/');
+    if (slash) {
+        *slash = '\0';
+        const char* svc = slash + 1;
+        if (svc[0] && !out->service_name[0]) {
+            err = corm_uri_percent_decode(
+                svc, strlen(svc), out->service_name, sizeof(out->service_name));
+            if (err != CORM_OK) {
+                oracle_set_err(err_buf,
+                               err_buf_sz,
+                               err,
+                               err == CORM_ERR_BOUNDS
+                                   ? "Oracle DSN service name too long"
+                                   : "Malformed percent-encoding in Oracle service name");
+                goto cleanup;
+            }
+        }
+    }
+
+    err = oracle_parse_host_port(work, out, err_buf, err_buf_sz);
+    if (err != CORM_OK) {
+        goto cleanup;
+    }
+    if (!out->service_name[0] && !out->sid[0]) {
+        err = oracle_set_err(
+            err_buf, err_buf_sz, CORM_ERR_TYPE, "Oracle DSN requires service name or sid");
+        goto cleanup;
+    }
+    if (!oracle_is_safe_tns_value(out->host) ||
+        (out->service_name[0] && !oracle_is_safe_tns_value(out->service_name)) ||
+        (out->sid[0] && !oracle_is_safe_tns_value(out->sid)) ||
+        (out->wallet_dir[0] && !oracle_is_safe_tns_value(out->wallet_dir))) {
+        err = oracle_set_err(
+            err_buf, err_buf_sz, CORM_ERR_TYPE, "Unsafe characters in Oracle DSN target");
+        goto cleanup;
+    }
+
+cleanup:
+    corm_secure_zero(buf, dsn_len);
+    corm_free(buf);
+    if (err != CORM_OK) {
+        corm_secure_zero(out, sizeof(*out));
+    }
+    return err;
+}
+
+corm_err_t
+corm_oracle_build_connect_str(const corm_oracle_dsn_t* dsn, char* out, size_t out_sz)
+{
+    if (!dsn || !out) {
+        return CORM_ERR_NULL;
+    }
+    if (out_sz == 0) {
+        return CORM_ERR_BOUNDS;
+    }
+    if (!oracle_is_safe_tns_value(dsn->host) || dsn->port < 1 || dsn->port > 65535) {
+        out[0] = '\0';
+        return CORM_ERR_TYPE;
+    }
+    bool need_tns = (corm_ascii_strcasecmp(dsn->protocol, "tcps") == 0) || dsn->sid[0] != '\0' ||
+                    dsn->connect_timeout_sec > 0 || dsn->wallet_dir[0] != '\0';
+
+    int n = 0;
+    if (!need_tns) {
+        if (!oracle_is_safe_tns_value(dsn->service_name)) {
+            out[0] = '\0';
+            return CORM_ERR_TYPE;
+        }
+        bool is_ipv6 = (strchr(dsn->host, ':') != NULL);
+        if (is_ipv6) {
+            n = snprintf(out, out_sz, "[%s]:%d/%s", dsn->host, dsn->port, dsn->service_name);
+        } else {
+            n = snprintf(out, out_sz, "%s:%d/%s", dsn->host, dsn->port, dsn->service_name);
+        }
+    } else {
+        const char* proto = (corm_ascii_strcasecmp(dsn->protocol, "tcps") == 0) ? "TCPS" : "TCP";
+        const char* cd_key = dsn->sid[0] ? "SID" : "SERVICE_NAME";
+        const char* cd_val = dsn->sid[0] ? dsn->sid : dsn->service_name;
+        if (!oracle_is_safe_tns_value(cd_val)) {
+            out[0] = '\0';
+            return CORM_ERR_TYPE;
+        }
+        char timeout_part[48] = {0};
+        if (dsn->connect_timeout_sec > 0) {
+            snprintf(timeout_part,
+                     sizeof(timeout_part),
+                     "(CONNECT_TIMEOUT=%d)",
+                     dsn->connect_timeout_sec);
+        }
+        char sec_part[640] = {0};
+        if (strcmp(proto, "TCPS") == 0) {
+            if (dsn->wallet_dir[0]) {
+                if (!oracle_is_safe_tns_value(dsn->wallet_dir)) {
+                    out[0] = '\0';
+                    return CORM_ERR_TYPE;
+                }
+                snprintf(sec_part,
+                         sizeof(sec_part),
+                         "(SECURITY=(SSL_SERVER_DN_MATCH=%s)(MY_WALLET_DIRECTORY=%s))",
+                         dsn->ssl_server_dn_match ? "TRUE" : "FALSE",
+                         dsn->wallet_dir);
+            } else {
+                snprintf(sec_part,
+                         sizeof(sec_part),
+                         "(SECURITY=(SSL_SERVER_DN_MATCH=%s))",
+                         dsn->ssl_server_dn_match ? "TRUE" : "FALSE");
+            }
+        }
+        n = snprintf(out,
+                     out_sz,
+                     "(DESCRIPTION=%s(ADDRESS=(PROTOCOL=%s)(HOST=%s)(PORT=%d))"
+                     "(CONNECT_DATA=(%s=%s))%s)",
+                     timeout_part,
+                     proto,
+                     dsn->host,
+                     dsn->port,
+                     cd_key,
+                     cd_val,
+                     sec_part);
+    }
+
+    if (n < 0 || (size_t)n >= out_sz) {
+        out[0] = '\0';
+        return CORM_ERR_BOUNDS;
+    }
+    return CORM_OK;
+}
+
+corm_field_type_t
+corm_oracle_type_to_corm(uint32_t oracle_type_num, int scale)
+{
+    switch (oracle_type_num) {
+    case CORM_ORA_TYPE_NATIVE_INT:
+    case CORM_ORA_TYPE_NATIVE_UINT:
+        return CORM_INT64;
+    case CORM_ORA_TYPE_NUMBER:
+        return (scale > 0) ? CORM_DOUBLE : CORM_INT64;
+    case CORM_ORA_TYPE_NATIVE_FLOAT:
+        return CORM_FLOAT;
+    case CORM_ORA_TYPE_NATIVE_DOUBLE:
+        return CORM_DOUBLE;
+    case CORM_ORA_TYPE_BOOLEAN:
+        return CORM_BOOL;
+    case CORM_ORA_TYPE_RAW:
+    case CORM_ORA_TYPE_BLOB:
+        return CORM_BLOB;
+    case CORM_ORA_TYPE_DATE:
+    case CORM_ORA_TYPE_TIMESTAMP:
+    case CORM_ORA_TYPE_TIMESTAMP_TZ:
+    case CORM_ORA_TYPE_TIMESTAMP_LTZ:
+        return CORM_DATETIME;
+    case CORM_ORA_TYPE_JSON:
+        return CORM_JSON;
+    case CORM_ORA_TYPE_CLOB:
+    case CORM_ORA_TYPE_NCLOB:
+        return CORM_TEXT;
+    case CORM_ORA_TYPE_VARCHAR:
+    case CORM_ORA_TYPE_NVARCHAR:
+    case CORM_ORA_TYPE_CHAR:
+    case CORM_ORA_TYPE_NCHAR:
+    default:
+        return CORM_STRING;
+    }
+}
+
+bool
+corm_oracle_has_returning_into(const char* sql)
+{
+    if (!sql) {
+        return false;
+    }
+    const char* ret = NULL;
+    for (const char* p = sql; *p; p++) {
+        if (corm_ascii_strncasecmp(p, " RETURNING ", 11) == 0) {
+            ret = p + 11;
+        }
+    }
+    if (!ret) {
+        return false;
+    }
+    const char* into = NULL;
+    for (const char* p = ret; *p; p++) {
+        if (corm_ascii_strncasecmp(p, " INTO ", 6) == 0) {
+            into = p + 6;
+            break;
+        }
+    }
+    if (!into) {
+        return false;
+    }
+    while (*into == ' ' || *into == '\t') {
+        into++;
+    }
+    if (*into != ':') {
+        return false;
+    }
+    into++;
+    if (!isdigit((unsigned char)*into)) {
+        return false;
+    }
+    while (isdigit((unsigned char)*into)) {
+        into++;
+    }
+    while (*into == ' ' || *into == '\t' || *into == '\r' || *into == '\n') {
+        into++;
+    }
+    return *into == '\0';
+}
