@@ -312,6 +312,174 @@ drop_index_on_table(corm_t* db, const char* table, const char* name)
     return err;
 }
 
+static corm_err_t
+migrate_add_missing_columns(corm_t* db, corm_backend_type_t backend, corm_model_t* m)
+{
+    corm_column_info_t* existing = NULL;
+    int                 existing_count = 0;
+    if (db->backend->describe_table) {
+        corm_err_t desc_err =
+            db->backend->describe_table(db, m->table_name, &existing, &existing_count);
+        if (desc_err != CORM_OK) {
+            corm_column_info_free(existing, existing_count);
+            return desc_err;
+        }
+    }
+
+    for (int j = 0; j < m->field_count; j++) {
+        corm_field_t* f = &m->fields[j];
+        if (f->flags & CORM_FLAG_PRIMARY) {
+            continue;
+        }
+        bool found = false;
+        for (int k = 0; existing && k < existing_count; k++) {
+            if (existing[k].name && strcmp(existing[k].name, f->name) == 0) {
+                found = true;
+                break;
+            }
+        }
+        if (found) {
+            continue;
+        }
+
+        char type_buf[64];
+        corm_dialect_type_name_str(backend, f->type, f->size, type_buf, sizeof(type_buf));
+
+        corm_strbuf_t alter_buf;
+        corm_strbuf_init(&alter_buf);
+        corm_err_t sb_err = CORM_OK;
+        sb_acc(&sb_err, corm_strbuf_append(&alter_buf, "ALTER TABLE "));
+        sb_acc(&sb_err, corm_append_quoted_ident(&alter_buf, backend, m->table_name));
+        sb_acc(&sb_err, corm_strbuf_append(&alter_buf, " ADD COLUMN "));
+        sb_acc(&sb_err, corm_append_quoted_ident(&alter_buf, backend, f->name));
+        sb_acc(&sb_err, corm_strbuf_appendf(&alter_buf, " %s", type_buf));
+        if (f->flags & CORM_FLAG_NOT_NULL) {
+            sb_acc(&sb_err, corm_strbuf_append(&alter_buf, " NOT NULL"));
+        }
+        if (f->flags & CORM_FLAG_UNIQUE) {
+            sb_acc(&sb_err, corm_strbuf_append(&alter_buf, " UNIQUE"));
+        }
+        if (f->default_value && f->default_value[0]) {
+            if (!corm_is_valid_default_value(f->default_value)) {
+                corm_strbuf_free(&alter_buf);
+                corm_column_info_free(existing, existing_count);
+                return CORM_ERR_TYPE;
+            }
+            sb_acc(&sb_err, corm_strbuf_appendf(&alter_buf, " DEFAULT %s", f->default_value));
+        }
+        sb_acc(&sb_err, corm_strbuf_append(&alter_buf, ";"));
+        if (sb_err != CORM_OK) {
+            corm_strbuf_free(&alter_buf);
+            corm_column_info_free(existing, existing_count);
+            return sb_err;
+        }
+        corm_err_t alter_err = corm_exec(db, corm_strbuf_cstr(&alter_buf));
+        corm_strbuf_free(&alter_buf);
+        if (alter_err != CORM_OK) {
+            corm_column_info_free(existing, existing_count);
+            return alter_err;
+        }
+    }
+
+    corm_column_info_free(existing, existing_count);
+    return CORM_OK;
+}
+
+static corm_err_t
+migrate_format_idx_name(const corm_model_t* m, const corm_field_t* f, char* buf, size_t buf_sz)
+{
+    const char* prefix = (f->flags & CORM_FLAG_UNIQUE) ? "uidx" : "idx";
+    int         n = snprintf(buf, buf_sz, "%s_%s_%s", prefix, m->table_name, f->name);
+    if (n < 0 || (size_t)n >= buf_sz) {
+        return CORM_ERR_BOUNDS;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+migrate_sync_indexes(corm_t* db, corm_model_t* m)
+{
+    if (!db->backend->describe_indexes) {
+        for (int j = 0; j < m->field_count; j++) {
+            corm_field_t* f = &m->fields[j];
+            if (!(f->flags & CORM_FLAG_INDEX)) {
+                continue;
+            }
+            corm_err_t ci_err = corm_create_index(db, m->table_name, f->name, NULL, f->flags);
+            if (ci_err != CORM_OK) {
+                return ci_err;
+            }
+        }
+        return CORM_OK;
+    }
+
+    corm_index_info_t* existing_idxs = NULL;
+    int                existing_idx_count = 0;
+    corm_err_t         err =
+        db->backend->describe_indexes(db, m->table_name, &existing_idxs, &existing_idx_count);
+    if (err != CORM_OK) {
+        goto cleanup;
+    }
+
+    for (int j = 0; j < m->field_count; j++) {
+        corm_field_t* f = &m->fields[j];
+        if (!(f->flags & CORM_FLAG_INDEX)) {
+            continue;
+        }
+        char exp_name[256];
+        err = migrate_format_idx_name(m, f, exp_name, sizeof(exp_name));
+        if (err != CORM_OK) {
+            goto cleanup;
+        }
+        bool found = false;
+        for (int k = 0; k < existing_idx_count; k++) {
+            if (existing_idxs[k].name && strcmp(existing_idxs[k].name, exp_name) == 0) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            err = corm_create_index(db, m->table_name, f->name, NULL, f->flags);
+            if (err != CORM_OK) {
+                goto cleanup;
+            }
+        }
+    }
+
+    for (int k = 0; k < existing_idx_count; k++) {
+        const char* iname = existing_idxs[k].name;
+        if (!iname || (strncmp(iname, "idx_", 4) != 0 && strncmp(iname, "uidx_", 5) != 0)) {
+            continue;
+        }
+        bool found = false;
+        for (int j = 0; j < m->field_count; j++) {
+            corm_field_t* f = &m->fields[j];
+            if (!(f->flags & CORM_FLAG_INDEX)) {
+                continue;
+            }
+            char exp_name[256];
+            err = migrate_format_idx_name(m, f, exp_name, sizeof(exp_name));
+            if (err != CORM_OK) {
+                goto cleanup;
+            }
+            if (strcmp(iname, exp_name) == 0) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            err = drop_index_on_table(db, m->table_name, iname);
+            if (err != CORM_OK) {
+                goto cleanup;
+            }
+        }
+    }
+
+cleanup:
+    corm_index_info_free(existing_idxs, existing_idx_count);
+    return err;
+}
+
 corm_err_t
 corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
 {
@@ -336,185 +504,17 @@ corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
             (void)corm_cache_on_table_write(db, m->table_name);
             continue;
         }
-        corm_err_t ct_err = create_table(db, backend, m);
-        if (ct_err != CORM_OK) {
-            return ct_err;
+        corm_err_t err = create_table(db, backend, m);
+        if (err != CORM_OK) {
+            return err;
         }
-
-        /* Introspect existing columns for smart diff (fail closed if describe
-     * fails) */
-        corm_column_info_t* existing = NULL;
-        int                 existing_count = 0;
-        if (db->backend->describe_table) {
-            corm_err_t desc_err =
-                db->backend->describe_table(db, m->table_name, &existing, &existing_count);
-            if (desc_err != CORM_OK) {
-                corm_column_info_free(existing, existing_count);
-                return desc_err;
-            }
+        err = migrate_add_missing_columns(db, backend, m);
+        if (err != CORM_OK) {
+            return err;
         }
-
-        /* Incremental column additions — skip columns that already exist */
-        for (int j = 0; j < m->field_count; j++) {
-            corm_field_t* f = &m->fields[j];
-            if (f->flags & CORM_FLAG_PRIMARY) {
-                continue;
-            }
-
-            /* Skip if column already exists in the table */
-            if (existing) {
-                int found = 0;
-                for (int k = 0; k < existing_count; k++) {
-                    if (existing[k].name && strcmp(existing[k].name, f->name) == 0) {
-                        found = 1;
-                        break;
-                    }
-                }
-                if (found) {
-                    continue;
-                }
-            }
-
-            char type_buf[64];
-            corm_dialect_type_name_str(backend, f->type, f->size, type_buf, sizeof(type_buf));
-
-            corm_strbuf_t alter_buf;
-            corm_strbuf_init(&alter_buf);
-            corm_err_t sb_err = CORM_OK;
-            sb_acc(&sb_err, corm_strbuf_append(&alter_buf, "ALTER TABLE "));
-            sb_acc(&sb_err, corm_append_quoted_ident(&alter_buf, backend, m->table_name));
-            sb_acc(&sb_err, corm_strbuf_append(&alter_buf, " ADD COLUMN "));
-            sb_acc(&sb_err, corm_append_quoted_ident(&alter_buf, backend, f->name));
-            sb_acc(&sb_err, corm_strbuf_appendf(&alter_buf, " %s", type_buf));
-
-            if (f->flags & CORM_FLAG_NOT_NULL) {
-                sb_acc(&sb_err, corm_strbuf_append(&alter_buf, " NOT NULL"));
-            }
-            if (f->flags & CORM_FLAG_UNIQUE) {
-                sb_acc(&sb_err, corm_strbuf_append(&alter_buf, " UNIQUE"));
-            }
-            if (f->default_value && f->default_value[0]) {
-                if (!corm_is_valid_default_value(f->default_value)) {
-                    corm_strbuf_free(&alter_buf);
-                    corm_column_info_free(existing, existing_count);
-                    return CORM_ERR_TYPE;
-                }
-                sb_acc(&sb_err, corm_strbuf_appendf(&alter_buf, " DEFAULT %s", f->default_value));
-            }
-
-            sb_acc(&sb_err, corm_strbuf_append(&alter_buf, ";"));
-            if (sb_err != CORM_OK) {
-                corm_strbuf_free(&alter_buf);
-                corm_column_info_free(existing, existing_count);
-                return sb_err;
-            }
-            corm_err_t alter_err = corm_exec(db, corm_strbuf_cstr(&alter_buf));
-            corm_strbuf_free(&alter_buf);
-            if (alter_err != CORM_OK) {
-                corm_column_info_free(existing, existing_count);
-                return alter_err;
-            }
-        }
-
-        corm_column_info_free(existing, existing_count);
-
-        /* ── Index management: describe → diff → create/drop ── */
-        if (db->backend->describe_indexes) {
-            corm_index_info_t* existing_idxs = NULL;
-            int                existing_idx_count = 0;
-            corm_err_t         di_err = db->backend->describe_indexes(
-                db, m->table_name, &existing_idxs, &existing_idx_count);
-            if (di_err != CORM_OK) {
-                corm_index_info_free(existing_idxs, existing_idx_count);
-                return di_err;
-            }
-
-            /* Create missing indexes */
-            for (int j = 0; j < m->field_count; j++) {
-                corm_field_t* f = &m->fields[j];
-                if (!(f->flags & CORM_FLAG_INDEX)) {
-                    continue;
-                }
-
-                const char* prefix = (f->flags & CORM_FLAG_UNIQUE) ? "uidx" : "idx";
-                char        exp_name[256];
-                int         n = snprintf(
-                    exp_name, sizeof(exp_name), "%s_%s_%s", prefix, m->table_name, f->name);
-                if (n < 0 || (size_t)n >= sizeof(exp_name)) {
-                    corm_index_info_free(existing_idxs, existing_idx_count);
-                    return CORM_ERR_BOUNDS;
-                }
-
-                int found = 0;
-                for (int k = 0; k < existing_idx_count; k++) {
-                    if (existing_idxs[k].name && strcmp(existing_idxs[k].name, exp_name) == 0) {
-                        found = 1;
-                        break;
-                    }
-                }
-                if (!found) {
-                    corm_err_t ci_err =
-                        corm_create_index(db, m->table_name, f->name, NULL, f->flags);
-                    if (ci_err != CORM_OK) {
-                        corm_index_info_free(existing_idxs, existing_idx_count);
-                        return ci_err;
-                    }
-                }
-            }
-
-            /* Drop auto-managed indexes no longer in model */
-            for (int k = 0; k < existing_idx_count; k++) {
-                if (!existing_idxs[k].name) {
-                    continue;
-                }
-                if (strncmp(existing_idxs[k].name, "idx_", 4) != 0 &&
-                    strncmp(existing_idxs[k].name, "uidx_", 5) != 0) {
-                    continue;
-                }
-
-                int found = 0;
-                for (int j = 0; j < m->field_count; j++) {
-                    corm_field_t* f = &m->fields[j];
-                    if (!(f->flags & CORM_FLAG_INDEX)) {
-                        continue;
-                    }
-                    const char* prefix = (f->flags & CORM_FLAG_UNIQUE) ? "uidx" : "idx";
-                    char        exp_name[256];
-                    int         n = snprintf(
-                        exp_name, sizeof(exp_name), "%s_%s_%s", prefix, m->table_name, f->name);
-                    if (n < 0 || (size_t)n >= sizeof(exp_name)) {
-                        corm_index_info_free(existing_idxs, existing_idx_count);
-                        return CORM_ERR_BOUNDS;
-                    }
-                    if (strcmp(existing_idxs[k].name, exp_name) == 0) {
-                        found = 1;
-                        break;
-                    }
-                }
-                if (!found) {
-                    corm_err_t dr_err =
-                        drop_index_on_table(db, m->table_name, existing_idxs[k].name);
-                    if (dr_err != CORM_OK) {
-                        corm_index_info_free(existing_idxs, existing_idx_count);
-                        return dr_err;
-                    }
-                }
-            }
-
-            corm_index_info_free(existing_idxs, existing_idx_count);
-        } else {
-            /* Fallback: old-style index creation for backends without describe */
-            for (int j = 0; j < m->field_count; j++) {
-                corm_field_t* f = &m->fields[j];
-                if (!(f->flags & CORM_FLAG_INDEX)) {
-                    continue;
-                }
-
-                corm_err_t ci_err = corm_create_index(db, m->table_name, f->name, NULL, f->flags);
-                if (ci_err != CORM_OK) {
-                    return ci_err;
-                }
-            }
+        err = migrate_sync_indexes(db, m);
+        if (err != CORM_OK) {
+            return err;
         }
         (void)corm_cache_on_table_write(db, m->table_name);
     }

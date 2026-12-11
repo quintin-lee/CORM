@@ -15,10 +15,6 @@
   "late_type": {},
   "long_function": {
     "src/cache/redis_cache.c:corm_redis_parse_dsn": 178,
-    "src/migration.c:corm_auto_migrate": 207,
-    "src/query_batch.c:corm_batch_op_common": 151,
-    "src/query_batch.c:corm_create_batch": 200,
-    "src/query_batch.c:corm_delete_batch_fast": 175,
     "tools/corm-gen/corm_gen.c:emit_header": 344,
     "tools/corm-gen/corm_gen.c:read_schema_from_sql": 324
   }
