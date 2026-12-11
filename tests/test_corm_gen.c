@@ -1,9 +1,14 @@
+#include <limits.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 static char g_gen_path[1024];
 
@@ -20,9 +25,27 @@ gen_path(void)
         snprintf(g_gen_path, sizeof(g_gen_path), "%s", env);
         return g_gen_path;
     }
+    bool have_exe = false;
+#ifdef __APPLE__
+    char     raw_exe[PATH_MAX];
+    uint32_t sz = (uint32_t)sizeof(raw_exe);
+    if (_NSGetExecutablePath(raw_exe, &sz) == 0) {
+        char resolved[PATH_MAX];
+        if (realpath(raw_exe, resolved) != NULL) {
+            snprintf(g_gen_path, sizeof(g_gen_path) - 16, "%s", resolved);
+        } else {
+            snprintf(g_gen_path, sizeof(g_gen_path) - 16, "%s", raw_exe);
+        }
+        have_exe = true;
+    }
+#else
     ssize_t n = readlink("/proc/self/exe", g_gen_path, sizeof(g_gen_path) - 16);
     if (n > 0) {
         g_gen_path[n] = '\0';
+        have_exe = true;
+    }
+#endif
+    if (have_exe) {
         char* slash = strrchr(g_gen_path, '/');
         if (slash != NULL) {
             *slash = '\0';

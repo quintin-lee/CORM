@@ -18,9 +18,15 @@
  * Backend: SQLite3 (always available, no external server required).
  */
 
+#ifndef __APPLE__
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include "corm/corm_pub.h"
+#include <dirent.h>
 #include <inttypes.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -29,11 +35,20 @@
 #include <time.h>
 #include <unistd.h>
 
-/* ── Process-level RSS / FD sampling (Linux /proc self) ────────────────── */
+/* ── Process-level RSS / FD sampling (Linux /proc self, macOS mach/dev/fd) ── */
 
 static int64_t
 proc_rss_kb(void)
 {
+#ifdef __APPLE__
+    mach_task_basic_info_data_t info;
+    mach_msg_type_number_t      count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) !=
+        KERN_SUCCESS) {
+        return -1;
+    }
+    return (int64_t)(info.resident_size / 1024);
+#else
     FILE* f = fopen("/proc/self/status", "r");
     if (!f) {
         return -1;
@@ -47,25 +62,30 @@ proc_rss_kb(void)
     }
     fclose(f);
     return rss;
+#endif
 }
 
 static int64_t
 proc_fd_count(void)
 {
-    /* Count entries in /proc/self/fd */
-    char path[64];
-    snprintf(path, sizeof(path), "/proc/self/fd");
-    /* Use opendir/readdir via a lightweight popen fallback to avoid dirent
-   * header churn in the test; counting lines of `ls` output is fine here. */
-    FILE* f = popen("ls -1 /proc/self/fd 2>/dev/null | wc -l", "r");
-    if (!f) {
+#ifdef __APPLE__
+    const char* fd_dir = "/dev/fd";
+#else
+    const char* fd_dir = "/proc/self/fd";
+#endif
+    DIR* d = opendir(fd_dir);
+    if (!d) {
         return -1;
     }
-    int64_t n = -1;
-    if (fscanf(f, "%" SCNd64, &n) != 1) {
-        n = -1;
+    int64_t        n = 0;
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+            continue;
+        }
+        n++;
     }
-    pclose(f);
+    closedir(d);
     return n;
 }
 
@@ -313,7 +333,7 @@ main(void)
     /* RSS / FD are informational in CI (baseline varies); the caller should
    * trend them across runs.  We only assert they are non-negative. */
     if (max_rss_kb < 0 || max_fd < 0) {
-        fprintf(stderr, "soak: FAIL — could not read /proc/self stats\n");
+        fprintf(stderr, "soak: FAIL — could not read process RSS/FD stats\n");
         ok = 0;
     }
 

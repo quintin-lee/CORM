@@ -256,7 +256,6 @@ corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
     bool         cond_init = false;
     bool         health_cond_init = false;
     bool         drain_cond_init = false;
-    bool         cattr_init = false;
 
     pool = calloc(1, sizeof(corm_pool_t));
     if (!pool) {
@@ -281,27 +280,38 @@ corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
     }
     lock_init = true;
 
+#if !defined(__APPLE__) && !defined(_WIN32)
     pthread_condattr_t cattr;
     if (pthread_condattr_init(&cattr) == 0) {
-        cattr_init = true;
         if (pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC) == 0 &&
-            pthread_cond_init(&pool->cond, &cattr) == 0 &&
-            pthread_cond_init(&pool->health_cond, &cattr) == 0) {
-            pool->cond_monotonic = true;
-            cond_init = true;
-            health_cond_init = true;
+            pthread_cond_init(&pool->cond, &cattr) == 0) {
+            if (pthread_cond_init(&pool->health_cond, &cattr) == 0) {
+                pool->cond_monotonic = true;
+                cond_init = true;
+                health_cond_init = true;
+            } else {
+                pthread_cond_destroy(&pool->cond);
+                pool->cond_monotonic = false;
+            }
         } else {
             pool->cond_monotonic = false;
         }
-    }
-    if (cattr_init) {
         pthread_condattr_destroy(&cattr);
     }
+#else
+    pool->cond_monotonic = false;
+#endif
 
     if (!cond_init) {
-        pthread_cond_init(&pool->cond, NULL);
-        pthread_cond_init(&pool->health_cond, NULL);
+        if (pthread_cond_init(&pool->cond, NULL) != 0) {
+            err = CORM_ERR_NOMEM;
+            goto cleanup;
+        }
         cond_init = true;
+        if (pthread_cond_init(&pool->health_cond, NULL) != 0) {
+            err = CORM_ERR_NOMEM;
+            goto cleanup;
+        }
         health_cond_init = true;
     }
 
