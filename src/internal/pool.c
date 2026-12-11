@@ -54,7 +54,8 @@ pool_deadline_ms(clockid_t clk, int64_t ms)
     } else {
         ts.tv_nsec += add_nsec;
     }
-    /* Clamp deadline cleanly (~100 years max) to prevent time_t signed overflow */
+    /* Clamp deadline cleanly (~100 years max) to prevent time_t signed overflow
+   */
     const int64_t max_delta_sec = 3153600000LL;
     if (add_sec > max_delta_sec || (int64_t)ts.tv_sec > INT64_MAX - max_delta_sec) {
         ts.tv_sec = (time_t)((int64_t)ts.tv_sec <= INT64_MAX - max_delta_sec
@@ -96,8 +97,8 @@ corm_pool_health_check(void* arg)
 
     while (!atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
         /* Dynamically adjust check interval based on idle connection count:
-         * more idle connections -> check more frequently to reap stale ones;
-         * fewer idle connections -> check less often to reduce overhead. */
+     * more idle connections -> check more frequently to reap stale ones;
+     * fewer idle connections -> check less often to reduce overhead. */
         long base_interval_ms = 10000;
         if (min_ttl_ms > 0) {
             base_interval_ms = min_ttl_ms / 4;
@@ -107,7 +108,7 @@ corm_pool_health_check(void* arg)
                 base_interval_ms = 30000;
             }
         }
-        long interval_ms = base_interval_ms;
+        long interval_ms;
         pthread_mutex_lock(&pool->lock);
         int idle = pool->idle_count;
         pthread_mutex_unlock(&pool->lock);
@@ -141,8 +142,8 @@ corm_pool_health_check(void* arg)
         }
 
         /* Evict stale connections from the idle queue. Collect under lock,
-         * close after unlock (mirrors release path): corm_close may block
-         * on backend I/O and must not stall acquirers. */
+     * close after unlock (mirrors release path): corm_close may block
+     * on backend I/O and must not stall acquirers. */
         corm_pool_node_t** pp = &pool->idle_head;
         corm_pool_node_t*  evict_list = NULL;
         int64_t            now_ms = 0;
@@ -350,7 +351,7 @@ corm_pool_destroy(corm_pool_t* pool)
     }
 
     /* Check active and in-flight connections under lock before setting shutdown,
-     * so we never toggle shutdown transiently on BUSY. */
+   * so we never toggle shutdown transiently on BUSY. */
     pthread_mutex_lock(&pool->lock);
     if (pool->active_head != NULL || pool->current_open > pool->idle_count) {
         pthread_mutex_unlock(&pool->lock);
@@ -374,7 +375,7 @@ corm_pool_destroy(corm_pool_t* pool)
     pthread_mutex_unlock(&pool->lock);
 
     /* Close outside the pool lock: corm_close takes backend locks and may
-     * block on I/O; holding pool->lock across it stalls acquirers. */
+   * block on I/O; holding pool->lock across it stalls acquirers. */
     while (curr) {
         corm_pool_node_t* next = curr->next;
         corm_close(curr->db);
@@ -393,7 +394,8 @@ corm_pool_destroy(corm_pool_t* pool)
     return CORM_OK;
 }
 
-/* ── Stats (lock-free read of total/active/waiters, mutex-guarded read of idle) ── */
+/* ── Stats (lock-free read of total/active/waiters, mutex-guarded read of idle)
+ * ── */
 
 void
 corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_stats)
@@ -416,7 +418,8 @@ corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_stats)
 
 /* ── Acquire ── */
 
-/* Decrement pool->acquiring under pool->lock and wake corm_pool_destroy if 0. */
+/* Decrement pool->acquiring under pool->lock and wake corm_pool_destroy if 0.
+ */
 static inline void
 pool_acquiring_dec_locked(corm_pool_t* pool)
 {
@@ -662,7 +665,7 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
     }
 
     /* Release pool->lock while sanitizing open transactions/state so backend I/O
-     * cannot stall other acquirers. db->backend_lock remains held. */
+   * cannot stall other acquirers. db->backend_lock remains held. */
     pthread_mutex_unlock(&pool->lock);
 
     bool discard_conn = (db->tx_poisoned != 0);
@@ -703,7 +706,8 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
         return CORM_OK;
     }
 
-    /* Scan the full idle list so stale tail entries are never stranded behind newer head nodes. */
+    /* Scan the full idle list so stale tail entries are never stranded behind
+   * newer head nodes. */
     int64_t            now_ms = 0;
     corm_pool_node_t*  stale_list = NULL;
     corm_pool_node_t** pp = &pool->idle_head;

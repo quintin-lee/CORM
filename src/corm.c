@@ -10,7 +10,8 @@
 #include "internal/corm_internal.h"
 
 /* Lock-free atomic allocator hooks: corm_set_allocator may run concurrently
- * with allocation calls from pool/async worker threads without lock contention. */
+ * with allocation calls from pool/async worker threads without lock contention.
+ */
 static _Atomic(corm_malloc_fn)  g_malloc_fn = malloc;
 static _Atomic(corm_realloc_fn) g_realloc_fn = realloc;
 static _Atomic(corm_free_fn)    g_free_fn = free;
@@ -472,7 +473,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     }
 
     /* Per-handle ops copy: exec/query run under backend_lock so async
-     * workers and sync callers cannot share conn/stmt_cache concurrently. */
+   * workers and sync callers cannot share conn/stmt_cache concurrently. */
     db->backend_real = db->backend;
     db->backend_ops = *db->backend;
     db->backend_ops.exec = db->backend_real->exec ? corm_locked_exec : NULL;
@@ -547,9 +548,9 @@ corm_close(corm_t* db)
         return CORM_ERR_NULL;
     }
     /* Fail closed while futures are in flight: the workers still touch
-     * db (backend ops, backend_lock, conn). Free all futures first.
-     * closing is set under the same lock so a concurrent submit cannot
-     * slip in between this check and teardown. */
+   * db (backend ops, backend_lock, conn). Free all futures first.
+   * closing is set under the same lock so a concurrent submit cannot
+   * slip in between this check and teardown. */
     pthread_mutex_lock(&db->backend_lock);
     if (db->async_inflight > 0) {
         corm_set_error(
@@ -807,7 +808,8 @@ corm_set_isolation(corm_t* db, corm_isolation_level_t level)
 
     if (db->backend->type == CORM_BACKEND_POSTGRES && db->tx_depth == 0) {
         /* PostgreSQL ignores SET TRANSACTION outside a transaction block; apply it
-         * right after BEGIN in corm_begin() / corm_tx_begin() for cross-DB parity. */
+     * right after BEGIN in corm_begin() / corm_tx_begin() for cross-DB parity.
+     */
         db->has_pending_isolation = 1;
         db->pending_isolation = level;
         corm_record_op_begin_locked(db);
@@ -1012,9 +1014,9 @@ corm_tx_commit(corm_tx_t* tx)
         }
         corm_record_op_finish_locked(db, err, NULL, NULL, NULL);
         /* For SQL backends, a failed COMMIT may leave the underlying tx open
-         * (e.g. SQLite SQLITE_BUSY / deferred FK); keep tx_depth and
-         * tx->finished = false so corm_tx_rollback / corm_tx_free / pool
-         * release can still roll back cleanly. */
+     * (e.g. SQLite SQLITE_BUSY / deferred FK); keep tx_depth and
+     * tx->finished = false so corm_tx_rollback / corm_tx_free / pool
+     * release can still roll back cleanly. */
     } else {
         /* Nested: release our savepoint */
         char sp_name[64];
@@ -1168,7 +1170,8 @@ corm_tx_free(corm_tx_t* tx)
     if (!tx) {
         return;
     }
-    /* Uncommitted active tx is safely checked and rolled back under backend_lock */
+    /* Uncommitted active tx is safely checked and rolled back under backend_lock
+   */
     if (tx->db) {
         (void)corm_tx_rollback(tx);
     }
@@ -1400,7 +1403,7 @@ op_query_adaptor(corm_t* db, const char* sql, corm_value_t* params, int param_co
     }
     if (out == NULL) {
         /* Result not wanted (e.g. corm_raw DDL): run and drop it so backends
-         * can keep writing *out unconditionally. */
+     * can keep writing *out unconditionally. */
         corm_result_t* dropped = NULL;
         corm_err_t     err = db->backend->query(db, sql, params, param_count, &dropped);
         corm_result_release(dropped);
@@ -1522,50 +1525,55 @@ corm_sanitize_sql(const char* sql)
     if (!sql) {
         return NULL;
     }
-    size_t len = strlen(sql);
-    char*  out = (char*)corm_malloc(len * 2 + 16); /* Upper bound for redact */
-    if (!out) {
-        return NULL;
-    }
-    size_t      oi = 0;
+
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+
     const char* p = sql;
     while (*p) {
         /* Line comment: copy until newline */
         if (p[0] == '-' && p[1] == '-') {
+            const char* start = p;
             while (*p && *p != '\n') {
-                out[oi++] = *p++;
+                p++;
+            }
+            if (corm_strbuf_appendn(&sb, start, (size_t)(p - start)) != CORM_OK) {
+                goto oom;
             }
             continue;
         }
         /* Block comment: copy until close */
         if (p[0] == '/' && p[1] == '*') {
+            const char* start = p;
+            p += 2;
             while (*p && !(p[0] == '*' && p[1] == '/')) {
-                out[oi++] = *p++;
+                p++;
             }
             if (*p) {
-                out[oi++] = *p++;
-                out[oi++] = *p++;
+                p += 2;
+            }
+            if (corm_strbuf_appendn(&sb, start, (size_t)(p - start)) != CORM_OK) {
+                goto oom;
             }
             continue;
         }
         /* Hash comment (MySQL) */
         if (*p == '#') {
+            const char* start = p;
             while (*p && *p != '\n') {
-                out[oi++] = *p++;
+                p++;
+            }
+            if (corm_strbuf_appendn(&sb, start, (size_t)(p - start)) != CORM_OK) {
+                goto oom;
             }
             continue;
         }
         /* String literal: replace with [REDACTED] */
         if (*p == '\'' || *p == '"' || *p == '`') {
-            char        quote = *p++;
-            const char* redact = "[REDACTED]";
-            size_t      rlen = strlen(redact);
-            if (oi + rlen > len * 2 + 15) {
-                corm_free(out);
-                return NULL;
+            char quote = *p++;
+            if (corm_strbuf_append(&sb, "[REDACTED]") != CORM_OK) {
+                goto oom;
             }
-            memcpy(out + oi, redact, rlen);
-            oi += rlen;
             while (*p && *p != quote) {
                 if (*p == '\\' && p[1]) {
                     p += 2;
@@ -1582,8 +1590,8 @@ corm_sanitize_sql(const char* sql)
         if (*p == '$') {
             const char* tag_start = p;
             p++;
-            while (*p && (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-                   (*p >= '0' && *p <= '9') || *p == '_') {
+            while (*p && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                          (*p >= '0' && *p <= '9') || *p == '_')) {
                 p++;
             }
             if (*p == '$') {
@@ -1594,35 +1602,42 @@ corm_sanitize_sql(const char* sql)
                     if (close[0] == '$' && strncmp(close, tag_start, tag_len) == 0 &&
                         close[tag_len] == '$') {
                         /* Replace entire dollar-quoted block */
-                        const char* redact = "[REDACTED]";
-                        size_t      rlen = strlen(redact);
-                        if (oi + rlen > len * 2 + 15) {
-                            corm_free(out);
-                            return NULL;
+                        if (corm_strbuf_append(&sb, "[REDACTED]") != CORM_OK) {
+                            goto oom;
                         }
-                        memcpy(out + oi, redact, rlen);
-                        oi += rlen;
                         p = close + tag_len + 1;
                         break;
                     }
                     close++;
                 }
                 if (!*close) {
-                    /* Unterminated, copy rest */
-                    while (*p) {
-                        out[oi++] = *p++;
+                    /* Unterminated dollar-quote: preserve remaining text verbatim */
+                    if (corm_strbuf_append(&sb, tag_start) != CORM_OK) {
+                        goto oom;
                     }
+                    break;
                 }
                 continue;
             }
-            /* Not a dollar quote, copy the '$' */
-            out[oi++] = '$';
+            /* Not a dollar quote (e.g. $1, $2 placeholder), copy scanned span */
+            if (corm_strbuf_appendn(&sb, tag_start, (size_t)(p - tag_start)) != CORM_OK) {
+                goto oom;
+            }
             continue;
         }
-        out[oi++] = *p++;
+        if (corm_strbuf_appendn(&sb, p, 1) != CORM_OK) {
+            goto oom;
+        }
+        p++;
     }
-    out[oi] = '\0';
+
+    char* out = corm_strdup(corm_strbuf_cstr(&sb));
+    corm_strbuf_free(&sb);
     return out;
+
+oom:
+    corm_strbuf_free(&sb);
+    return NULL;
 }
 
 /* Per-thread error-string copy storage, keyed by pthread so that memory is

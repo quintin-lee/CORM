@@ -1,6 +1,6 @@
 #include "../src/internal/corm_internal.h"
-#include "corm/future.h"
 #include "corm/corm_pub.h"
+#include "corm/future.h"
 #include <assert.h>
 #include <limits.h>
 #include <locale.h>
@@ -48,7 +48,8 @@ test_sec04_redis_tls_flag(void)
     assert(d.port == 6380);
     assert(d.db_index == 2);
 
-    /* Without hiredis or without TLS support, rediss:// must never downgrade silently */
+    /* Without hiredis or without TLS support, rediss:// must never downgrade
+   * silently */
     corm_cache_t* c = NULL;
     corm_err_t    rerr = corm_cache_redis_open("rediss://127.0.0.1:6379", &c);
     assert(rerr == CORM_ERR_UNSUPPORTED || rerr == CORM_ERR_NOBACKEND);
@@ -175,7 +176,8 @@ static void
 test_sec07_type_confusion_guards(void)
 {
     printf("  TEST: [SEC-07] result & model type confusion guards ... ");
-    /* 1. Crafted cache blob with invalid column_type enum (0x99) must be rejected */
+    /* 1. Crafted cache blob with invalid column_type enum (0x99) must be rejected
+   */
     corm_t* db = NULL;
     assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
     static corm_field_t f[] = {
@@ -215,8 +217,8 @@ test_sec07_type_confusion_guards(void)
     corm_detach_cache(db);
     corm_close(db);
 
-    /* 2. Reading numeric cell as string and assigning numeric value to STRING/TEXT field must
-     * never dereference an integer as char* */
+    /* 2. Reading numeric cell as string and assigning numeric value to
+   * STRING/TEXT field must never dereference an integer as char* */
     corm_result_t* res = corm_result_new(1, 1);
     res->rows[0][0].type = CORM_INT64;
     res->rows[0][0].is_null = false;
@@ -401,7 +403,8 @@ static const corm_cache_ops_t g_mock_keycap_ops = {
 static void
 test_sec15_sha256_cache_key_and_bounds(void)
 {
-    printf("  TEST: [SEC-15] SHA-256 cache key (64 hex) & truncation rejection ... ");
+    printf("  TEST: [SEC-15] SHA-256 cache key (64 hex) & truncation rejection "
+           "... ");
     corm_t* db = NULL;
     assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
     assert(corm_exec(db, "CREATE TABLE sec15_tbl (id INTEGER PRIMARY KEY)") == CORM_OK);
@@ -437,7 +440,8 @@ test_sec15_sha256_cache_key_and_bounds(void)
     assert(last_colon != NULL);
     assert(strlen(last_colon + 1) == 64);
 
-    /* Overlong table name must fail closed with CORM_ERR_BOUNDS instead of truncating hash */
+    /* Overlong table name must fail closed with CORM_ERR_BOUNDS instead of
+   * truncating hash */
     char long_tbl[300];
     memset(long_tbl, 't', sizeof(long_tbl) - 1);
     long_tbl[sizeof(long_tbl) - 1] = '\0';
@@ -699,7 +703,8 @@ test_sec24_expr_max_depth(void)
 static void
 test_sec27_sqlite_bind_checks(void)
 {
-    printf("  TEST: [SEC-27] SQLite bind error checking and BLOB size_t overflow ... ");
+    printf("  TEST: [SEC-27] SQLite bind error checking and BLOB size_t overflow "
+           "... ");
     corm_t* db = NULL;
     assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
     assert(corm_exec(db, "CREATE TABLE t27 (id INTEGER PRIMARY KEY, b BLOB)") == CORM_OK);
@@ -716,7 +721,8 @@ test_sec27_sqlite_bind_checks(void)
            CORM_ERR_BOUNDS);
     assert(res == NULL);
 
-    /* Extra parameter triggers SQLITE_RANGE -> CORM_ERR_BACKEND instead of silent bind failure */
+    /* Extra parameter triggers SQLITE_RANGE -> CORM_ERR_BACKEND instead of silent
+   * bind failure */
     corm_value_t extra_params[2] = {
         {.type = CORM_INT, .v.i = 1},
         {.type = CORM_INT, .v.i = 2},
@@ -731,7 +737,8 @@ test_sec27_sqlite_bind_checks(void)
 static void
 test_sec28_nonfinite_float_rejection(void)
 {
-    printf("  TEST: [SEC-28] reject non-finite NaN/Inf floats in SQL expr rendering ... ");
+    printf("  TEST: [SEC-28] reject non-finite NaN/Inf floats in SQL expr "
+           "rendering ... ");
     double bad_vals[3] = {(double)NAN, (double)INFINITY, -(double)INFINITY};
     for (int i = 0; i < 3; i++) {
         corm_expr_t*  e = corm_expr_eq(corm_expr_column("score"), corm_expr_double(bad_vals[i]));
@@ -768,7 +775,8 @@ test_sec28_nonfinite_float_rejection(void)
 static void
 test_sec29_placeholder_scanner(void)
 {
-    printf("  TEST: [SEC-29] placeholder scanner backslash escapes & SQL comments ... ");
+    printf("  TEST: [SEC-29] placeholder scanner backslash escapes & SQL "
+           "comments ... ");
     corm_t* db = NULL;
     assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
 
@@ -787,11 +795,13 @@ test_sec29_placeholder_scanner(void)
     static corm_model_t m29 = {
         .table_name = "t29", .struct_size = sizeof(rec29_t), .fields = f29, .field_count = 2};
 
-    /* 1. Line & block comments plus SQL '' quotes skip '?' safely on Postgres ($1/$2) */
+    /* 1. Line & block comments plus SQL '' quotes skip '?' safely on Postgres
+   * ($1/$2) */
     corm_query_t* q = corm_query_new(db, &m29);
     corm_query_op(q, CORM_OP_SELECT);
-    corm_query_where(
-        q, "-- ? ignored line comment\n/* ? ignored block ? */ name = 'it''s ?' AND id = ?");
+    corm_query_where(q,
+                     "-- ? ignored line comment\n/* ? ignored block ? */ name "
+                     "= 'it''s ?' AND id = ?");
     corm_query_bind(q, (corm_value_t){.type = CORM_INT, .v.i = 7});
 
     corm_strbuf_t sql;
@@ -805,7 +815,8 @@ test_sec29_placeholder_scanner(void)
     corm_strbuf_free(&sql);
     corm_query_free(q);
 
-    /* 2. Backslash inside single quotes: Postgres/SQLite closes on '\'', MySQL escapes '\'' */
+    /* 2. Backslash inside single quotes: Postgres/SQLite closes on '\'', MySQL
+   * escapes '\'' */
     q = corm_query_new(db, &m29);
     corm_query_op(q, CORM_OP_SELECT);
     corm_query_where(q, "name = 'a\\' AND id = ?");
@@ -825,7 +836,8 @@ test_sec29_placeholder_scanner(void)
     corm_strbuf_free(&sql);
     corm_query_free(q);
 
-    /* 3. Unterminated comments with trailing '?' must not trigger OOB read or match '?' */
+    /* 3. Unterminated comments with trailing '?' must not trigger OOB read or
+   * match '?' */
     q = corm_query_new(db, &m29);
     corm_query_op(q, CORM_OP_SELECT);
     corm_query_where(q, "id = 1 -- unterminated ?");
@@ -848,7 +860,8 @@ test_sec29_placeholder_scanner(void)
 static void
 test_sec30_result_decode_zero_cols(void)
 {
-    printf("  TEST: [SEC-30] cache result_decode cols=0 rows>0 multi-free & DoS rejection ... ");
+    printf("  TEST: [SEC-30] cache result_decode cols=0 rows>0 multi-free & DoS "
+           "rejection ... ");
     corm_t* db = NULL;
     assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
 
@@ -867,7 +880,8 @@ test_sec30_result_decode_zero_cols(void)
         .primary_key = &f30[0],
     };
 
-    /* 1. Crafted 16B payload: magic="CRMC", ver=1, cols=0, rows=2 (previously multi-free P) */
+    /* 1. Crafted 16B payload: magic="CRMC", ver=1, cols=0, rows=2 (previously
+   * multi-free P) */
     const uint8_t        zc2[16] = {'C', 'R', 'M', 'C', 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0};
     mock_payload_cache_t impl = {.payload = zc2, .len = sizeof(zc2)};
     corm_cache_t         mc = {.name = "mock30", .ops = &g_mock_payload_ops, .impl = &impl};
@@ -879,7 +893,8 @@ test_sec30_result_decode_zero_cols(void)
     assert(corm_find(q, &res) == CORM_ERR_BOUNDS);
     assert(res == NULL);
 
-    /* 2. Crafted 16B payload: magic="CRMC", ver=1, cols=0, rows=1000000 (amplification DoS) */
+    /* 2. Crafted 16B payload: magic="CRMC", ver=1, cols=0, rows=1000000
+   * (amplification DoS) */
     const uint8_t zcbig[16] = {'C', 'R', 'M', 'C', 1, 0, 0, 0, 0, 0, 0, 0, 0x40, 0x42, 0x0F, 0};
     impl.payload = zcbig;
     impl.len = sizeof(zcbig);
@@ -965,10 +980,12 @@ test_sec31_preload_union_type_confusion(void)
     assert(res == NULL);
     corm_query_free(q);
 
-    /* Reverse: TEXT parent key into INT64 target column must fail with CORM_ERR_TYPE */
+    /* Reverse: TEXT parent key into INT64 target column must fail with
+   * CORM_ERR_TYPE */
     assert(corm_exec(db, "CREATE TABLE sec31_str_parents (id TEXT PRIMARY KEY)") == CORM_OK);
-    assert(corm_exec(db, "CREATE TABLE sec31_int_children (id INTEGER PRIMARY KEY, pid INTEGER)") ==
-           CORM_OK);
+    assert(corm_exec(db,
+                     "CREATE TABLE sec31_int_children (id INTEGER PRIMARY "
+                     "KEY, pid INTEGER)") == CORM_OK);
     assert(corm_exec(db, "INSERT INTO sec31_str_parents (id) VALUES ('not_an_int')") == CORM_OK);
 
     typedef struct {
@@ -1107,18 +1124,21 @@ test_sec34_mysql_param_count_mismatch(void)
 static void
 test_sec35_datetime_to_iso_bounds(void)
 {
-    printf("  TEST: [SEC-35] corm_datetime_to_iso & backend bind bounds checks ... ");
+    printf("  TEST: [SEC-35] corm_datetime_to_iso & backend bind bounds checks "
+           "... ");
     char buf24[24];
     memset(buf24, 0x5A, sizeof(buf24));
 
-    /* INT64_MAX / INT64_MIN overflow gmtime_r -> must return NULL & NUL-terminate buf */
+    /* INT64_MAX / INT64_MIN overflow gmtime_r -> must return NULL & NUL-terminate
+   * buf */
     assert(corm_datetime_to_iso(INT64_MAX, buf24, sizeof(buf24)) == NULL);
     assert(buf24[0] == '\0');
     memset(buf24, 0x5A, sizeof(buf24));
     assert(corm_datetime_to_iso(INT64_MIN, buf24, sizeof(buf24)) == NULL);
     assert(buf24[0] == '\0');
 
-    /* Year requiring >=25 bytes overflows 24-byte buffer -> strftime returns 0 -> NULL */
+    /* Year requiring >=25 bytes overflows 24-byte buffer -> strftime returns 0 ->
+   * NULL */
     memset(buf24, 0x5A, sizeof(buf24));
     assert(corm_datetime_to_iso(-3200000000000000LL, buf24, sizeof(buf24)) == NULL);
     assert(buf24[0] == '\0');
@@ -1140,7 +1160,8 @@ test_sec35_datetime_to_iso_bounds(void)
 static void
 test_sec36_is_null_param_safety(void)
 {
-    printf("  TEST: [SEC-36] is_null=true params/results never free unowned pointers ... ");
+    printf("  TEST: [SEC-36] is_null=true params/results never free unowned "
+           "pointers ... ");
     corm_t* db = NULL;
     assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
     assert(corm_exec(db, "CREATE TABLE sec36_tbl (id INTEGER PRIMARY KEY, name TEXT)") == CORM_OK);
@@ -1181,7 +1202,8 @@ test_sec36_is_null_param_safety(void)
     corm_future_free(fut);
     corm_query_free(q);
 
-    /* 2. clone_params via corm_query_async with uncopied is_null=true literal pointers */
+    /* 2. clone_params via corm_query_async with uncopied is_null=true literal
+   * pointers */
     q = corm_query_new(db, &m36);
     corm_query_where(q, "name IS ? AND name IS ?");
     corm_query_bind(q, (corm_value_t){.type = CORM_INT, .is_null = true});
@@ -1217,7 +1239,8 @@ test_sec36_is_null_param_safety(void)
 static void
 test_sec37_result_release_pointer_ub(void)
 {
-    printf("  TEST: [SEC-37] corm_result_release mixed/contiguous row release without UAF ... ");
+    printf("  TEST: [SEC-37] corm_result_release mixed/contiguous row release "
+           "without UAF ... ");
     /* 1. Contiguous _data_block rows */
     corm_result_t* r1 = corm_result_new(2, 3);
     assert(r1 != NULL);
@@ -1284,7 +1307,8 @@ test_sec42_shared_handle_concurrency(void)
     assert(corm_ping(db) == CORM_ERR_UNSUPPORTED);
     db->backend = orig_bt;
 
-    /* Prepare enough models to trigger hash table rehash concurrently with lookups */
+    /* Prepare enough models to trigger hash table rehash concurrently with
+   * lookups */
     enum { NMODELS = 48 };
     static corm_field_t f42 = {.name = "id",
                                .type = CORM_INT,
@@ -1398,8 +1422,8 @@ sec45_strdup(const char* s)
 static void
 test_sec45_fail_closed_where_builder(void)
 {
-    printf(
-        "  TEST: [SEC-45] fail-closed WHERE predicates (no silent drop on 0-in/invalid/OOM) ... ");
+    printf("  TEST: [SEC-45] fail-closed WHERE predicates (no silent drop on "
+           "0-in/invalid/OOM) ... ");
     corm_t* db = NULL;
     assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
     assert(corm_exec(db, "CREATE TABLE sec45_users (id INTEGER PRIMARY KEY, tenant INT)") ==
@@ -1460,11 +1484,13 @@ test_sec45_fail_closed_where_builder(void)
     assert(corm_find(q, &res) == CORM_ERR_NULL);
     corm_query_free(q);
 
-    /* 3. OOM during corm_strbuf_append in corm_build_sql fails closed (never emits DELETE without WHERE) */
+    /* 3. OOM during corm_strbuf_append in corm_build_sql fails closed (never
+   * emits DELETE without WHERE) */
     q = corm_query_new(db, &m45);
     corm_query_op(q, CORM_OP_DELETE);
     corm_query_where(q,
-                     "tenant = 10 AND tenant = 10 AND tenant = 10 AND tenant = 10 AND tenant = 10");
+                     "tenant = 10 AND tenant = 10 AND tenant = 10 AND tenant "
+                     "= 10 AND tenant = 10");
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
     corm_set_allocator(sec45_malloc, sec45_realloc, sec45_free, sec45_strdup);
@@ -1499,7 +1525,8 @@ test_sec46_mongo_fail_closed_filter(void)
     assert(corm_mongo_validate_filter_query(db, q_err) == CORM_ERR_TYPE);
     corm_query_free(q_err);
 
-    /* Query with BOTH expr_where and raw SQL where must NOT silently drop raw WHERE */
+    /* Query with BOTH expr_where and raw SQL where must NOT silently drop raw
+   * WHERE */
     corm_query_t* q_mix = corm_query_new(db, NULL);
     corm_expr_t*  eq = corm_expr_eq(corm_expr_column("age"), corm_expr_int(42));
     assert(eq != NULL);
@@ -1579,7 +1606,8 @@ test_sec47_clause_validation(void)
     assert(res == NULL);
     corm_query_free(q5);
 
-    /* Direct struct population bypassed builder must still fail in corm_build_sql */
+    /* Direct struct population bypassed builder must still fail in corm_build_sql
+   */
     corm_query_t* q6 = corm_query_new(db, &model);
     corm_strbuf_append(&q6->order, "id DESC /*evil*/");
     corm_strbuf_init(&sql);
@@ -1669,7 +1697,8 @@ test_sec49_mongo_identifier_validation(void)
     assert(!corm_is_simple_identifier("a$b"));
     assert(!corm_is_simple_identifier(""));
 
-    /* Bad table name ($ or .) rejected by Mongo model/filter validators and corm_validate_model */
+    /* Bad table name ($ or .) rejected by Mongo model/filter validators and
+   * corm_validate_model */
     corm_field_t ok_fields[] = {
         {.name = "id",         .type = CORM_INT64, .flags = CORM_FLAG_PRIMARY    },
         {.name = "deleted_at", .type = CORM_INT64, .flags = CORM_FLAG_SOFT_DELETE},
@@ -1784,12 +1813,12 @@ test_sec51_mysql_tls_dsn(void)
     corm_mysql_dsn_t d;
     char             err[128];
 
-    assert(corm_mysql_parse_dsn(
-               "u:pw@db.internal:3306/prod?ssl-mode=VERIFY_IDENTITY&ssl-ca=/etc/ssl/ca.pem"
-               "&ssl-cert=/etc/ssl/c.pem&ssl-key=/etc/ssl/k.pem",
-               &d,
-               err,
-               sizeof(err)) == CORM_OK);
+    assert(corm_mysql_parse_dsn("u:pw@db.internal:3306/prod?ssl-mode=VERIFY_IDENTITY&ssl-ca=/etc/"
+                                "ssl/ca.pem"
+                                "&ssl-cert=/etc/ssl/c.pem&ssl-key=/etc/ssl/k.pem",
+                                &d,
+                                err,
+                                sizeof(err)) == CORM_OK);
     assert(d.ssl_mode == CORM_MYSQL_SSL_VERIFY_IDENTITY);
     assert(strcmp(d.ssl_ca, "/etc/ssl/ca.pem") == 0);
     assert(strcmp(d.ssl_cert, "/etc/ssl/c.pem") == 0);
@@ -1904,7 +1933,8 @@ test_sec57_expr_bound_count(void)
         .struct_size = 64,
     };
 
-    /* UPDATE: SET param + expr_where must preserve SET param across repeated builds */
+    /* UPDATE: SET param + expr_where must preserve SET param across repeated
+   * builds */
     corm_query_t* q = corm_query_new(db, &model);
     q->op = CORM_OP_UPDATE;
     corm_query_set(q, "name", (corm_value_t){.type = CORM_STRING, .v.s = "alice"});
@@ -1939,7 +1969,8 @@ test_sec57_expr_bound_count(void)
 
     corm_query_free(q);
 
-    /* SELECT with manual preceding bind + expr_where must not drop manual param on first build */
+    /* SELECT with manual preceding bind + expr_where must not drop manual param
+   * on first build */
     corm_query_t* qs = corm_query_new(db, &model);
     corm_query_bind(qs, (corm_value_t){.type = CORM_STRING, .v.s = "manual_tag"});
     corm_query_where_expr(qs, corm_expr_eq(corm_expr_column("role"), corm_expr_text("guest")));
@@ -1973,10 +2004,12 @@ test_sec58_having_and_dialect_scanner(void)
         .struct_size = 32,
     };
 
-    /* PG: E'...', $$...$$, $tag$...$tag$, nested block comments, and HAVING rewrite */
+    /* PG: E'...', $$...$$, $tag$...$tag$, nested block comments, and HAVING
+   * rewrite */
     corm_query_t* qp = corm_query_new(db, &model);
-    corm_query_where(
-        qp, "a = E'it\\'s ?' AND b = $$raw ?$$ AND c = $t$q ?$t$ /* out /* ? */ ? */ AND d = ?");
+    corm_query_where(qp,
+                     "a = E'it\\'s ?' AND b = $$raw ?$$ AND c = $t$q ?$t$ /* "
+                     "out /* ? */ ? */ AND d = ?");
     corm_query_group(qp, "role");
     corm_query_having(qp, "COUNT(*) > ? AND MAX(id) < ?");
     corm_strbuf_t sql;
@@ -2176,7 +2209,8 @@ test_sec63_tx_error_no_wedge(void)
     db->backend->commit = sec63_fail_tx;
     db->backend->rollback = sec63_fail_tx;
 
-    /* Failed Mongo commit must clear tx_depth instead of leaving db wedged in tx */
+    /* Failed Mongo commit must clear tx_depth instead of leaving db wedged in tx
+   */
     assert(corm_begin(db) == CORM_OK);
     assert(db->tx_depth > 0);
     assert(corm_commit(db) == CORM_ERR_TX);
@@ -2196,9 +2230,11 @@ test_sec63_tx_error_no_wedge(void)
 static void
 test_sec64_dialect_and_datetime(void)
 {
-    printf("  TEST: [SEC-64] Dialect default branch & strict ISO-8601 datetime ... ");
+    printf("  TEST: [SEC-64] Dialect default branch & strict ISO-8601 datetime "
+           "... ");
 
-    /* Invalid field type enum must hit default: TEXT cleanly without uninitialized buffer */
+    /* Invalid field type enum must hit default: TEXT cleanly without
+   * uninitialized buffer */
     char buf[32];
     memset(buf, 'X', sizeof(buf));
     corm_dialect_type_name_str(CORM_BACKEND_SQLITE, (corm_field_type_t)999, 0, buf, sizeof(buf));
@@ -2218,7 +2254,8 @@ test_sec64_dialect_and_datetime(void)
            corm_datetime_from_iso("2024-02-29T10:00:00Z", NULL));
     assert(err == CORM_OK);
 
-    /* Reject bad separator, non-leap Feb 29, Feb 30, trailing garbage, bad fractional */
+    /* Reject bad separator, non-leap Feb 29, Feb 30, trailing garbage, bad
+   * fractional */
     assert(corm_datetime_from_iso("2024-01-01X00:00:00Z", &err) == 0 && err == CORM_ERR_TYPE);
     assert(corm_datetime_from_iso("2023-02-29T00:00:00Z", &err) == 0 && err == CORM_ERR_TYPE);
     assert(corm_datetime_from_iso("2024-02-30T00:00:00Z", &err) == 0 && err == CORM_ERR_TYPE);
@@ -2378,7 +2415,8 @@ test_sec74_tx_lifecycle_and_elapsed(void)
     assert(max_elapsed < 10000000ULL);
     corm_set_logger(db, NULL, NULL);
 
-    /* Out-of-order commit/rollback on outer tx while inner is open must fail CORM_ERR_TX */
+    /* Out-of-order commit/rollback on outer tx while inner is open must fail
+   * CORM_ERR_TX */
     corm_tx_t* outer = NULL;
     corm_tx_t* inner = NULL;
     assert(corm_tx_begin(db, &outer) == CORM_OK);
@@ -2399,7 +2437,8 @@ test_sec74_tx_lifecycle_and_elapsed(void)
     corm_tx_free(inner);
     corm_tx_free(outer);
 
-    /* Concurrent commit race: exactly one succeeds, the other gets CORM_ERR_TX cleanly */
+    /* Concurrent commit race: exactly one succeeds, the other gets CORM_ERR_TX
+   * cleanly */
     corm_tx_t* raced = NULL;
     assert(corm_tx_begin(db, &raced) == CORM_OK);
     sec74_race_t r = {.tx = raced, .ok_count = 0, .tx_err_count = 0};
@@ -2419,9 +2458,11 @@ test_sec74_tx_lifecycle_and_elapsed(void)
 static void
 test_sec75_core_edge_cases(void)
 {
-    printf("Testing SEC-75: empty BLOB memcmp, float-to-int UB, dialect/result edge cases... ");
+    printf("Testing SEC-75: empty BLOB memcmp, float-to-int UB, dialect/result "
+           "edge cases... ");
 
-    /* Empty BLOB comparison in preload/in-memory value handling & NULL buf/bounds in dialect */
+    /* Empty BLOB comparison in preload/in-memory value handling & NULL buf/bounds
+   * in dialect */
     corm_dialect_placeholder_str(CORM_BACKEND_POSTGRES, 0, NULL, 8);
     char ph[4] = "abc";
     corm_dialect_placeholder_str(CORM_BACKEND_POSTGRES, 0, ph, 0);
@@ -2456,7 +2497,8 @@ test_sec75_core_edge_cases(void)
     /* SQLite empty BLOB preload join must not call memcmp(NULL, NULL, 0) */
     corm_t* db = NULL;
     assert(corm_open(":memory:", &db) == CORM_OK);
-    /* Two parent rows with empty BLOB X'' force corm_value_equal on empty BLOBs during preload */
+    /* Two parent rows with empty BLOB X'' force corm_value_equal on empty BLOBs
+   * during preload */
     assert(corm_exec(db, "CREATE TABLE p75 (id INTEGER PRIMARY KEY, bk BLOB)") == CORM_OK);
     assert(corm_exec(db, "CREATE TABLE c75 (id INTEGER PRIMARY KEY, bk BLOB)") == CORM_OK);
     assert(corm_exec(db, "INSERT INTO p75 VALUES (1, X'')") == CORM_OK);
@@ -2536,7 +2578,8 @@ sec76_fail_realloc(void* p, size_t sz)
 static void
 test_sec76_dsn_ipv6_port_and_mongo_regex(void)
 {
-    printf("Testing SEC-76: strict IPv6/port DSN parsing & Mongo regex bounds/OOM... ");
+    printf("Testing SEC-76: strict IPv6/port DSN parsing & Mongo regex "
+           "bounds/OOM... ");
     char             err[128];
     corm_mysql_dsn_t md = {0};
 
@@ -2596,7 +2639,8 @@ test_sec76_dsn_ipv6_port_and_mongo_regex(void)
 static void
 test_prod06_mysql_wire_types(void)
 {
-    printf("  TEST: [PROD-06] MySQL TEXT/BLOB charset distinction & NEWDECIMAL ... ");
+    printf("  TEST: [PROD-06] MySQL TEXT/BLOB charset distinction & NEWDECIMAL "
+           "... ");
     /* UTF-8 charsetnr (e.g. 45 = utf8mb4, 33 = utf8mb3) -> CORM_TEXT */
     assert(corm_mysql_wire_type_to_corm(249, 45) == CORM_TEXT);
     assert(corm_mysql_wire_type_to_corm(250, 45) == CORM_TEXT);
@@ -2621,7 +2665,8 @@ test_prod06_mysql_wire_types(void)
 static void
 test_prod08_pg_oid_types(void)
 {
-    printf("  TEST: [PROD-08] PostgreSQL OID mapping includes NUMERIC(1700) & TIMESTAMPTZ ... ");
+    printf("  TEST: [PROD-08] PostgreSQL OID mapping includes NUMERIC(1700) & "
+           "TIMESTAMPTZ ... ");
     assert(corm_pg_oid_to_corm_type(20) == CORM_INT64);
     assert(corm_pg_oid_to_corm_type(23) == CORM_INT64);
     assert(corm_pg_oid_to_corm_type(701) == CORM_DOUBLE);
@@ -2639,7 +2684,8 @@ test_prod08_pg_oid_types(void)
 static void
 test_prod09_pg_conninfo_and_locale_floats(void)
 {
-    printf("  TEST: [PROD-09] PG conninfo timeout/keepalives/UTF8 & float formatting ... ");
+    printf("  TEST: [PROD-09] PG conninfo timeout/keepalives/UTF8 & float "
+           "formatting ... ");
     char conninfo[1024];
     char err_buf[256];
     assert(
@@ -2744,7 +2790,8 @@ prod11_mock_tx_end(corm_t* db)
 static void
 test_prod11_err_mapping_and_isolation(void)
 {
-    printf("  TEST: [PROD-11] Driver error mapping & cross-DB corm_set_isolation ... ");
+    printf("  TEST: [PROD-11] Driver error mapping & cross-DB corm_set_isolation "
+           "... ");
     /* SQLite mappings */
     assert(corm_map_sqlite_err(7) == CORM_ERR_NOMEM);
     assert(corm_map_sqlite_err(5) == CORM_ERR_BUSY);
@@ -2774,7 +2821,8 @@ test_prod11_err_mapping_and_isolation(void)
     assert(corm_map_pg_sqlstate("08006") == CORM_ERR_RESET);
     assert(corm_map_pg_sqlstate("28P01") == CORM_ERR_AUTH);
 
-    /* Cross-DB isolation consistency: PG defers until right after BEGIN; MySQL rejects in-tx */
+    /* Cross-DB isolation consistency: PG defers until right after BEGIN; MySQL
+   * rejects in-tx */
     corm_backend_t* orig_pg = corm_get_backend(CORM_BACKEND_POSTGRES);
     corm_backend_t  mock_pg = {
          .name = "mock_pg",
@@ -2800,6 +2848,65 @@ test_prod11_err_mapping_and_isolation(void)
     corm_close(pgdb);
     assert(corm_register_backend(CORM_BACKEND_POSTGRES, orig_pg) == CORM_OK);
 
+    printf("PASS\n");
+}
+
+static void
+test_sanitize_sql_edge_cases(void)
+{
+    printf("  TEST: corm_sanitize_sql dynamic sizing & dollar-quote edge cases "
+           "... ");
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    cfg.sanitize_errors = true;
+    corm_t* db = NULL;
+    assert(corm_open_with_config("sqlite3://:memory:", cfg, &db) == CORM_OK);
+
+    /* 1. Redacts single, double, and backtick quotes */
+    assert(corm_exec(db,
+                     "SELECT * FROM no_such_tbl_sec WHERE a='secret_pw' AND "
+                     "b=\"secret_col\" AND c=`secret_id`") != CORM_OK);
+    const corm_error_t* err = corm_get_error(db);
+    assert(err && err->sql);
+    assert(strstr(err->sql, "[REDACTED]") != NULL);
+    assert(strstr(err->sql, "secret_pw") == NULL);
+    assert(strstr(err->sql, "secret_col") == NULL);
+    assert(strstr(err->sql, "secret_id") == NULL);
+
+    /* 2. Many short literals (> 2*len + 16 expansion) still return non-NULL */
+    assert(corm_exec(db,
+                     "SELECT '','','','','','','','','','','','','','','','','','','','' "
+                     "FROM no_such_tbl_sec") != CORM_OK);
+    err = corm_get_error(db);
+    assert(err && err->sql);
+    assert(strstr(err->sql, "[REDACTED]") != NULL);
+
+    /* 3. PostgreSQL $1 / $2 placeholders preserved intact */
+    assert(corm_exec(db, "SELECT $1, $2 FROM no_such_tbl_sec WHERE a = $12") != CORM_OK);
+    err = corm_get_error(db);
+    assert(err && err->sql);
+    assert(strstr(err->sql, "$1") != NULL);
+    assert(strstr(err->sql, "$2") != NULL);
+    assert(strstr(err->sql, "$12") != NULL);
+
+    /* 4. Closed PostgreSQL dollar-quoted literals redacted */
+    assert(corm_exec(db, "SELECT $tag$secret_val$tag$, $$topsecret$$ FROM no_such_tbl_sec") !=
+           CORM_OK);
+    err = corm_get_error(db);
+    assert(err && err->sql);
+    assert(strstr(err->sql, "secret_val") == NULL);
+    assert(strstr(err->sql, "topsecret") == NULL);
+    assert(strstr(err->sql, "[REDACTED]") != NULL);
+
+    /* 5. Unterminated dollar-quote after many redacted quotes stays in bounds & keeps tag */
+    assert(corm_exec(db,
+                     "SELECT * FROM no_such_tbl_sec WHERE x IN "
+                     "('','','','','','','','','','','','') AND y = $tag$secret_tail") != CORM_OK);
+    err = corm_get_error(db);
+    assert(err && err->sql);
+    assert(strstr(err->sql, "[REDACTED]") != NULL);
+    assert(strstr(err->sql, "$tag$secret_tail") != NULL);
+
+    corm_close(db);
     printf("PASS\n");
 }
 
@@ -2862,6 +2969,7 @@ main(void)
     test_prod08_pg_oid_types();
     test_prod09_pg_conninfo_and_locale_floats();
     test_prod11_err_mapping_and_isolation();
+    test_sanitize_sql_edge_cases();
 
     printf("All security tests passed!\n");
     return 0;

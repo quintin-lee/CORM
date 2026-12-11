@@ -56,7 +56,7 @@ proc_fd_count(void)
     char path[64];
     snprintf(path, sizeof(path), "/proc/self/fd");
     /* Use opendir/readdir via a lightweight popen fallback to avoid dirent
-     * header churn in the test; counting lines of `ls` output is fine here. */
+   * header churn in the test; counting lines of `ls` output is fine here. */
     FILE* f = popen("ls -1 /proc/self/fd 2>/dev/null | wc -l", "r");
     if (!f) {
         return -1;
@@ -104,7 +104,6 @@ static void*
 soak_worker(void* arg)
 {
     soak_worker_arg_t* w = (soak_worker_arg_t*)arg;
-    uint64_t           local_ops = 0;
 
     /* One-time schema setup per worker (idempotent). */
     corm_t* setup = NULL;
@@ -187,7 +186,6 @@ soak_worker(void* arg)
             atomic_fetch_add(w->failures, 1);
         }
 
-        local_ops++;
         atomic_fetch_add(w->total_ops, 1);
     }
     return NULL;
@@ -230,7 +228,7 @@ main(void)
     int64_t end_wall = start_wall + duration_sec;
 
     /* Launch workers.  Each worker runs ops_per_worker iterations; the
-     * overall test bounds wall-clock time by duration_sec. */
+   * overall test bounds wall-clock time by duration_sec. */
     for (int t = 0; t < n_workers; t++) {
         args[t] = (soak_worker_arg_t){.pool = pool,
                                       .worker_id = t,
@@ -264,7 +262,7 @@ main(void)
         corm_pool_get_stats(pool, &st);
         if (st.active > 0 || st.waiters > 0) {
             /* During a soak, active/waiters should normally be 0 between
-             * borrow/release cycles; flag sustained nonzero. */
+       * borrow/release cycles; flag sustained nonzero. */
             fprintf(stderr,
                     "soak: warning active=%d waiters=%d at t=%lld\n",
                     st.active,
@@ -313,7 +311,7 @@ main(void)
         ok = 0;
     }
     /* RSS / FD are informational in CI (baseline varies); the caller should
-     * trend them across runs.  We only assert they are non-negative. */
+   * trend them across runs.  We only assert they are non-negative. */
     if (max_rss_kb < 0 || max_fd < 0) {
         fprintf(stderr, "soak: FAIL — could not read /proc/self stats\n");
         ok = 0;

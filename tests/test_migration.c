@@ -466,7 +466,8 @@ test_create_index_api(void)
     /* Create a table first */
     assert(corm_exec(db, "CREATE TABLE idx_test (id INTEGER, email TEXT)") == CORM_OK);
 
-    /* Verify built-in SQLite3 backend implements create_index / drop_index vtable hooks */
+    /* Verify built-in SQLite3 backend implements create_index / drop_index vtable
+   * hooks */
     assert(db->backend->create_index != NULL && db->backend->drop_index != NULL);
 
     /* Create an index using the API (and verify idempotency) */
@@ -836,7 +837,8 @@ test_prod24_dialect_failclosed_and_mysql_drop_index(void)
     assert(corm_auto_migrate(sdb, (corm_model_t*[]){&p24_two_auto_m}, 1) == CORM_ERR_UNSUPPORTED);
     corm_close(sdb);
 
-    /* Mock PG backend: composite PK + INT64 AUTOINC omits inline PRIMARY KEY & uses BIGSERIAL */
+    /* Mock PG backend: composite PK + INT64 AUTOINC omits inline PRIMARY KEY &
+   * uses BIGSERIAL */
     corm_backend_t pg_mock = {
         .name = "p24_pg_mock",
         .type = CORM_BACKEND_POSTGRES,
@@ -851,7 +853,16 @@ test_prod24_dialect_failclosed_and_mysql_drop_index(void)
     assert(strstr(g_p24_first_sql, "BIGSERIAL PRIMARY KEY") == NULL);
     assert(strstr(g_p24_first_sql, "PRIMARY KEY (\"a\", \"b\")") != NULL);
 
-    /* Mock describe_table failure fails closed instead of blindly issuing ADD COLUMN */
+    /* Mock PG backend: composite PK with NOT NULL + AUTOINC emits BIGSERIAL + NOT
+   * NULL */
+    g_p24_first_sql[0] = '\0';
+    assert(corm_auto_migrate(&pg_db, (corm_model_t*[]){&p24_comp_nn_m}, 1) == CORM_OK);
+    assert(strstr(g_p24_first_sql, "BIGSERIAL NOT NULL") != NULL);
+    assert(strstr(g_p24_first_sql, "BIGSERIAL PRIMARY KEY") == NULL);
+    assert(strstr(g_p24_first_sql, "PRIMARY KEY (\"a\", \"b\")") != NULL);
+
+    /* Mock describe_table failure fails closed instead of blindly issuing ADD
+   * COLUMN */
     pg_mock.describe_table = p24_mock_describe_fail;
     assert(corm_auto_migrate(&pg_db, (corm_model_t*[]){&model_v2}, 1) == CORM_ERR_BACKEND);
     pg_mock.describe_table = NULL;
@@ -859,7 +870,8 @@ test_prod24_dialect_failclosed_and_mysql_drop_index(void)
     assert(corm_auto_migrate(&pg_db, (corm_model_t*[]){&model_v2}, 1) == CORM_ERR_BACKEND);
     pthread_mutex_destroy(&pg_db.backend_lock);
 
-    /* Mock MySQL backend: corm_drop_index resolves table and emits DROP INDEX `...` ON `...` */
+    /* Mock MySQL backend: corm_drop_index resolves table and emits DROP INDEX
+   * `...` ON `...` */
     corm_backend_t my_mock = {
         .name = "p24_mysql_mock",
         .type = CORM_BACKEND_MYSQL,
@@ -868,6 +880,35 @@ test_prod24_dialect_failclosed_and_mysql_drop_index(void)
     };
     corm_t my_db = {.backend = &my_mock};
     pthread_mutex_init(&my_db.backend_lock, NULL);
+    /* Mock MySQL single-PK AUTOINC + NOT NULL emits AUTO_INCREMENT, NOT NULL, and
+   * PRIMARY KEY */
+    static corm_field_t p24_my_single_f[] = {
+        CORM_FIELD(P24Comp,
+                   a,
+                   CORM_INT64,
+                   CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC | CORM_FLAG_NOT_NULL,
+                   NULL),
+        CORM_FIELD(P24Comp, tag, CORM_STRING, 0, NULL),
+    };
+    static corm_model_t p24_my_single_m = {
+        .table_name = "p24_my_single",
+        .struct_size = sizeof(P24Comp),
+        .fields = p24_my_single_f,
+        .field_count = 2,
+        .primary_key = &p24_my_single_f[0],
+    };
+    g_p24_first_sql[0] = '\0';
+    assert(corm_auto_migrate(&my_db, (corm_model_t*[]){&p24_my_single_m}, 1) == CORM_OK);
+    assert(strstr(g_p24_first_sql, "AUTO_INCREMENT NOT NULL PRIMARY KEY") != NULL);
+
+    /* Mock MySQL composite-PK AUTOINC omits inline PRIMARY KEY and emits table
+   * PRIMARY KEY */
+    g_p24_first_sql[0] = '\0';
+    assert(corm_auto_migrate(&my_db, (corm_model_t*[]){&p24_comp_m}, 1) == CORM_OK);
+    assert(strstr(g_p24_first_sql, "AUTO_INCREMENT") != NULL);
+    assert(strstr(g_p24_first_sql, "AUTO_INCREMENT PRIMARY KEY") == NULL);
+    assert(strstr(g_p24_first_sql, "PRIMARY KEY (`a`, `b`)") != NULL);
+
     g_p24_last_sql[0] = '\0';
     assert(corm_drop_index(&my_db, "idx_p24_tbl_tag") == CORM_OK);
     assert(strcmp(g_p24_last_sql, "DROP INDEX `idx_p24_tbl_tag` ON `p24_tbl`") == 0);
