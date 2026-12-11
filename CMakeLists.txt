@@ -239,6 +239,8 @@ set(CORM_SOURCES
     src/backend/postgres.c
     src/backend/mongodb.c
     src/cache/cache.c
+    src/cache/cache_mem.c
+    src/cache/cache_codec.c
     src/cache/redis_cache.c
     src/internal/stmt_cache.c
     src/internal/pool.c
