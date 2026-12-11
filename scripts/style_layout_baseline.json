@@ -1,13 +1,12 @@
 {
   "large_file": {
     "src/backend/mongodb.c": 2393,
-    "src/backend/mysql.c": 2064,
-    "src/backend/postgres.c": 1533,
-    "src/backend/sqlite3.c": 1222,
+    "src/backend/mysql.c": 2090,
+    "src/backend/postgres.c": 1559,
     "src/cache/cache.c": 2348,
     "src/corm.c": 1836,
     "src/query.c": 1842,
-    "src/query_exec.c": 1302,
+    "src/query_exec.c": 1354,
     "tools/corm-gen/corm_gen.c": 1548
   },
   "late_global": {},
@@ -20,11 +19,6 @@
     "src/backend/mongodb.c:mongo_aggregate_query": 187,
     "src/backend/mongodb.c:mongo_expr_to_bson": 196,
     "src/backend/mongodb.c:mongo_find_query": 205,
-    "src/backend/mysql.c:corm_mysql_parse_dsn": 222,
-    "src/backend/mysql.c:mysql_stmt_query": 281,
-    "src/backend/postgres.c:corm_pg_build_conninfo_ex": 263,
-    "src/backend/postgres.c:pg_query": 153,
-    "src/backend/sqlite3.c:sqlite_query": 307,
     "src/cache/redis_cache.c:corm_redis_parse_dsn": 178,
     "src/internal/pool.c:corm_pool_acquire": 185,
     "src/internal/pool.c:corm_pool_release": 181,
@@ -32,7 +26,6 @@
     "src/query_batch.c:corm_batch_op_common": 151,
     "src/query_batch.c:corm_create_batch": 200,
     "src/query_batch.c:corm_delete_batch_fast": 175,
-    "src/query_exec.c:preload_execute_relation": 279,
     "tools/corm-gen/corm_gen.c:emit_header": 344,
     "tools/corm-gen/corm_gen.c:read_schema_from_sql": 324
   }

@@ -151,6 +151,146 @@ mysql_ci_eq(const char* a, const char* b)
     return *a == '\0' && *b == '\0';
 }
 
+static corm_err_t
+mysql_parse_dsn_authority(
+    char* buf, corm_mysql_dsn_t* out, const char** out_rest, char* err_buf, size_t err_buf_sz)
+{
+    const char* p = buf;
+    char*       auth_end = corm_find_authority_end(buf);
+    char*       at = corm_find_last_at_before(buf, auth_end);
+    if (!at) {
+        *out_rest = p;
+        return CORM_OK;
+    }
+    *at = '\0';
+    char* colon = strchr(buf, ':');
+    if (colon) {
+        corm_err_t uerr =
+            corm_uri_percent_decode(buf, (size_t)(colon - buf), out->user, sizeof(out->user));
+        corm_err_t perr = (uerr == CORM_OK)
+                              ? corm_uri_percent_decode(
+                                    colon + 1, strlen(colon + 1), out->pass, sizeof(out->pass))
+                              : CORM_OK;
+        if (uerr != CORM_OK || perr != CORM_OK) {
+            corm_err_t rc = (uerr != CORM_OK) ? uerr : perr;
+            if (err_buf && err_buf_sz > 0) {
+                snprintf(err_buf,
+                         err_buf_sz,
+                         rc == CORM_ERR_BOUNDS ? "DSN user/password too long"
+                                               : "Malformed percent-encoding in DSN user/password");
+            }
+            return rc;
+        }
+    } else {
+        corm_err_t uerr = corm_uri_percent_decode(buf, strlen(buf), out->user, sizeof(out->user));
+        if (uerr != CORM_OK) {
+            if (err_buf && err_buf_sz > 0) {
+                snprintf(err_buf,
+                         err_buf_sz,
+                         uerr == CORM_ERR_BOUNDS ? "DSN user too long"
+                                                 : "Malformed percent-encoding in DSN user");
+            }
+            return uerr;
+        }
+    }
+    *out_rest = at + 1;
+    return CORM_OK;
+}
+
+static corm_err_t
+mysql_parse_dsn_ssl_mode(const char*            qval,
+                         corm_mysql_ssl_mode_t* out_mode,
+                         char*                  err_buf,
+                         size_t                 err_buf_sz)
+{
+    char       ssl_dec[64];
+    corm_err_t serr = corm_uri_percent_decode(qval, strlen(qval), ssl_dec, sizeof(ssl_dec));
+    if (serr != CORM_OK) {
+        if (err_buf && err_buf_sz > 0) {
+            snprintf(err_buf, err_buf_sz, "Malformed MySQL ssl-mode encoding");
+        }
+        return serr;
+    }
+    if (mysql_ci_eq(ssl_dec, "disabled")) {
+        *out_mode = CORM_MYSQL_SSL_DISABLED;
+    } else if (mysql_ci_eq(ssl_dec, "preferred")) {
+        *out_mode = CORM_MYSQL_SSL_PREFERRED;
+    } else if (mysql_ci_eq(ssl_dec, "required")) {
+        *out_mode = CORM_MYSQL_SSL_REQUIRED;
+    } else if (mysql_ci_eq(ssl_dec, "verify_ca")) {
+        *out_mode = CORM_MYSQL_SSL_VERIFY_CA;
+    } else if (mysql_ci_eq(ssl_dec, "verify_identity")) {
+        *out_mode = CORM_MYSQL_SSL_VERIFY_IDENTITY;
+    } else {
+        if (err_buf && err_buf_sz > 0) {
+            snprintf(err_buf, err_buf_sz, "Unsupported MySQL ssl-mode: %s", ssl_dec);
+        }
+        return CORM_ERR_TYPE;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+mysql_parse_dsn_ssl_path(
+    const char* qkey, const char* qval, char* dst, size_t dst_sz, char* err_buf, size_t err_buf_sz)
+{
+    corm_err_t perr = corm_uri_percent_decode(qval, strlen(qval), dst, dst_sz);
+    if (perr != CORM_OK && err_buf && err_buf_sz > 0) {
+        snprintf(err_buf,
+                 err_buf_sz,
+                 perr == CORM_ERR_BOUNDS ? "MySQL DSN %s path too long" : "Malformed MySQL DSN %s",
+                 qkey);
+    }
+    return perr;
+}
+
+static corm_err_t
+mysql_parse_dsn_query(char* query_str, corm_mysql_dsn_t* out, char* err_buf, size_t err_buf_sz)
+{
+    char* cur = query_str;
+    while (cur && *cur) {
+        char* amp = strchr(cur, '&');
+        if (amp) {
+            *amp = '\0';
+        }
+        if (*cur) {
+            char* eq = strchr(cur, '=');
+            if (!eq || eq == cur || !eq[1]) {
+                if (err_buf && err_buf_sz > 0) {
+                    snprintf(err_buf, err_buf_sz, "Malformed MySQL DSN query parameter");
+                }
+                return CORM_ERR_TYPE;
+            }
+            *eq = '\0';
+            const char* qkey = cur;
+            const char* qval = eq + 1;
+            corm_err_t  qerr = CORM_OK;
+            if (strcmp(qkey, "ssl-mode") == 0) {
+                qerr = mysql_parse_dsn_ssl_mode(qval, &out->ssl_mode, err_buf, err_buf_sz);
+            } else if (strcmp(qkey, "ssl-ca") == 0) {
+                qerr = mysql_parse_dsn_ssl_path(
+                    qkey, qval, out->ssl_ca, sizeof(out->ssl_ca), err_buf, err_buf_sz);
+            } else if (strcmp(qkey, "ssl-cert") == 0) {
+                qerr = mysql_parse_dsn_ssl_path(
+                    qkey, qval, out->ssl_cert, sizeof(out->ssl_cert), err_buf, err_buf_sz);
+            } else if (strcmp(qkey, "ssl-key") == 0) {
+                qerr = mysql_parse_dsn_ssl_path(
+                    qkey, qval, out->ssl_key, sizeof(out->ssl_key), err_buf, err_buf_sz);
+            } else {
+                if (err_buf && err_buf_sz > 0) {
+                    snprintf(err_buf, err_buf_sz, "Unsupported MySQL DSN parameter: %s", qkey);
+                }
+                return CORM_ERR_TYPE;
+            }
+            if (qerr != CORM_OK) {
+                return qerr;
+            }
+        }
+        cur = amp ? amp + 1 : NULL;
+    }
+    return CORM_OK;
+}
+
 corm_err_t
 corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size_t err_buf_sz)
 {
@@ -175,52 +315,13 @@ corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size
         return CORM_ERR_BOUNDS;
     }
 
-    corm_err_t rc = CORM_OK;
     memcpy(buf, dsn, dsn_len + 1);
-
-    /* Find last '@' strictly before authority boundary ('/' or '?') */
     const char* p = buf;
-    char*       auth_end = corm_find_authority_end(buf);
-    char*       at = corm_find_last_at_before(buf, auth_end);
-    if (at) {
-        *at = '\0';
-        char* colon = strchr(buf, ':');
-        if (colon) {
-            corm_err_t uerr =
-                corm_uri_percent_decode(buf, (size_t)(colon - buf), out->user, sizeof(out->user));
-            corm_err_t perr = (uerr == CORM_OK)
-                                  ? corm_uri_percent_decode(
-                                        colon + 1, strlen(colon + 1), out->pass, sizeof(out->pass))
-                                  : CORM_OK;
-            if (uerr != CORM_OK || perr != CORM_OK) {
-                rc = (uerr != CORM_OK) ? uerr : perr;
-                if (err_buf && err_buf_sz > 0) {
-                    snprintf(err_buf,
-                             err_buf_sz,
-                             rc == CORM_ERR_BOUNDS
-                                 ? "DSN user/password too long"
-                                 : "Malformed percent-encoding in DSN user/password");
-                }
-                goto cleanup;
-            }
-        } else {
-            corm_err_t uerr =
-                corm_uri_percent_decode(buf, strlen(buf), out->user, sizeof(out->user));
-            if (uerr != CORM_OK) {
-                rc = uerr;
-                if (err_buf && err_buf_sz > 0) {
-                    snprintf(err_buf,
-                             err_buf_sz,
-                             rc == CORM_ERR_BOUNDS ? "DSN user too long"
-                                                   : "Malformed percent-encoding in DSN user");
-                }
-                goto cleanup;
-            }
-        }
-        p = at + 1;
+    corm_err_t  rc = mysql_parse_dsn_authority(buf, out, &p, err_buf, err_buf_sz);
+    if (rc != CORM_OK) {
+        goto cleanup;
     }
 
-    /* Split optional ?query from host_part before parsing host[:port][/dbname] */
     char* query_str = strchr(p, '?');
     if (query_str) {
         *query_str = '\0';
@@ -230,10 +331,9 @@ corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size
     char*  slash = strchr(p, '/');
     size_t host_part_len = slash ? (size_t)(slash - p) : strlen(p);
     if (slash) {
-        corm_err_t derr =
+        rc =
             corm_uri_percent_decode(slash + 1, strlen(slash + 1), out->dbname, sizeof(out->dbname));
-        if (derr != CORM_OK) {
-            rc = derr;
+        if (rc != CORM_OK) {
             if (err_buf && err_buf_sz > 0) {
                 snprintf(err_buf,
                          err_buf_sz,
@@ -254,12 +354,10 @@ corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size
             }
             goto cleanup;
         }
-        char       host_dec[sizeof(out->host)];
-        corm_err_t herr =
-            corm_uri_percent_decode(out->host, strlen(out->host), host_dec, sizeof(host_dec));
-        if (herr != CORM_OK) {
+        char host_dec[sizeof(out->host)];
+        rc = corm_uri_percent_decode(out->host, strlen(out->host), host_dec, sizeof(host_dec));
+        if (rc != CORM_OK) {
             corm_secure_zero(host_dec, sizeof(host_dec));
-            rc = herr;
             if (err_buf && err_buf_sz > 0) {
                 snprintf(err_buf, err_buf_sz, "Malformed percent-encoding in DSN host");
             }
@@ -270,102 +368,7 @@ corm_mysql_parse_dsn(const char* dsn, corm_mysql_dsn_t* out, char* err_buf, size
     }
 
     if (query_str && query_str[0]) {
-        char* cur = query_str;
-        while (cur && *cur) {
-            char* amp = strchr(cur, '&');
-            if (amp) {
-                *amp = '\0';
-            }
-            if (*cur) {
-                char* eq = strchr(cur, '=');
-                if (!eq || eq == cur || !eq[1]) {
-                    if (err_buf && err_buf_sz > 0) {
-                        snprintf(err_buf, err_buf_sz, "Malformed MySQL DSN query parameter");
-                    }
-                    rc = CORM_ERR_TYPE;
-                    goto cleanup;
-                }
-                *eq = '\0';
-                const char* qkey = cur;
-                const char* qval = eq + 1;
-                if (strcmp(qkey, "ssl-mode") == 0) {
-                    char       ssl_dec[64];
-                    corm_err_t serr =
-                        corm_uri_percent_decode(qval, strlen(qval), ssl_dec, sizeof(ssl_dec));
-                    if (serr != CORM_OK) {
-                        rc = serr;
-                        if (err_buf && err_buf_sz > 0) {
-                            snprintf(err_buf, err_buf_sz, "Malformed MySQL ssl-mode encoding");
-                        }
-                        goto cleanup;
-                    }
-                    if (mysql_ci_eq(ssl_dec, "disabled")) {
-                        out->ssl_mode = CORM_MYSQL_SSL_DISABLED;
-                    } else if (mysql_ci_eq(ssl_dec, "preferred")) {
-                        out->ssl_mode = CORM_MYSQL_SSL_PREFERRED;
-                    } else if (mysql_ci_eq(ssl_dec, "required")) {
-                        out->ssl_mode = CORM_MYSQL_SSL_REQUIRED;
-                    } else if (mysql_ci_eq(ssl_dec, "verify_ca")) {
-                        out->ssl_mode = CORM_MYSQL_SSL_VERIFY_CA;
-                    } else if (mysql_ci_eq(ssl_dec, "verify_identity")) {
-                        out->ssl_mode = CORM_MYSQL_SSL_VERIFY_IDENTITY;
-                    } else {
-                        if (err_buf && err_buf_sz > 0) {
-                            snprintf(
-                                err_buf, err_buf_sz, "Unsupported MySQL ssl-mode: %s", ssl_dec);
-                        }
-                        rc = CORM_ERR_TYPE;
-                        goto cleanup;
-                    }
-                } else if (strcmp(qkey, "ssl-ca") == 0) {
-                    corm_err_t perr = corm_uri_percent_decode(
-                        qval, strlen(qval), out->ssl_ca, sizeof(out->ssl_ca));
-                    if (perr != CORM_OK) {
-                        if (err_buf && err_buf_sz > 0) {
-                            snprintf(err_buf,
-                                     err_buf_sz,
-                                     perr == CORM_ERR_BOUNDS ? "MySQL DSN ssl-ca path too long"
-                                                             : "Malformed MySQL DSN ssl-ca");
-                        }
-                        rc = perr;
-                        goto cleanup;
-                    }
-                } else if (strcmp(qkey, "ssl-cert") == 0) {
-                    corm_err_t perr = corm_uri_percent_decode(
-                        qval, strlen(qval), out->ssl_cert, sizeof(out->ssl_cert));
-                    if (perr != CORM_OK) {
-                        if (err_buf && err_buf_sz > 0) {
-                            snprintf(err_buf,
-                                     err_buf_sz,
-                                     perr == CORM_ERR_BOUNDS ? "MySQL DSN ssl-cert path too long"
-                                                             : "Malformed MySQL DSN ssl-cert");
-                        }
-                        rc = perr;
-                        goto cleanup;
-                    }
-                } else if (strcmp(qkey, "ssl-key") == 0) {
-                    corm_err_t perr = corm_uri_percent_decode(
-                        qval, strlen(qval), out->ssl_key, sizeof(out->ssl_key));
-                    if (perr != CORM_OK) {
-                        if (err_buf && err_buf_sz > 0) {
-                            snprintf(err_buf,
-                                     err_buf_sz,
-                                     perr == CORM_ERR_BOUNDS ? "MySQL DSN ssl-key path too long"
-                                                             : "Malformed MySQL DSN ssl-key");
-                        }
-                        rc = perr;
-                        goto cleanup;
-                    }
-                } else {
-                    if (err_buf && err_buf_sz > 0) {
-                        snprintf(err_buf, err_buf_sz, "Unsupported MySQL DSN parameter: %s", qkey);
-                    }
-                    rc = CORM_ERR_TYPE;
-                    goto cleanup;
-                }
-            }
-            cur = amp ? amp + 1 : NULL;
-        }
+        rc = mysql_parse_dsn_query(query_str, out, err_buf, err_buf_sz);
     }
 
 cleanup:
@@ -1129,6 +1132,198 @@ mysql_stmt_bind_result_buffers(corm_mysql_stmt_entry_t* entry,
     return CORM_OK;
 }
 
+static corm_err_t
+mysql_stmt_read_blob_cell(corm_t*                  db,
+                          MYSQL_STMT*              stmt,
+                          corm_mysql_stmt_entry_t* entry,
+                          int                      col,
+                          unsigned long            actual_len,
+                          corm_value_t*            v)
+{
+    if (actual_len == 0) {
+        v->v.blob.data = NULL;
+        v->v.blob.len = 0;
+        return CORM_OK;
+    }
+    v->v.blob.data = corm_malloc((size_t)actual_len);
+    if (!v->v.blob.data) {
+        return CORM_ERR_NOMEM;
+    }
+    if (actual_len > entry->res_buf_lens[col]) {
+        MYSQL_BIND     refetch = {0};
+        unsigned long  dummy_len = 0;
+        corm_my_bool_t dummy_null = 0;
+        corm_my_bool_t dummy_err = 0;
+        refetch.buffer_type = MYSQL_TYPE_BLOB;
+        refetch.buffer = v->v.blob.data;
+        refetch.buffer_length = actual_len;
+        refetch.length = &dummy_len;
+        refetch.is_null = &dummy_null;
+        refetch.error = &dummy_err;
+        if (mysql_stmt_fetch_column(stmt, &refetch, (unsigned int)col, 0) != 0) {
+            corm_free(v->v.blob.data);
+            v->v.blob.data = NULL;
+            corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+            return CORM_ERR_BACKEND;
+        }
+    } else {
+        memcpy(v->v.blob.data, entry->res_buffers[col], (size_t)actual_len);
+    }
+    v->v.blob.len = (size_t)actual_len;
+    return CORM_OK;
+}
+
+static corm_err_t
+mysql_stmt_read_text_cell(corm_t*                  db,
+                          MYSQL_STMT*              stmt,
+                          corm_mysql_stmt_entry_t* entry,
+                          int                      col,
+                          unsigned long            actual_len,
+                          corm_value_t*            v)
+{
+    char* str_val = NULL;
+    if (actual_len >= entry->res_buf_lens[col]) {
+        if (actual_len >= (unsigned long)SIZE_MAX) {
+            return CORM_ERR_BOUNDS;
+        }
+        str_val = (char*)corm_malloc((size_t)actual_len + 1);
+        if (!str_val) {
+            return CORM_ERR_NOMEM;
+        }
+        MYSQL_BIND     refetch = {0};
+        unsigned long  dummy_len = 0;
+        corm_my_bool_t dummy_null = 0;
+        corm_my_bool_t dummy_err = 0;
+        refetch.buffer_type = MYSQL_TYPE_STRING;
+        refetch.buffer = str_val;
+        refetch.buffer_length = actual_len + 1;
+        refetch.length = &dummy_len;
+        refetch.is_null = &dummy_null;
+        refetch.error = &dummy_err;
+        if (mysql_stmt_fetch_column(stmt, &refetch, (unsigned int)col, 0) != 0) {
+            corm_free(str_val);
+            corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+            return CORM_ERR_BACKEND;
+        }
+        str_val[actual_len] = '\0';
+    } else {
+        entry->res_buffers[col][actual_len] = '\0';
+        str_val = corm_strdup(entry->res_buffers[col]);
+        if (!str_val) {
+            return CORM_ERR_NOMEM;
+        }
+    }
+    if (v->type == CORM_DATETIME) {
+        v->v.i = corm_datetime_from_iso(str_val, NULL);
+        corm_free(str_val);
+    } else {
+        if (v->type != CORM_TEXT && v->type != CORM_JSON) {
+            v->type = CORM_TEXT;
+        }
+        v->v.s = str_val;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+mysql_stmt_read_cell(
+    corm_t* db, MYSQL_STMT* stmt, corm_mysql_stmt_entry_t* entry, int col, corm_value_t* v)
+{
+    if (entry->res_is_null[col]) {
+        v->is_null = true;
+        return CORM_OK;
+    }
+    unsigned long actual_len = entry->res_lengths[col];
+    switch (v->type) {
+    case CORM_INT64:
+        v->v.i = *(long long*)entry->res_buffers[col];
+        return CORM_OK;
+    case CORM_DOUBLE:
+        v->v.f = *(double*)entry->res_buffers[col];
+        return CORM_OK;
+    case CORM_BLOB:
+        return mysql_stmt_read_blob_cell(db, stmt, entry, col, actual_len, v);
+    case CORM_TEXT:
+    case CORM_JSON:
+    case CORM_DATETIME:
+    default:
+        return mysql_stmt_read_text_cell(db, stmt, entry, col, actual_len, v);
+    }
+}
+
+static corm_err_t
+mysql_stmt_fetch_rows(corm_t*                  db,
+                      MYSQL_STMT*              stmt,
+                      corm_mysql_stmt_entry_t* entry,
+                      corm_result_t*           res,
+                      int                      col_count,
+                      int                      row_count)
+{
+    int        r = 0;
+    int        fetch_rc = 0;
+    corm_err_t row_err = CORM_OK;
+
+    while (r < row_count &&
+           ((fetch_rc = mysql_stmt_fetch(stmt)) == 0 || fetch_rc == MYSQL_DATA_TRUNCATED)) {
+        for (int i = 0; i < col_count; i++) {
+            corm_value_t* v = &res->rows[r][i];
+            v->type = res->column_types[i];
+            row_err = mysql_stmt_read_cell(db, stmt, entry, i, v);
+            if (row_err != CORM_OK) {
+                return row_err;
+            }
+        }
+        r++;
+    }
+
+    if (r < row_count && fetch_rc != MYSQL_NO_DATA) {
+        corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+        return CORM_ERR_BACKEND;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+mysql_stmt_prepare_result(corm_t*         db,
+                          MYSQL_STMT*     stmt,
+                          MYSQL_RES*      meta,
+                          int*            out_col_count,
+                          int*            out_row_count,
+                          corm_result_t** out_res)
+{
+    unsigned int raw_cols = mysql_num_fields(meta);
+    MYSQL_FIELD* fields = mysql_fetch_fields(meta);
+    if (raw_cols == 0 || raw_cols > (unsigned int)INT_MAX || !fields) {
+        corm_set_err_msg(db, "Invalid MySQL prepared statement metadata");
+        return CORM_ERR_BOUNDS;
+    }
+    int col_count = (int)raw_cols;
+
+    my_ulonglong raw_rows = mysql_stmt_num_rows(stmt);
+    if (raw_rows > (my_ulonglong)INT_MAX) {
+        corm_set_err_msg(db, "MySQL result row count exceeds INT_MAX");
+        return CORM_ERR_BOUNDS;
+    }
+    int row_count = (int)raw_rows;
+
+    corm_result_t* res = corm_result_new(col_count, row_count);
+    if (!res) {
+        return CORM_ERR_NOMEM;
+    }
+    for (int i = 0; i < col_count; i++) {
+        res->column_names[i] = corm_strdup(fields[i].name ? fields[i].name : "");
+        if (!res->column_names[i]) {
+            corm_result_release(res);
+            return CORM_ERR_NOMEM;
+        }
+        res->column_types[i] = mysql_field_to_corm_type(&fields[i]);
+    }
+    *out_col_count = col_count;
+    *out_row_count = row_count;
+    *out_res = res;
+    return CORM_OK;
+}
+
 /* Query using MySQL prepared statements (supports parameter binding) */
 static corm_err_t
 mysql_stmt_query(corm_t*         db,
@@ -1139,12 +1334,11 @@ mysql_stmt_query(corm_t*         db,
                  corm_result_t** out)
 {
     corm_mysql_stmt_entry_t* entry = NULL;
-    corm_err_t               perr = mysql_get_or_prepare_stmt(db, handle, sql, &entry);
-    if (perr != CORM_OK || !entry) {
-        return perr != CORM_OK ? perr : CORM_ERR_BACKEND;
+    corm_err_t               err = mysql_get_or_prepare_stmt(db, handle, sql, &entry);
+    if (err != CORM_OK || !entry) {
+        return err != CORM_OK ? err : CORM_ERR_BACKEND;
     }
-    MYSQL_STMT* stmt = entry->stmt;
-
+    MYSQL_STMT*   stmt = entry->stmt;
     unsigned long expected = mysql_stmt_param_count(stmt);
     if (corm_mysql_check_param_count(expected, param_count) != CORM_OK) {
         corm_set_err_msg(
@@ -1154,51 +1348,36 @@ mysql_stmt_query(corm_t*         db,
     }
 
     MYSQL_BIND* bind = NULL;
+    MYSQL_RES*  meta = NULL;
+    bool        evict_stmt = false;
+    bool        stored_result = false;
     if (param_count > 0) {
-        corm_err_t berr = mysql_bind_params(params, param_count, &bind);
-        if (berr != CORM_OK) {
-            return berr;
+        err = mysql_bind_params(params, param_count, &bind);
+        if (err != CORM_OK) {
+            return err;
         }
         if (mysql_stmt_bind_param(stmt, bind) != 0) {
-            unsigned int myerr = mysql_stmt_errno(stmt);
-            db->os_errno = (int)myerr;
-            corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-            corm_set_err_sql(db, sql);
-            mysql_evict_or_clear_stmt(db, entry, sql);
-            mysql_free_bind(bind, params, param_count);
-            return corm_map_mysql_err(myerr);
+            evict_stmt = true;
+            goto stmt_err;
         }
     }
-
-    int exec_rc = mysql_stmt_execute(stmt);
-    if (exec_rc != 0) {
-        unsigned int myerr = mysql_stmt_errno(stmt);
-        db->os_errno = (int)myerr;
-        corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-        corm_set_err_sql(db, sql);
-        mysql_evict_or_clear_stmt(db, entry, sql);
-        mysql_free_bind(bind, params, param_count);
-        return corm_map_mysql_err(myerr);
+    if (mysql_stmt_execute(stmt) != 0) {
+        evict_stmt = true;
+        goto stmt_err;
     }
-
     if (mysql_stmt_field_count(stmt) == 0) {
         mysql_stmt_reset(stmt);
         mysql_free_bind(bind, params, param_count);
         *out = NULL;
         return CORM_OK;
     }
-
     if (mysql_stmt_store_result(stmt) != 0) {
-        unsigned int myerr = mysql_stmt_errno(stmt);
-        db->os_errno = (int)myerr;
-        corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-        corm_set_err_sql(db, sql);
-        mysql_evict_or_clear_stmt(db, entry, sql);
-        mysql_free_bind(bind, params, param_count);
-        return corm_map_mysql_err(myerr);
+        evict_stmt = true;
+        goto stmt_err;
     }
+    stored_result = true;
 
-    MYSQL_RES* meta = mysql_stmt_result_metadata(stmt);
+    meta = mysql_stmt_result_metadata(stmt);
     if (!meta) {
         mysql_stmt_free_result(stmt);
         mysql_stmt_reset(stmt);
@@ -1207,216 +1386,63 @@ mysql_stmt_query(corm_t*         db,
         return CORM_OK;
     }
 
-    unsigned int raw_cols = mysql_num_fields(meta);
-    MYSQL_FIELD* fields = mysql_fetch_fields(meta);
-    if (raw_cols == 0 || raw_cols > (unsigned int)INT_MAX || !fields) {
-        corm_set_err_msg(db, "Invalid MySQL prepared statement metadata");
-        mysql_free_result(meta);
-        mysql_stmt_free_result(stmt);
-        mysql_stmt_reset(stmt);
-        mysql_free_bind(bind, params, param_count);
-        return CORM_ERR_BOUNDS;
-    }
-    int col_count = (int)raw_cols;
-
-    my_ulonglong raw_rows = mysql_stmt_num_rows(stmt);
-    if (raw_rows > (my_ulonglong)INT_MAX) {
-        corm_set_err_msg(db, "MySQL result row count exceeds INT_MAX");
-        mysql_free_result(meta);
-        mysql_stmt_free_result(stmt);
-        mysql_stmt_reset(stmt);
-        mysql_free_bind(bind, params, param_count);
-        return CORM_ERR_BOUNDS;
-    }
-    int row_count = (int)raw_rows;
-
-    corm_result_t* res = corm_result_new(col_count, row_count);
-    if (!res) {
-        mysql_free_result(meta);
-        mysql_stmt_free_result(stmt);
-        mysql_stmt_reset(stmt);
-        mysql_free_bind(bind, params, param_count);
-        return CORM_ERR_NOMEM;
-    }
-
-    /* Column info */
-    for (int i = 0; i < col_count; i++) {
-        res->column_names[i] = corm_strdup(fields[i].name ? fields[i].name : "");
-        if (!res->column_names[i]) {
-            mysql_free_result(meta);
-            mysql_stmt_free_result(stmt);
-            mysql_stmt_reset(stmt);
-            mysql_free_bind(bind, params, param_count);
-            corm_result_release(res);
-            return CORM_ERR_NOMEM;
-        }
-        res->column_types[i] = mysql_field_to_corm_type(&fields[i]);
+    int            col_count = 0;
+    int            row_count = 0;
+    corm_result_t* res = NULL;
+    err = mysql_stmt_prepare_result(db, stmt, meta, &col_count, &row_count, &res);
+    if (err != CORM_OK) {
+        goto cleanup_meta;
     }
 
     if (row_count > 0) {
-        corm_err_t rberr = mysql_stmt_bind_result_buffers(entry, res, col_count);
-        if (rberr != CORM_OK) {
-            if (rberr == CORM_ERR_BACKEND) {
-                unsigned int myerr = mysql_stmt_errno(stmt);
-                db->os_errno = (int)myerr;
-                corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-                mysql_free_result(meta);
-                mysql_stmt_free_result(stmt);
-                mysql_evict_or_clear_stmt(db, entry, sql);
-                mysql_free_bind(bind, params, param_count);
-                corm_result_release(res);
-                return corm_map_mysql_err(myerr);
-            }
-            mysql_free_result(meta);
-            mysql_stmt_free_result(stmt);
-            mysql_stmt_reset(stmt);
-            mysql_free_bind(bind, params, param_count);
+        err = mysql_stmt_bind_result_buffers(entry, res, col_count);
+        if (err == CORM_ERR_BACKEND) {
             corm_result_release(res);
-            return rberr;
+            res = NULL;
+            evict_stmt = true;
+            goto stmt_err;
         }
-
-        /* Fetch rows */
-        int        r = 0;
-        int        fetch_rc = 0;
-        corm_err_t row_err = CORM_OK;
-        while (r < row_count &&
-               ((fetch_rc = mysql_stmt_fetch(stmt)) == 0 || fetch_rc == MYSQL_DATA_TRUNCATED)) {
-            for (int i = 0; i < col_count; i++) {
-                corm_value_t* v = &res->rows[r][i];
-                v->type = res->column_types[i];
-                if (entry->res_is_null[i]) {
-                    v->is_null = true;
-                    continue;
-                }
-                unsigned long actual_len = entry->res_lengths[i];
-                switch (v->type) {
-                case CORM_INT64:
-                    v->v.i = *(long long*)entry->res_buffers[i];
-                    break;
-                case CORM_DOUBLE:
-                    v->v.f = *(double*)entry->res_buffers[i];
-                    break;
-                case CORM_BLOB: {
-                    if (actual_len == 0) {
-                        v->v.blob.data = NULL;
-                        v->v.blob.len = 0;
-                        break;
-                    }
-                    v->v.blob.data = corm_malloc((size_t)actual_len);
-                    if (!v->v.blob.data) {
-                        row_err = CORM_ERR_NOMEM;
-                        break;
-                    }
-                    if (actual_len > entry->res_buf_lens[i]) {
-                        MYSQL_BIND     refetch = {0};
-                        unsigned long  dummy_len = 0;
-                        corm_my_bool_t dummy_null = 0;
-                        corm_my_bool_t dummy_err = 0;
-                        refetch.buffer_type = MYSQL_TYPE_BLOB;
-                        refetch.buffer = v->v.blob.data;
-                        refetch.buffer_length = actual_len;
-                        refetch.length = &dummy_len;
-                        refetch.is_null = &dummy_null;
-                        refetch.error = &dummy_err;
-                        if (mysql_stmt_fetch_column(stmt, &refetch, (unsigned int)i, 0) != 0) {
-                            corm_free(v->v.blob.data);
-                            v->v.blob.data = NULL;
-                            corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-                            row_err = CORM_ERR_BACKEND;
-                            break;
-                        }
-                    } else {
-                        memcpy(v->v.blob.data, entry->res_buffers[i], (size_t)actual_len);
-                    }
-                    v->v.blob.len = (size_t)actual_len;
-                    break;
-                }
-                case CORM_TEXT:
-                case CORM_JSON:
-                case CORM_DATETIME:
-                default: {
-                    char* str_val = NULL;
-                    if (actual_len >= entry->res_buf_lens[i]) {
-                        /* Re-fetch untruncated value using reported actual_len */
-                        if (actual_len >= (unsigned long)SIZE_MAX) {
-                            row_err = CORM_ERR_BOUNDS;
-                            break;
-                        }
-                        str_val = (char*)corm_malloc((size_t)actual_len + 1);
-                        if (!str_val) {
-                            row_err = CORM_ERR_NOMEM;
-                            break;
-                        }
-                        MYSQL_BIND     refetch = {0};
-                        unsigned long  dummy_len = 0;
-                        corm_my_bool_t dummy_null = 0;
-                        corm_my_bool_t dummy_err = 0;
-                        refetch.buffer_type = MYSQL_TYPE_STRING;
-                        refetch.buffer = str_val;
-                        refetch.buffer_length = actual_len + 1;
-                        refetch.length = &dummy_len;
-                        refetch.is_null = &dummy_null;
-                        refetch.error = &dummy_err;
-                        if (mysql_stmt_fetch_column(stmt, &refetch, (unsigned int)i, 0) != 0) {
-                            corm_free(str_val);
-                            corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-                            row_err = CORM_ERR_BACKEND;
-                            break;
-                        }
-                        str_val[actual_len] = '\0';
-                    } else {
-                        entry->res_buffers[i][actual_len] = '\0';
-                        str_val = corm_strdup(entry->res_buffers[i]);
-                        if (!str_val) {
-                            row_err = CORM_ERR_NOMEM;
-                            break;
-                        }
-                    }
-                    if (v->type == CORM_DATETIME) {
-                        v->v.i = corm_datetime_from_iso(str_val, NULL);
-                        corm_free(str_val);
-                    } else {
-                        if (v->type != CORM_TEXT && v->type != CORM_JSON) {
-                            v->type = CORM_TEXT;
-                        }
-                        v->v.s = str_val;
-                    }
-                    break;
-                }
-                }
-                if (row_err != CORM_OK) {
-                    break;
-                }
-            }
-            if (row_err != CORM_OK) {
-                break;
-            }
-            r++;
-        }
-
-        if (row_err == CORM_OK && r < row_count && fetch_rc != MYSQL_NO_DATA) {
-            corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
-            row_err = CORM_ERR_BACKEND;
-        }
-
-        mysql_free_result(meta);
-        mysql_stmt_free_result(stmt);
-        mysql_stmt_reset(stmt);
-        mysql_free_bind(bind, params, param_count);
-
-        if (row_err != CORM_OK) {
+        if (err != CORM_OK) {
             corm_result_release(res);
-            return row_err;
+            goto cleanup_meta;
         }
-    } else {
-        mysql_free_result(meta);
-        mysql_stmt_free_result(stmt);
-        mysql_stmt_reset(stmt);
-        mysql_free_bind(bind, params, param_count);
+        err = mysql_stmt_fetch_rows(db, stmt, entry, res, col_count, row_count);
+        if (err != CORM_OK) {
+            corm_result_release(res);
+            goto cleanup_meta;
+        }
     }
 
+    mysql_free_result(meta);
+    mysql_stmt_free_result(stmt);
+    mysql_stmt_reset(stmt);
+    mysql_free_bind(bind, params, param_count);
     *out = res;
     return CORM_OK;
+
+stmt_err: {
+    unsigned int myerr = mysql_stmt_errno(stmt);
+    db->os_errno = (int)myerr;
+    corm_set_err_msg(db, "%s", mysql_stmt_error(stmt));
+    if (!stored_result) {
+        corm_set_err_sql(db, sql);
+    }
+    err = corm_map_mysql_err(myerr);
+}
+cleanup_meta:
+    if (meta) {
+        mysql_free_result(meta);
+    }
+    if (stored_result) {
+        mysql_stmt_free_result(stmt);
+    }
+    if (evict_stmt) {
+        mysql_evict_or_clear_stmt(db, entry, sql);
+    } else {
+        mysql_stmt_reset(stmt);
+    }
+    mysql_free_bind(bind, params, param_count);
+    return err;
 }
 
 static corm_err_t
