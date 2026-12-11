@@ -1,4 +1,4 @@
-prefix=@CMAKE_INSTALL_PREFIX@
+prefix=${pcfiledir}/../..
 exec_prefix=${prefix}
 libdir=${prefix}/lib
 includedir=${prefix}/include
@@ -7,4 +7,5 @@ Name: corm
 Description: C Database Adapter Layer (GORM-inspired)
 Version: @PROJECT_VERSION@
 Libs: -L${libdir} -lcorm
+Libs.private: @CORM_PC_LIBS_PRIVATE@
 Cflags: -I${includedir}

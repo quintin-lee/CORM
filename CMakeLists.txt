@@ -76,9 +76,17 @@ if(CORM_ENABLE_CLANG_TIDY)
       COMMENT "Running clang-tidy static analysis"
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     )
+    add_custom_target(check-tidy-src
+      COMMAND ${CLANG_TIDY} -p ${CMAKE_BINARY_DIR} --quiet ${CORM_SOURCES}
+      COMMENT "Running clang-tidy static analysis on library sources"
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
     message(STATUS "clang-tidy: ${CLANG_TIDY}")
   else()
     add_custom_target(check-tidy
+      COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy not found -- skipping"
+    )
+    add_custom_target(check-tidy-src
       COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy not found -- skipping"
     )
     message(STATUS "clang-tidy: NOT FOUND — install clang-tidy to enable")
@@ -87,9 +95,13 @@ else()
   add_custom_target(check-tidy
     COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy option disabled -- skipping"
   )
+  add_custom_target(check-tidy-src
+    COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy option disabled -- skipping"
+  )
 endif()
 
 # ── Find dependencies ──
+find_package(Threads REQUIRED)
 if(CORM_WITH_SQLITE3)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
@@ -266,19 +278,16 @@ set(CORM_SOURCES
 
 # ── Library ──
 add_library(corm ${CORM_SOURCES})
+add_library(corm::corm ALIAS corm)
 # SOVERSION 0 while 0.x: any minor release may extend the ABI
 # (exec2, NOBACKEND, strbuf promotion all landed in 0.1.0).
 set_target_properties(corm PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 0)
-if(CORM_EXTRA_LIBS)
-    target_link_libraries(corm PUBLIC ${CORM_EXTRA_LIBS})
-endif()
+target_link_libraries(corm PUBLIC Threads::Threads ${CORM_EXTRA_LIBS})
 
 # ── Target includes and definitions ──
-# corm_pub.h has been moved to include/corm/ (public header).
-# src/ remains PUBLIC because several tests include internal/ headers
-# via #include "internal/..." (test_logger, test_pool, test_stmt_cache, etc.).
-target_include_directories(corm PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+# Public consumers only see include/. src/ is kept PRIVATE; internal tests opt in.
+target_include_directories(corm PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_include_directories(corm PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -363,6 +372,7 @@ if(CORM_BUILD_TESTS)
 
         add_executable(test_query tests/test_query.c)
         target_link_libraries(test_query corm ${CORM_EXTRA_LIBS})
+        target_include_directories(test_query PRIVATE src)
         add_test(NAME test_query COMMAND test_query)
 
         add_executable(test_sqlite tests/test_sqlite.c)
@@ -371,10 +381,12 @@ if(CORM_BUILD_TESTS)
 
         add_executable(test_backend_drivers tests/test_backend_drivers.c)
         target_link_libraries(test_backend_drivers corm ${CORM_EXTRA_LIBS})
+        target_include_directories(test_backend_drivers PRIVATE src)
         add_test(NAME test_backend_drivers COMMAND test_backend_drivers)
 
         add_executable(test_pool tests/test_pool.c)
         target_link_libraries(test_pool corm ${CORM_EXTRA_LIBS} pthread)
+        target_include_directories(test_pool PRIVATE src)
         add_test(NAME test_pool COMMAND test_pool)
 
         add_executable(test_pool_torture tests/test_pool_torture.c)
@@ -383,6 +395,7 @@ if(CORM_BUILD_TESTS)
 
         add_executable(test_migration tests/test_migration.c)
         target_link_libraries(test_migration corm ${CORM_EXTRA_LIBS})
+        target_include_directories(test_migration PRIVATE src)
         add_test(NAME test_migration COMMAND test_migration)
 
         add_executable(test_hooks tests/test_hooks.c)
@@ -403,6 +416,7 @@ if(CORM_BUILD_TESTS)
 
         add_executable(test_stmt_cache tests/test_stmt_cache.c)
         target_link_libraries(test_stmt_cache corm ${CORM_EXTRA_LIBS})
+        target_include_directories(test_stmt_cache PRIVATE src)
         add_test(NAME test_stmt_cache COMMAND test_stmt_cache)
 
         add_executable(test_soft_delete tests/test_soft_delete.c)
@@ -411,6 +425,7 @@ if(CORM_BUILD_TESTS)
 
         add_executable(test_logger tests/test_logger.c)
         target_link_libraries(test_logger corm ${CORM_EXTRA_LIBS})
+        target_include_directories(test_logger PRIVATE src)
         add_test(NAME test_logger COMMAND test_logger)
 
         add_executable(test_corm_api tests/test_corm_api.c)
@@ -419,6 +434,7 @@ if(CORM_BUILD_TESTS)
 
         add_executable(test_optimization tests/test_optimization.c)
         target_link_libraries(test_optimization corm ${CORM_EXTRA_LIBS})
+        target_include_directories(test_optimization PRIVATE src)
         add_test(NAME test_optimization COMMAND test_optimization)
 
         add_executable(test_arena tests/test_arena.c)
@@ -439,6 +455,7 @@ if(CORM_BUILD_TESTS)
 
         add_executable(test_structured_backend tests/test_structured_backend.c)
         target_link_libraries(test_structured_backend corm ${CORM_EXTRA_LIBS} pthread)
+        target_include_directories(test_structured_backend PRIVATE src)
         add_test(NAME test_structured_backend COMMAND test_structured_backend)
 
         add_executable(test_cache tests/test_cache.c)
@@ -479,7 +496,7 @@ endif()
 if(CORM_WITH_MONGODB AND MONGODB_FOUND)
     add_executable(test_mongodb_integration tests/test_mongodb_integration.c)
     target_link_libraries(test_mongodb_integration corm ${MONGOC_LIBS_USED} m pthread)
-    target_include_directories(test_mongodb_integration PRIVATE ${MONGOC_INCLUDE_DIRS})
+    target_include_directories(test_mongodb_integration PRIVATE src ${MONGOC_INCLUDE_DIRS})
 endif()
 
 if(CORM_WITH_REDIS AND REDIS_FOUND)
@@ -596,6 +613,34 @@ endif()
 # ── Installation ──
 include(CMakePackageConfigHelpers)
 
+set(_corm_pc_libs "-lpthread")
+foreach(_lib IN LISTS CORM_EXTRA_LIBS)
+    if(_lib STREQUAL "OpenSSL::SSL")
+        list(APPEND _corm_pc_libs "-lssl")
+    elseif(_lib STREQUAL "OpenSSL::Crypto")
+        list(APPEND _corm_pc_libs "-lcrypto")
+    elseif(_lib MATCHES "^-")
+        list(APPEND _corm_pc_libs "${_lib}")
+    elseif(IS_ABSOLUTE "${_lib}")
+        get_filename_component(_lib_dir "${_lib}" DIRECTORY)
+        get_filename_component(_lib_name "${_lib}" NAME_WE)
+        string(REGEX REPLACE "^lib" "" _lib_name "${_lib_name}")
+        if(NOT _lib_dir MATCHES "^(/usr/lib|/lib)")
+            list(APPEND _corm_pc_libs "-L${_lib_dir}")
+        endif()
+        list(APPEND _corm_pc_libs "-l${_lib_name}")
+    else()
+        list(APPEND _corm_pc_libs "-l${_lib}")
+    endif()
+endforeach()
+list(REMOVE_DUPLICATES _corm_pc_libs)
+string(REPLACE ";" " " CORM_PC_LIBS_PRIVATE "${_corm_pc_libs}")
+
+set(CORM_CONFIG_FIND_DEPS "")
+if(REDIS_SSL_FOUND)
+    set(CORM_CONFIG_FIND_DEPS "find_dependency(OpenSSL)")
+endif()
+
 configure_file(corm.pc.in corm.pc @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/corm.pc DESTINATION lib/pkgconfig)
 
@@ -617,4 +662,13 @@ configure_package_config_file(cormConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/cormConfig.cmake
     INSTALL_DESTINATION lib/cmake/corm
 )
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/cormConfig.cmake DESTINATION lib/cmake/corm)
+write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/cormConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/cormConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/cormConfigVersion.cmake
+    DESTINATION lib/cmake/corm
+)
