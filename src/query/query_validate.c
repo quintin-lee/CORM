@@ -249,6 +249,27 @@ corm_is_valid_returning_clause(const char* s)
     return count > 0;
 }
 
+/* Identifiers may be quoted with double quotes or backticks (dialect-dependent
+ * quoting, e.g. Oracle case-sensitive names); the quoted form must wrap a
+ * valid identifier (optionally table-qualified when allow_qualified). */
+static bool
+query_is_valid_quoted_ident(const char* id, bool allow_qualified)
+{
+    size_t len = strlen(id);
+    char   q = id[0];
+    if ((q == '"' || q == '`') && len >= 2 && id[len - 1] == q) {
+        char   inner[128];
+        size_t inner_len = len - 2;
+        if (inner_len == 0 || inner_len >= sizeof(inner)) {
+            return false;
+        }
+        memcpy(inner, id + 1, inner_len);
+        inner[inner_len] = '\0';
+        return allow_qualified ? corm_is_valid_identifier(inner) : corm_is_simple_identifier(inner);
+    }
+    return allow_qualified ? corm_is_valid_identifier(id) : corm_is_simple_identifier(id);
+}
+
 bool
 corm_is_valid_order_clause(const char* s)
 {
@@ -289,7 +310,7 @@ corm_is_valid_order_clause(const char* s)
         char id_buf[128];
         memcpy(id_buf, seg_start, id_len);
         id_buf[id_len] = '\0';
-        if (!corm_is_valid_identifier(id_buf)) {
+        if (!query_is_valid_quoted_ident(id_buf, true)) {
             return false;
         }
 
@@ -458,7 +479,7 @@ corm_is_valid_conflict_action(const char* s)
         char lbuf[128];
         memcpy(lbuf, lhs, lhs_len);
         lbuf[lhs_len] = '\0';
-        if (!corm_is_simple_identifier(lbuf)) {
+        if (!query_is_valid_quoted_ident(lbuf, false)) {
             return false;
         }
         cur = query_skip_ws(cur);
