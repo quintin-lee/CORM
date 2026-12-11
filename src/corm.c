@@ -9,6 +9,45 @@
 
 #include "internal/corm_internal.h"
 
+/*
+ * Macro to generate a locked wrapper for a corm_err_t-returning backend
+ * hook that takes only (corm_t* db). Acquires db->backend_lock around the
+ * call so concurrent exec/query and attribution getters cannot interleave.
+ */
+#define CORM_LOCKED_ERR_FUNC1(name, fn)                                                            \
+    static corm_err_t name(corm_t* db)                                                             \
+    {                                                                                              \
+        if (!db || !db->backend_real || !db->backend_real->fn)                                     \
+            return CORM_ERR_NULL;                                                                  \
+        pthread_mutex_lock(&db->backend_lock);                                                     \
+        corm_err_t err = db->backend_real->fn(db);                                                 \
+        pthread_mutex_unlock(&db->backend_lock);                                                   \
+        return err;                                                                                \
+    }
+
+/*
+ * Macro to generate a locked wrapper for a value-returning backend hook
+ * that takes only (corm_t* db). Returns null_val when db or fn is NULL.
+ */
+#define CORM_LOCKED_VAL_FUNC1(name, ret_type, fn, null_val)                                        \
+    static ret_type name(corm_t* db)                                                               \
+    {                                                                                              \
+        if (!db || !db->backend_real || !db->backend_real->fn)                                     \
+            return (null_val);                                                                     \
+        pthread_mutex_lock(&db->backend_lock);                                                     \
+        ret_type v = db->backend_real->fn(db);                                                     \
+        pthread_mutex_unlock(&db->backend_lock);                                                   \
+        return v;                                                                                  \
+    }
+
+/* Per-thread error-string copy storage, keyed by pthread so that memory is
+ * freed automatically when a thread exits (prevents ASan/UBSan/TSan leak
+ * reports on thread-local allocations that outlive the thread). */
+typedef struct {
+    char* msg;
+    char* sql;
+} corm_error_tls_t;
+
 /* Lock-free atomic allocator hooks: corm_set_allocator may run concurrently
  * with allocation calls from pool/async worker threads without lock contention.
  */
@@ -16,6 +55,10 @@ static _Atomic(corm_malloc_fn)  g_malloc_fn = malloc;
 static _Atomic(corm_realloc_fn) g_realloc_fn = realloc;
 static _Atomic(corm_free_fn)    g_free_fn = free;
 static _Atomic(corm_strdup_fn)  g_strdup_fn = strdup;
+
+static pthread_key_t              corm_error_tls_key;
+static pthread_once_t             corm_error_tls_key_once = PTHREAD_ONCE_INIT;
+static _Thread_local corm_error_t corm_error_storage;
 
 void
 corm_set_allocator(corm_malloc_fn  malloc_fn,
@@ -121,37 +164,6 @@ corm_open(const char* dsn, corm_t** out)
 /* Serialize backend traffic on one handle: async workers and sync callers
  * share db->conn, db->stmt_cache and db error state. Recursive: backend
  * begin/commit call back into exec. */
-
-/*
- * Macro to generate a locked wrapper for a corm_err_t-returning backend
- * hook that takes only (corm_t* db). Acquires db->backend_lock around the
- * call so concurrent exec/query and attribution getters cannot interleave.
- */
-#define CORM_LOCKED_ERR_FUNC1(name, fn)                                                            \
-    static corm_err_t name(corm_t* db)                                                             \
-    {                                                                                              \
-        if (!db || !db->backend_real || !db->backend_real->fn)                                     \
-            return CORM_ERR_NULL;                                                                  \
-        pthread_mutex_lock(&db->backend_lock);                                                     \
-        corm_err_t err = db->backend_real->fn(db);                                                 \
-        pthread_mutex_unlock(&db->backend_lock);                                                   \
-        return err;                                                                                \
-    }
-
-/*
- * Macro to generate a locked wrapper for a value-returning backend hook
- * that takes only (corm_t* db). Returns null_val when db or fn is NULL.
- */
-#define CORM_LOCKED_VAL_FUNC1(name, ret_type, fn, null_val)                                        \
-    static ret_type name(corm_t* db)                                                               \
-    {                                                                                              \
-        if (!db || !db->backend_real || !db->backend_real->fn)                                     \
-            return (null_val);                                                                     \
-        pthread_mutex_lock(&db->backend_lock);                                                     \
-        ret_type v = db->backend_real->fn(db);                                                     \
-        pthread_mutex_unlock(&db->backend_lock);                                                   \
-        return v;                                                                                  \
-    }
 
 static corm_err_t
 corm_locked_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
@@ -1640,14 +1652,6 @@ oom:
     return NULL;
 }
 
-/* Per-thread error-string copy storage, keyed by pthread so that memory is
- * freed automatically when a thread exits (prevents ASan/UBSan/TSan leak
- * reports on thread-local allocations that outlive the thread). */
-typedef struct {
-    char* msg;
-    char* sql;
-} corm_error_tls_t;
-
 static void
 corm_error_tls_destroy(void* ptr)
 {
@@ -1660,9 +1664,6 @@ corm_error_tls_destroy(void* ptr)
     corm_free(tls);
 }
 
-static pthread_key_t  corm_error_tls_key;
-static pthread_once_t corm_error_tls_key_once = PTHREAD_ONCE_INIT;
-
 static void
 corm_error_tls_key_init(void)
 {
@@ -1672,7 +1673,6 @@ corm_error_tls_key_init(void)
 /* Internal: builds the static corm_error_t result on first call per thread.
  * Returns thread-local copies of err_msg/err_sql so callers can safely read
  * them after the lock is released (the copies are freed on thread exit). */
-static _Thread_local corm_error_t corm_error_storage;
 
 const corm_error_t*
 corm_get_error(const corm_t* db)

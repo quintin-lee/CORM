@@ -13,6 +13,74 @@
 #include <time.h>
 #include <unistd.h>
 
+/* ── In-memory cache & codec internal constants and types ── */
+
+#define MEM_CACHE_BUCKETS 1024
+#define MEM_VER_BUCKETS 256
+#define MEM_LOCK_BUCKETS 256
+#define MEM_LOCK_MAX_ENTRIES 4096
+#define MEM_CACHE_MAX_ENTRIES 4096
+#define MEM_CACHE_MAX_BYTES (64ULL * 1024ULL * 1024ULL)
+
+#define SHA256_ROTR(a, b) (((a) >> (b)) | ((a) << (32 - (b))))
+
+typedef struct mem_kv_blob {
+    _Atomic int refs;
+    size_t      len;
+    uint8_t     data[];
+} mem_kv_blob_t;
+
+typedef struct mem_kv_entry {
+    char*                key;
+    mem_kv_blob_t*       blob;
+    int64_t              expires_at_ms; /* 0 = no expiry */
+    struct mem_kv_entry* hash_next;
+    struct mem_kv_entry* lru_prev;
+    struct mem_kv_entry* lru_next;
+} mem_kv_entry_t;
+
+typedef struct mem_lock_entry {
+    char*                  key;
+    char                   token[64];
+    int64_t                expires_at_ms;
+    struct mem_lock_entry* next;
+} mem_lock_entry_t;
+
+typedef struct {
+    pthread_mutex_t   mu;
+    mem_kv_entry_t*   buckets[MEM_CACHE_BUCKETS];
+    mem_kv_entry_t*   ver_buckets[MEM_VER_BUCKETS];
+    mem_kv_entry_t*   lru_head;
+    mem_kv_entry_t*   lru_tail;
+    size_t            entry_count;
+    size_t            total_bytes;
+    size_t            total_meta_bytes;
+    size_t            max_entries;
+    size_t            max_bytes;
+    mem_lock_entry_t* lock_buckets[MEM_LOCK_BUCKETS];
+    size_t            lock_count;
+    size_t            lock_prune_cursor;
+} mem_cache_impl_t;
+
+typedef struct {
+    uint8_t* buf;
+    size_t   len;
+    size_t   cap;
+} byte_writer_t;
+
+typedef struct {
+    const uint8_t* buf;
+    size_t         len;
+    size_t         pos;
+} byte_reader_t;
+
+typedef struct {
+    uint32_t state[8];
+    uint64_t bitlen;
+    uint8_t  data[64];
+    size_t   datalen;
+} corm_sha256_ctx_t;
+
 static int64_t
 cache_now_ms(void)
 {
@@ -114,51 +182,6 @@ generate_lock_token(char out[64])
 }
 
 /* ── In-memory cache & distributed lock provider (bounded LRU + hash index) ── */
-
-#define MEM_CACHE_BUCKETS 1024
-#define MEM_VER_BUCKETS 256
-#define MEM_LOCK_BUCKETS 256
-#define MEM_LOCK_MAX_ENTRIES 4096
-#define MEM_CACHE_MAX_ENTRIES 4096
-#define MEM_CACHE_MAX_BYTES (64ULL * 1024ULL * 1024ULL)
-
-typedef struct mem_kv_blob {
-    _Atomic int refs;
-    size_t      len;
-    uint8_t     data[];
-} mem_kv_blob_t;
-
-typedef struct mem_kv_entry {
-    char*                key;
-    mem_kv_blob_t*       blob;
-    int64_t              expires_at_ms; /* 0 = no expiry */
-    struct mem_kv_entry* hash_next;
-    struct mem_kv_entry* lru_prev;
-    struct mem_kv_entry* lru_next;
-} mem_kv_entry_t;
-
-typedef struct mem_lock_entry {
-    char*                  key;
-    char                   token[64];
-    int64_t                expires_at_ms;
-    struct mem_lock_entry* next;
-} mem_lock_entry_t;
-
-typedef struct {
-    pthread_mutex_t   mu;
-    mem_kv_entry_t*   buckets[MEM_CACHE_BUCKETS];
-    mem_kv_entry_t*   ver_buckets[MEM_VER_BUCKETS];
-    mem_kv_entry_t*   lru_head;
-    mem_kv_entry_t*   lru_tail;
-    size_t            entry_count;
-    size_t            total_bytes;
-    size_t            total_meta_bytes;
-    size_t            max_entries;
-    size_t            max_bytes;
-    mem_lock_entry_t* lock_buckets[MEM_LOCK_BUCKETS];
-    size_t            lock_count;
-    size_t            lock_prune_cursor;
-} mem_cache_impl_t;
 
 static mem_kv_blob_t*
 mem_blob_alloc(const void* data, size_t len)
@@ -1111,12 +1134,6 @@ corm_lock_remaining_ms(const corm_lock_token_t* token)
 
 /* ── Binary Result Set Codec ── */
 
-typedef struct {
-    uint8_t* buf;
-    size_t   len;
-    size_t   cap;
-} byte_writer_t;
-
 static bool
 bw_reserve(byte_writer_t* bw, size_t add)
 {
@@ -1190,12 +1207,6 @@ bw_bytes(byte_writer_t* bw, const void* src, size_t n)
     }
     return true;
 }
-
-typedef struct {
-    const uint8_t* buf;
-    size_t         len;
-    size_t         pos;
-} byte_reader_t;
 
 static bool
 br_u8(byte_reader_t* br, uint8_t* out)
@@ -1511,15 +1522,6 @@ result_decode(const uint8_t* data, size_t len, corm_result_t** out)
 }
 
 /* ── Canonical Query Hashing (SHA-256) & Table Versioning ── */
-
-typedef struct {
-    uint32_t state[8];
-    uint64_t bitlen;
-    uint8_t  data[64];
-    size_t   datalen;
-} corm_sha256_ctx_t;
-
-#define SHA256_ROTR(a, b) (((a) >> (b)) | ((a) << (32 - (b))))
 
 static void
 sha256_transform(corm_sha256_ctx_t* ctx, const uint8_t data[64])

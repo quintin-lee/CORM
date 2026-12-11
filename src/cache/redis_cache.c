@@ -6,6 +6,48 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef CORM_HAVE_REDIS
+#include <hiredis/hiredis.h>
+#ifdef CORM_HAVE_REDIS_SSL
+#include <hiredis/hiredis_ssl.h>
+#endif
+#include <sys/time.h>
+
+#define REDIS_POOL_MAX_CONNS 8
+
+typedef struct redis_conn {
+    redisContext* ctx;
+#ifdef CORM_HAVE_REDIS_SSL
+    redisSSLContext* ssl_ctx;
+#endif
+    struct redis_conn* next;
+} redis_conn_t;
+
+typedef struct {
+    pthread_mutex_t mu;
+    redis_conn_t*   idle_head;
+    int             idle_count;
+    corm_redis_cb_t cb;
+    char            host[256];
+    int             port;
+    char            user[128];
+    char            pass[128];
+    int             db_index;
+    bool            use_tls;
+    int             connect_timeout_ms;
+    int             io_timeout_ms;
+    char            key_prefix[64];
+    char            tls_ca_cert[256];
+    char            tls_cert[256];
+    char            tls_key[256];
+    char            tls_sni[256];
+} redis_cache_impl_t;
+
+#ifdef CORM_HAVE_REDIS_SSL
+static pthread_once_t g_redis_ssl_once = PTHREAD_ONCE_INIT;
+#endif
+#endif /* CORM_HAVE_REDIS */
+
 corm_err_t
 corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
 {
@@ -285,41 +327,6 @@ corm_redis_cb_on_failure(corm_redis_cb_t* cb, int64_t now_ms)
 }
 
 #ifdef CORM_HAVE_REDIS
-#include <hiredis/hiredis.h>
-#ifdef CORM_HAVE_REDIS_SSL
-#include <hiredis/hiredis_ssl.h>
-#endif
-#include <sys/time.h>
-
-#define REDIS_POOL_MAX_CONNS 8
-
-typedef struct redis_conn {
-    redisContext* ctx;
-#ifdef CORM_HAVE_REDIS_SSL
-    redisSSLContext* ssl_ctx;
-#endif
-    struct redis_conn* next;
-} redis_conn_t;
-
-typedef struct {
-    pthread_mutex_t mu;
-    redis_conn_t*   idle_head;
-    int             idle_count;
-    corm_redis_cb_t cb;
-    char            host[256];
-    int             port;
-    char            user[128];
-    char            pass[128];
-    int             db_index;
-    bool            use_tls;
-    int             connect_timeout_ms;
-    int             io_timeout_ms;
-    char            key_prefix[64];
-    char            tls_ca_cert[256];
-    char            tls_cert[256];
-    char            tls_key[256];
-    char            tls_sni[256];
-} redis_cache_impl_t;
 
 static const char*
 redis_classify_kv_kind(const char* key)
@@ -365,7 +372,6 @@ redis_conn_free(redis_conn_t* conn)
 }
 
 #ifdef CORM_HAVE_REDIS_SSL
-static pthread_once_t g_redis_ssl_once = PTHREAD_ONCE_INIT;
 static void
 redis_ssl_init_once(void)
 {

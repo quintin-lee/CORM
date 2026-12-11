@@ -4,7 +4,7 @@
     "src/backend/mysql.c": 2060,
     "src/backend/postgres.c": 1529,
     "src/backend/sqlite3.c": 1222,
-    "src/cache/cache.c": 2346,
+    "src/cache/cache.c": 2348,
     "src/corm.c": 1836,
     "src/query.c": 1842,
     "src/query_exec.c": 1302,
@@ -14,31 +14,19 @@
     "src/backend/mongodb.c": 2,
     "src/backend/mysql.c": 3,
     "src/backend/postgres.c": 1,
-    "src/cache/redis_cache.c": 1,
-    "src/corm.c": 3,
-    "src/internal/pool.c": 1,
     "tools/corm-gen/corm_gen.c": 6
   },
-  "late_include": {
-    "src/cache/redis_cache.c": 3
-  },
+  "late_include": {},
   "late_macro": {
     "src/backend/mongodb.c": 2,
     "src/backend/mysql.c": 1,
-    "src/builder.c": 1,
-    "src/cache/cache.c": 7,
-    "src/cache/redis_cache.c": 1,
-    "src/corm.c": 2,
-    "src/migrator.c": 1,
     "tools/corm-gen/corm_gen.c": 3
   },
   "late_type": {
     "src/backend/mongodb.c": 1,
     "src/backend/mysql.c": 4,
     "src/backend/postgres.c": 3,
-    "src/cache/cache.c": 7,
-    "src/cache/redis_cache.c": 2,
-    "src/corm.c": 2,
+    "src/corm.c": 1,
     "src/model_schema.c": 2,
     "src/query_exec.c": 4,
     "tools/corm-gen/corm_gen.c": 3

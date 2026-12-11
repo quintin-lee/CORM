@@ -10,6 +10,8 @@
 /* Maximum number of registered migrations */
 #define MAX_MIGRATIONS 1024
 
+#define CORM_MIGRATION_LOCK_ID 0x434F524D /* 'CORM' */
+
 struct corm_migrator {
     corm_t*          db;
     corm_migration_t migrations[MAX_MIGRATIONS];
@@ -129,8 +131,6 @@ corm_migrator_add(corm_migrator_t* m, corm_migration_t migration)
     m->count++;
     return CORM_OK;
 }
-
-#define CORM_MIGRATION_LOCK_ID 0x434F524D /* 'CORM' */
 
 static corm_err_t
 lock_migrations(corm_t* db)

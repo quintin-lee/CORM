@@ -4,13 +4,6 @@
 
 /* ── SQL builder: builds SQL strings from query state ── */
 
-/* Append a dialect-quoted identifier */
-static corm_err_t
-qident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name)
-{
-    return corm_append_quoted_ident(sql, bt, name);
-}
-
 #define SQL_TRY(expr)                                                                              \
     do {                                                                                           \
         corm_err_t _sb_err = (expr);                                                               \
@@ -18,6 +11,13 @@ qident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name)
             return _sb_err;                                                                        \
         }                                                                                          \
     } while (0)
+
+/* Append a dialect-quoted identifier */
+static corm_err_t
+qident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name)
+{
+    return corm_append_quoted_ident(sql, bt, name);
+}
 
 static bool
 is_ident_char_or_digit(char c)

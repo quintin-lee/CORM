@@ -6,6 +6,11 @@
 #include <string.h>
 #include <time.h>
 
+/* Thread-local seed for rand_r: rand() shares global state and is not
+ * required to be thread-safe; concurrent pool acquires from multiple
+ * threads must not race on the PRNG. */
+static _Thread_local unsigned int corm_jitter_seed = 0;
+
 /* EINTR-safe sleep: nanosleep may return early when a signal arrives;
  * resume with the remaining time instead of waking up early. */
 static void
@@ -15,11 +20,6 @@ corm_sleep_ns(struct timespec req)
     while (nanosleep(&rem, &rem) == -1 && errno == EINTR) {
     }
 }
-
-/* Thread-local seed for rand_r: rand() shares global state and is not
- * required to be thread-safe; concurrent pool acquires from multiple
- * threads must not race on the PRNG. */
-static _Thread_local unsigned int corm_jitter_seed = 0;
 
 /* Retry sleep with random jitter (50% of base_ns) to avoid thundering herd */
 static void
