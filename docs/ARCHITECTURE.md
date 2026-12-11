@@ -40,32 +40,20 @@ corm/
 │   ├── arena_query.h           # Arena-backed query wrapper
 │   └── arena_result.h          # Arena-backed result wrapper
 ├── src/
-│   ├── corm.c                  # Core: DSN parsing, open/close/tx/exec/raw/raw_params
-│   ├── model.c                 # Model registry, field value mapping
-│   ├── query.c                 # Query builder state management
-│   ├── query_exec.c            # Query execution, relation preloading, aggregates
-│   ├── query_batch.c           # Batch operations (corm_create_batch, update_batch, delete_batch)
-│   ├── builder.c               # SQL generation, quote-aware placeholder parser, expr_where handling
-│   ├── expression.c            # Expression tree visitor-based SQL rendering + param binding
-│   ├── dialect.c               # Backend-specific SQL fragments
-│   ├── migration.c             # Auto-migration (CREATE TABLE & INDEX)
-│   ├── migrator.c              # Schema migrations with advisory locking
-│   ├── result.c                # Result set management, contiguous block alloc, refcount lock
-│   ├── async.c                 # Async future worker thread implementation
-│   ├── model_schema.c          # JSON/proto/OpenAPI model serialization
+│   ├── core/                   # Core entry, tx, error, result, datetime
+│   ├── model/                  # Model registry & JSON/proto/OpenAPI schema
+│   ├── query/                  # Query builder, validate/exec/preload/batch, dialect & expr AST
+│   ├── migration/              # Auto-migration & versioned migrator
+│   ├── runtime/                # Connection pool, prepared stmt cache, async worker
+│   ├── backend/                # Database drivers (sqlite3/, mysql/, postgres/, mongodb/)
+│   ├── cache/                  # Pluggable cache providers (memory LRU & Redis)
 │   ├── memory/                 # Experimental allocators (not in libcorm; test_arena only)
 │   │   ├── arena.c             # Bump-pointer arena (O(1) reset)
 │   │   ├── pool_alloc.c        # Fixed-size object pool (corm_objpool)
 │   │   ├── slab.c              # Multi-size-class slab allocator (16B–8KB)
 │   │   ├── arena_query.c       # Arena-backed corm_query_t wrapper
 │   │   └── arena_result.c      # Arena-backed corm_result_t wrapper
-│   └── internal/               # Private implementation details
-│       ├── corm_internal.h     # struct corm definition, registry type
-│       ├── strbuf.h            # Dynamic string buffer
-│       ├── hash.h              # String-keyed hash table (djb2 + dynamic rehash)
-│       ├── pool.h / pool.c     # Connection pool internals
-│       ├── stmt_cache.h / c    # O(1) hash + LRU prepared statement cache
-│       └── async.h             # corm_future_t internal state
+│   └── internal/               # Private internal headers (corm_internal.h, pool.h, hash.h, ...)
 ├── tools/corm-gen/             # Code generator CLI
 │   └── corm_gen.c              # SQL/SQLite → CORM model file generator
 ├── benchmark/                  # Performance benchmark suite
@@ -257,7 +245,7 @@ typedef struct corm_backend {
 } corm_backend_t;
 ```
 
-**Registration**: Each backend file defines a static `corm_backend_t` instance and registers it via `__attribute__((constructor))`. For environments without constructors, `corm_init()` (`src/corm.c:1612`) registers every compiled-in backend. The individual `corm_register_<backend>_backend()` functions are internal symbols, not declared in the public headers.
+**Registration**: Each backend file defines a static `corm_backend_t` instance and registers it via `__attribute__((constructor))`. For environments without constructors, `corm_init()` (`src/core/corm.c`) registers every compiled-in backend. The individual `corm_register_<backend>_backend()` functions are internal symbols, not declared in the public headers.
 
 **Stub backends**: When a backend library is not found at build time, stub implementations with NULL function pointers are compiled in. `corm_open_with_config()` checks `db->backend->open != NULL` before calling.
 

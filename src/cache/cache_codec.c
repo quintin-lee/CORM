@@ -1,5 +1,5 @@
 #include "corm/cache.h"
-#include "../internal/corm_internal.h"
+#include "internal/corm_internal.h"
 #include "cache_internal.h"
 
 #include <limits.h>

@@ -1,4 +1,4 @@
-#include "../internal/corm_internal.h"
+#include "internal/corm_internal.h"
 #include "corm/corm_pub.h"
 #include <pthread.h>
 #include <stdlib.h>

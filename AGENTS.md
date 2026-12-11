@@ -104,9 +104,14 @@
 
 ```
 include/corm/       # 公共头文件（模块化）
-src/                # 核心实现
+src/core/           # 核心入口、事务、错误、结果集、日期时间
+src/query/          # 查询构建、校验、执行、预加载、批量、SQL 拼接与表达式
+src/model/          # 模型注册、字段映射与 Schema 序列化
+src/migration/      # 自动建表与版本化迁移管理
+src/runtime/        # 连接池、预处理语句缓存与异步执行器
 src/backend/        # 数据库驱动（sqlite3/mysql/postgres/mongodb）
-src/internal/       # 内部实现（pool/stmt_cache/hash/async）
+src/cache/          # 缓存层（内存 LRU & Redis）
+src/internal/       # 纯内部私有头文件（corm_internal.h/pool.h/hash.h 等）
 src/memory/         # 实验性分配器（不在 libcorm 中）
 tests/              # CTest 测试套件
 benchmark/          # 性能基准

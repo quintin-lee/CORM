@@ -63,27 +63,13 @@ corm/
 │   ├── slab.h                  # Multi-size-class slab allocator (experimental)
 │   └── strbuf.h                # Dynamic string buffer (internal, exposed for extensions)
 ├── src/                        # Implementation
-│   ├── corm.c                  # Core: DSN parsing, open/close/tx/exec/raw/raw_params
-│   ├── model.c                 # Model registry & field value helpers
-│   ├── query.c                 # Query builder state management
-│   ├── query_exec.c            # Query execution, relation preloading, aggregates
-│   ├── query_batch.c           # Batch operations (corm_create_batch, update_batch, delete_batch)
-│   ├── builder.c               # SQL generation, quote-aware placeholder scanner
-│   ├── expression.c            # Expression tree SQL rendering + param binding
-│   ├── dialect.c               # Backend-specific SQL fragments
-│   ├── migration.c             # Auto-migration (CREATE TABLE & INDEX)
-│   ├── migrator.c              # Schema migrations with advisory locking
-│   ├── result.c                # Result set single-block memory management
-│   ├── async.c                 # Async future worker thread implementation
-│   ├── model_schema.c          # JSON/proto/OpenAPI model serialization
-│   ├── internal/               # Internal implementation details
-│   │   ├── corm_internal.h     # struct corm definition, registry type
-│   │   ├── strbuf.h            # Dynamic string buffer
-│   │   ├── hash.h              # String-keyed hash table (djb2 + dynamic rehash)
-│   │   ├── pool.h / pool.c     # Connection pool internals
-│   │   ├── stmt_cache.h / c    # O(1) hash + LRU prepared statement cache
-│   │   ├── async.h             # Async future internal state
-│   │   └── ...
+│   ├── core/                   # Core entry, tx, error, result, datetime
+│   ├── model/                  # Model registry & JSON/proto/OpenAPI schema
+│   ├── query/                  # Query builder, validate/exec/preload/batch, dialect & expr AST
+│   ├── migration/              # Auto-migration & versioned migrator
+│   ├── runtime/                # Connection pool, prepared stmt cache, async worker
+│   ├── cache/                  # Pluggable cache providers (in-memory LRU & Redis)
+│   ├── internal/               # Private internal headers (corm_internal.h, pool.h, hash.h, ...)
 │   ├── memory/                 # Experimental allocators (not in libcorm; test_arena only)
 │   │   ├── arena.c             # Bump-pointer arena allocator
 │   │   ├── pool_alloc.c        # Fixed-size object pool (corm_objpool)
@@ -631,7 +617,7 @@ fprintf(stderr, "code=0x%04X msg=%s sql=%s backend=%d\n",
 | `CORM_JSONB` | TEXT | JSON | JSONB | BSON string (UTF-8) |
 
 > [!NOTE]
-> SQL mappings come from `corm_dialect_type_name_str()` (`src/dialect.c:78`); MongoDB mappings come from the BSON helpers (`src/backend/mongodb/mongodb.c` and `src/backend/mongodb/mongodb_crud.c`) and do not use SQL DDL. `CORM_INT64` with `CORM_FLAG_AUTOINC` is `BIGSERIAL` on PostgreSQL. On read, the backend infers the value type: `CORM_BOOL` returns as `CORM_INT64` on SQLite/MySQL, and JSON/JSONB returns as `CORM_JSON` (PostgreSQL/MySQL) or `CORM_TEXT` (SQLite). In MongoDB, JSON/JSONB is stored as a UTF-8 string, not a BSON document.
+> SQL mappings come from `corm_dialect_type_name_str()` (`src/query/dialect.c`); MongoDB mappings come from the BSON helpers (`src/backend/mongodb/mongodb.c` and `src/backend/mongodb/mongodb_crud.c`) and do not use SQL DDL. `CORM_INT64` with `CORM_FLAG_AUTOINC` is `BIGSERIAL` on PostgreSQL. On read, the backend infers the value type: `CORM_BOOL` returns as `CORM_INT64` on SQLite/MySQL, and JSON/JSONB returns as `CORM_JSON` (PostgreSQL/MySQL) or `CORM_TEXT` (SQLite). In MongoDB, JSON/JSONB is stored as a UTF-8 string, not a BSON document.
 
 ## Soft Delete
 

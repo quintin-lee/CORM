@@ -218,21 +218,26 @@ endif()
 
 # ── Sources ──
 set(CORM_SOURCES
-    src/corm.c
-    src/corm_tx.c
-    src/corm_error.c
-    src/model.c
-    src/query.c
-    src/query_validate.c
-    src/query_exec.c
-    src/query_preload.c
-    src/query_batch.c
-    src/result.c
-    src/migration.c
-    src/builder.c
-    src/dialect.c
-    src/datetime.c
-    src/migrator.c
+    src/core/corm.c
+    src/core/corm_tx.c
+    src/core/corm_error.c
+    src/core/result.c
+    src/core/datetime.c
+    src/model/model.c
+    src/model/model_schema.c
+    src/query/query.c
+    src/query/query_validate.c
+    src/query/query_exec.c
+    src/query/query_preload.c
+    src/query/query_batch.c
+    src/query/builder.c
+    src/query/dialect.c
+    src/query/expression.c
+    src/migration/migration.c
+    src/migration/migrator.c
+    src/runtime/pool.c
+    src/runtime/stmt_cache.c
+    src/runtime/async.c
     src/backend/backend.c
     src/backend/sqlite3/sqlite3.c
     src/backend/mysql/mysql.c
@@ -248,11 +253,6 @@ set(CORM_SOURCES
     src/cache/cache_mem.c
     src/cache/cache_codec.c
     src/cache/redis_cache.c
-    src/internal/stmt_cache.c
-    src/internal/pool.c
-    src/expression.c
-    src/model_schema.c
-    src/async.c
 )
 
 # ── clang-tidy static analysis ──
@@ -602,17 +602,17 @@ if(CORM_ENABLE_BENCHMARKS)
 
     # Fuzzer targets (compiled with -fsanitize=fuzzer)
     if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
-        add_executable(fuzz_builder fuzzers/fuzz_builder.c src/builder.c)
+        add_executable(fuzz_builder fuzzers/fuzz_builder.c src/query/builder.c)
         target_link_libraries(fuzz_builder corm ${CORM_EXTRA_LIBS})
-        target_include_directories(fuzz_builder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_include_directories(fuzz_builder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
         set_target_properties(fuzz_builder PROPERTIES
             COMPILE_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
             LINK_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
             EXCLUDE_FROM_ALL TRUE
         )
 
-        add_executable(fuzz_dialect fuzzers/fuzz_dialect.c src/dialect.c)
-        target_include_directories(fuzz_dialect PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        add_executable(fuzz_dialect fuzzers/fuzz_dialect.c src/query/dialect.c)
+        target_include_directories(fuzz_dialect PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
         target_link_libraries(fuzz_dialect corm)
         set_target_properties(fuzz_dialect PROPERTIES
             COMPILE_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"

@@ -1,5 +1,5 @@
 #include "internal/pool.h"
-#include "corm_internal.h"
+#include "internal/corm_internal.h"
 #include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
