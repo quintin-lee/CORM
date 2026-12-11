@@ -142,6 +142,7 @@ bool corm_is_valid_set_expr(const char* s);
 
 corm_err_t  corm_update_internal(corm_query_t* q, int* affected, void* record);
 corm_err_t  corm_delete_internal(corm_query_t* q, int* affected, void* record);
+corm_err_t  corm_preload_execute_relation(corm_query_t* q, corm_result_t* result);
 void        corm_query_free_structured_fields(corm_query_t* q);
 const char* corm_find_next_placeholder(const char* text, corm_backend_type_t bt);
 

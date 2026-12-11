@@ -223,7 +223,9 @@ set(CORM_SOURCES
     src/corm_error.c
     src/model.c
     src/query.c
+    src/query_validate.c
     src/query_exec.c
+    src/query_preload.c
     src/query_batch.c
     src/result.c
     src/migration.c
