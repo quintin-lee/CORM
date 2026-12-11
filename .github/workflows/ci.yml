@@ -534,9 +534,11 @@ jobs:
           # CORM_SOAK_DSN). A pooled in-memory DB gives each connection a
           # separate empty database, so the setup-created table is absent on
           # other connections and ops spuriously fail.
+          # ASan's 256 MB quarantine + FakeStack grow RSS significantly during
+          # short bursts, so RSS delta gating is enforced on the non-ASan build
+          # below while this step verifies LSan (detect_leaks=1) cleanly.
           ./build-san/test_arena
-          CORM_SOAK_DURATION_SEC=5 CORM_SOAK_OPS=0 \
-            CORM_SOAK_MAX_RSS_DELTA_KB=1024 ./build-san/test_soak
+          CORM_SOAK_DURATION_SEC=5 CORM_SOAK_OPS=0 ./build-san/test_soak
 
       - name: Configure CMake (with MySQL, PostgreSQL, MongoDB & Redis)
         run: >
@@ -581,6 +583,8 @@ jobs:
             fi
             "./build/$bin"
           done
+          CORM_SOAK_DURATION_SEC=5 CORM_SOAK_OPS=0 \
+            CORM_SOAK_MAX_RSS_DELTA_KB=1024 ./build/test_soak
           for dsn in \
             "mysql://root:testpassword@127.0.0.1:3306/corm_test" \
             "postgres://postgres:testpassword@127.0.0.1:5432/postgres" \
