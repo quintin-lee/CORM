@@ -138,6 +138,12 @@ corm_result_release(corm_result_t* r)
     }
     bool last;
     pthread_mutex_lock(&r->refcount_lock);
+    if (r->refcount <= 0) {
+        /* Defensive: a concurrent double release must not underflow and free
+         * the same result twice. Sequential release-after-free is still UB. */
+        pthread_mutex_unlock(&r->refcount_lock);
+        return;
+    }
     r->refcount--;
     last = (r->refcount <= 0);
     pthread_mutex_unlock(&r->refcount_lock);
@@ -357,6 +363,21 @@ corm_result_string(corm_result_t* r, int row, int col)
         return NULL;
     }
     return v->v.s;
+}
+
+char*
+corm_result_string_dup(corm_result_t* r, int row, int col)
+{
+    const char* s = corm_result_string(r, row, col);
+    if (!s) {
+        return NULL;
+    }
+    size_t len = strlen(s) + 1;
+    char*  out = (char*)corm_malloc(len);
+    if (out) {
+        memcpy(out, s, len);
+    }
+    return out;
 }
 
 char*

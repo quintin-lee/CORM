@@ -235,6 +235,33 @@ test_close_ptr_idempotent(void)
 }
 
 static void
+test_result_string_dup(void)
+{
+    TEST("corm_result_string_dup survives result release");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT 'hello' AS v", &r) == CORM_OK);
+    assert(r != NULL);
+
+    char* copy = corm_result_string_dup(r, 0, 0);
+    assert(copy != NULL);
+    assert(strcmp(copy, "hello") == 0);
+
+    /* 越界访问返回 NULL */
+    assert(corm_result_string_dup(r, 9, 9) == NULL);
+
+    corm_result_release(r);
+
+    /* 原 result 已释放，副本仍然有效 */
+    assert(strcmp(copy, "hello") == 0);
+    corm_free(copy);
+    corm_close(db);
+    PASS();
+}
+
+static void
 test_close_reentry_guard(void)
 {
     TEST("corm_close refuses re-entry while closing");
@@ -698,6 +725,7 @@ main(void)
     test_custom_allocator();
     test_custom_allocator_backend();
     test_close_ptr_idempotent();
+    test_result_string_dup();
     test_close_reentry_guard();
     test_tx_nested_transaction();
     test_tx_nested_rollback();
