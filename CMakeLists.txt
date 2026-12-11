@@ -658,23 +658,16 @@ if(CORM_ENABLE_BENCHMARKS)
 
     # Fuzzer targets (compiled with -fsanitize=fuzzer)
     if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
-        add_executable(fuzz_builder fuzzers/fuzz_builder.c)
-        target_link_libraries(fuzz_builder corm ${CORM_EXTRA_LIBS} pthread)
-        target_include_directories(fuzz_builder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-        set_target_properties(fuzz_builder PROPERTIES
-            COMPILE_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
-            LINK_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
-            EXCLUDE_FROM_ALL TRUE
-        )
-
-        add_executable(fuzz_dialect fuzzers/fuzz_dialect.c)
-        target_include_directories(fuzz_dialect PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-        target_link_libraries(fuzz_dialect corm ${CORM_EXTRA_LIBS} pthread)
-        set_target_properties(fuzz_dialect PROPERTIES
-            COMPILE_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
-            LINK_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
-            EXCLUDE_FROM_ALL TRUE
-        )
+        foreach(_fuzz fuzz_builder fuzz_dialect fuzz_validate fuzz_cache_codec fuzz_dsn)
+            add_executable(${_fuzz} fuzzers/${_fuzz}.c)
+            target_include_directories(${_fuzz} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+            target_link_libraries(${_fuzz} corm ${CORM_EXTRA_LIBS} pthread)
+            set_target_properties(${_fuzz} PROPERTIES
+                COMPILE_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
+                LINK_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer"
+                EXCLUDE_FROM_ALL TRUE
+            )
+        endforeach()
     endif()
 endif()
 

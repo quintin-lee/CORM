@@ -239,7 +239,7 @@ jobs:
             -DCORM_BUILD_TESTS=OFF \
             -DCORM_BUILD_EXAMPLES=OFF \
             -DCORM_ENABLE_BENCHMARKS=ON
-          cmake --build build-fuzz --target fuzz_builder fuzz_dialect --parallel $(nproc)
+          cmake --build build-fuzz --target fuzz_builder fuzz_dialect fuzz_validate fuzz_cache_codec fuzz_dsn --parallel $(nproc)
 
       - name: Run fuzzers
         env:
@@ -248,6 +248,9 @@ jobs:
           mkdir -p fuzz-artifacts
           ./build-fuzz/fuzz_dialect -max_total_time="$FUZZ_SEC" -rss_limit_mb=2048 -artifact_prefix=fuzz-artifacts/
           ./build-fuzz/fuzz_builder -max_total_time="$FUZZ_SEC" -rss_limit_mb=2048 -artifact_prefix=fuzz-artifacts/
+          ./build-fuzz/fuzz_validate -max_total_time="$FUZZ_SEC" -rss_limit_mb=2048 -artifact_prefix=fuzz-artifacts/
+          ./build-fuzz/fuzz_cache_codec -max_total_time="$FUZZ_SEC" -rss_limit_mb=2048 -artifact_prefix=fuzz-artifacts/
+          ./build-fuzz/fuzz_dsn -max_total_time="$FUZZ_SEC" -rss_limit_mb=2048 -artifact_prefix=fuzz-artifacts/
 
       - name: Upload crash artifacts on failure
         if: failure()
