@@ -286,6 +286,41 @@ test_field_null_and_uninit_struct(void)
     PASS();
 }
 
+static void
+test_table_name_length_limit(void)
+{
+    TEST("model table names are bounded");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    typedef struct {
+        int id;
+    } long_name_row_t;
+
+    corm_field_t field = {
+        .name = "id",
+        .type = CORM_INT,
+        .offset = offsetof(long_name_row_t, id),
+        .size = sizeof(int),
+    };
+
+    char name[CORM_MAX_TABLE_NAME_LEN + 2];
+    memset(name, 'a', sizeof(name) - 1);
+    name[sizeof(name) - 1] = '\0';
+
+    corm_model_t model = {
+        .table_name = name,
+        .struct_size = sizeof(long_name_row_t),
+        .fields = &field,
+        .field_count = 1,
+    };
+
+    assert(corm_register_model(db, &model) == CORM_ERR_BOUNDS);
+
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -299,6 +334,7 @@ main(void)
     test_model_associations();
     test_validate_model();
     test_field_null_and_uninit_struct();
+    test_table_name_length_limit();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
