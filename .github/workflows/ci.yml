@@ -627,3 +627,55 @@ jobs:
       - name: Run tests
         working-directory: build
         run: ctest --output-on-failure --timeout 60
+
+  coverage:
+    name: Code Coverage (GCC + gcovr)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake gcc libsqlite3-dev gcovr
+
+      - name: Configure & Build with coverage instrumentation
+        run: >
+          cmake -B build-cov
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_C_FLAGS="--coverage -O0 -g"
+          -DCMAKE_EXE_LINKER_FLAGS="--coverage"
+          -DCORM_WITH_SQLITE3=ON
+          -DCORM_WITH_MYSQL=OFF
+          -DCORM_WITH_POSTGRES=OFF
+          -DCORM_WITH_MONGODB=OFF
+          -DCORM_WITH_ORACLE=OFF
+          -DCORM_WITH_REDIS=OFF
+          -DCORM_BUILD_TESTS=ON
+          -DCORM_BUILD_EXAMPLES=OFF &&
+          cmake --build build-cov --parallel $(nproc)
+
+      - name: Run CTest suite
+        working-directory: build-cov
+        run: ctest --output-on-failure --timeout 120
+
+      - name: Generate coverage report & enforce gate
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if grep -q -- '--gcov-ignore-parse-errors' <<<"$(gcovr --help 2>&1)"; then
+            EXTRA_ARGS+=(--gcov-ignore-parse-errors=negative_hits.warn_once_per_file)
+          fi
+          {
+            echo "### Code Coverage Summary (SQLite3 / Core Suite)"
+            echo '```text'
+            gcovr -r . build-cov \
+              --filter 'src/' --filter 'tools/corm-gen/' \
+              -j 1 "${EXTRA_ARGS[@]}" \
+              --txt-summary \
+              --fail-under-line 75 \
+              --fail-under-function 94 | tee /tmp/corm-cov-summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/corm-cov-summary.txt
