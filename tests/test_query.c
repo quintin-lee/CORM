@@ -690,6 +690,87 @@ test_prod13_query_builder_and_conversions(void)
     PASS();
 }
 
+static void
+test_row_level_locking(void)
+{
+    TEST("row-level locking (FOR UPDATE / FOR SHARE / NOWAIT / SKIP LOCKED)");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+
+    /* PostgreSQL: all 6 lock modes */
+    struct {
+        corm_lock_mode_t mode;
+        const char*      suffix;
+    } cases[] = {
+        {CORM_LOCK_UPDATE,             " FOR UPDATE"            },
+        {CORM_LOCK_UPDATE_NOWAIT,      " FOR UPDATE NOWAIT"     },
+        {CORM_LOCK_UPDATE_SKIP_LOCKED, " FOR UPDATE SKIP LOCKED"},
+        {CORM_LOCK_SHARE,              " FOR SHARE"             },
+        {CORM_LOCK_SHARE_NOWAIT,       " FOR SHARE NOWAIT"      },
+        {CORM_LOCK_SHARE_SKIP_LOCKED,  " FOR SHARE SKIP LOCKED" },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        corm_query_reset(q);
+        corm_query_limit(q, 5);
+        corm_query_lock(q, cases[i].mode);
+        corm_strbuf_clear(&sql);
+        assert(corm_build_sql(q, &sql, CORM_BACKEND_POSTGRES) == CORM_OK);
+        assert(strstr(corm_strbuf_cstr(&sql), cases[i].suffix) != NULL);
+
+        corm_strbuf_clear(&sql);
+        assert(corm_build_sql(q, &sql, CORM_BACKEND_MYSQL) == CORM_OK);
+        assert(strstr(corm_strbuf_cstr(&sql), cases[i].suffix) != NULL);
+    }
+
+    /* Oracle: UPDATE variants OK, SHARE variants fail-closed */
+    corm_query_reset(q);
+    corm_query_lock(q, CORM_LOCK_UPDATE_SKIP_LOCKED);
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_ORACLE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), " FOR UPDATE SKIP LOCKED") != NULL);
+
+    corm_query_reset(q);
+    corm_query_lock(q, CORM_LOCK_SHARE);
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_ORACLE) == CORM_ERR_UNSUPPORTED);
+
+    /* SQLite & MongoDB: fail-closed with CORM_ERR_UNSUPPORTED */
+    corm_query_reset(q);
+    corm_query_lock(q, CORM_LOCK_UPDATE);
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_ERR_UNSUPPORTED);
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_MONGODB) == CORM_ERR_UNSUPPORTED);
+
+    /* Non-SELECT op with lock fails closed */
+    corm_query_reset(q);
+    corm_query_op(q, CORM_OP_DELETE);
+    corm_query_lock(q, CORM_LOCK_UPDATE);
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_POSTGRES) == CORM_ERR_TYPE);
+
+    /* Invalid enum fails closed */
+    corm_query_reset(q);
+    corm_query_lock(q, (corm_lock_mode_t)99);
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_POSTGRES) == CORM_ERR_TYPE);
+
+    /* Reset clears lock_mode */
+    corm_query_reset(q);
+    assert(q->lock_mode == CORM_LOCK_NONE);
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+
+    corm_strbuf_free(&sql);
+    corm_query_free(q);
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -713,6 +794,7 @@ main(void)
     test_expr_ownership_and_column_copy();
     test_where_params();
     test_prod13_query_builder_and_conversions();
+    test_row_level_locking();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

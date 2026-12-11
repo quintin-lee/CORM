@@ -37,23 +37,35 @@ typedef struct corm_order_item {
     bool  desc;
 } corm_order_item_t;
 
+/** Row-level locking mode for SELECT queries (FOR UPDATE / FOR SHARE). */
+typedef enum {
+    CORM_LOCK_NONE = 0,           /**< No row-level lock clause */
+    CORM_LOCK_UPDATE,             /**< FOR UPDATE */
+    CORM_LOCK_UPDATE_NOWAIT,      /**< FOR UPDATE NOWAIT */
+    CORM_LOCK_UPDATE_SKIP_LOCKED, /**< FOR UPDATE SKIP LOCKED */
+    CORM_LOCK_SHARE,              /**< FOR SHARE */
+    CORM_LOCK_SHARE_NOWAIT,       /**< FOR SHARE NOWAIT */
+    CORM_LOCK_SHARE_SKIP_LOCKED   /**< FOR SHARE SKIP LOCKED */
+} corm_lock_mode_t;
+
 /** Fluent query builder state. Created by corm_query_new(), freed by
  * corm_query_free(). All builder methods return the same pointer for chaining.
  */
 struct corm_query {
-    struct corm*    db;                   /**< Database connection */
-    corm_model_t*   model;                /**< Target ORM model */
-    corm_query_op_t op;                   /**< Current operation type */
+    struct corm*    db;                      /**< Database connection */
+    corm_model_t*   model;                   /**< Target ORM model */
+    corm_query_op_t op;                      /**< Current operation type */
     corm_strbuf_t   select_cols, where, order, group, having, joins,
-        set_clause;                       /**< SQL clause buffers */
-    corm_expr_t*  expr_where;             /**< Expression-tree WHERE (overrides where string) */
-    corm_value_t* params;                 /**< Bound parameter values (deep-copied on bind) */
-    int           param_count, param_cap; /**< Number of bound params / allocated capacity */
-    int           limit, offset;          /**< LIMIT and OFFSET values (0 = none) */
-    bool          unscoped;               /**< Skip soft-delete WHERE clause when true */
-    bool          distinct;               /**< Enable DISTINCT for SELECT queries */
-    bool          no_cache;               /**< Bypass query cache for this query when true */
-    char          preload_rel[64];        /**< Target relation table name for eager preloading */
+        set_clause;                          /**< SQL clause buffers */
+    corm_expr_t*     expr_where;             /**< Expression-tree WHERE (overrides where string) */
+    corm_value_t*    params;                 /**< Bound parameter values (deep-copied on bind) */
+    int              param_count, param_cap; /**< Number of bound params / allocated capacity */
+    int              limit, offset;          /**< LIMIT and OFFSET values (0 = none) */
+    bool             unscoped;               /**< Skip soft-delete WHERE clause when true */
+    bool             distinct;               /**< Enable DISTINCT for SELECT queries */
+    bool             no_cache;               /**< Bypass query cache for this query when true */
+    corm_lock_mode_t lock_mode;              /**< Row-level lock mode for SELECT (default NONE) */
+    char             preload_rel[64];        /**< Target relation table name for eager preloading */
 
     /* ── Structured metadata for non-SQL backends ── */
     corm_set_item_t*   set_items;
@@ -91,6 +103,10 @@ extern corm_query_t* corm_query_unscoped(corm_query_t* q);
 
 /** Bypass attached read cache for this query. */
 extern corm_query_t* corm_query_no_cache(corm_query_t* q);
+
+/** Set row-level lock mode (FOR UPDATE / FOR SHARE / NOWAIT / SKIP LOCKED).
+ *  Locking queries automatically bypass the read cache. */
+extern corm_query_t* corm_query_lock(corm_query_t* q, corm_lock_mode_t mode);
 
 /** Create a new query builder for the given model and database. */
 extern corm_query_t* corm_query_new(struct corm* db, corm_model_t* model);

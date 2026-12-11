@@ -573,6 +573,9 @@ corm_mongo_find_query(corm_t* db, const struct corm_query* q, struct corm_result
     if (!mc || !mc->client || !q || !q->model || !out) {
         return CORM_ERR_NULL;
     }
+    if (q->lock_mode != CORM_LOCK_NONE) {
+        return CORM_ERR_UNSUPPORTED;
+    }
     if (!corm_is_simple_identifier(q->model->table_name)) {
         return CORM_ERR_TYPE;
     }

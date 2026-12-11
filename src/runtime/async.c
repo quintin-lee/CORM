@@ -369,6 +369,8 @@ async_clone_query(corm_future_t* f, const corm_query_t* src)
     qc->offset = src->offset;
     qc->unscoped = src->unscoped;
     qc->distinct = src->distinct;
+    qc->no_cache = src->no_cache;
+    qc->lock_mode = src->lock_mode;
     qc->build_err = src->build_err;
     qc->expr_bound_count = src->expr_bound_count;
     memcpy(qc->preload_rel, src->preload_rel, sizeof(qc->preload_rel));

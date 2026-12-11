@@ -300,6 +300,7 @@ corm_query_reset(corm_query_t* q)
     q->distinct = false;
     q->unscoped = false;
     q->no_cache = false;
+    q->lock_mode = CORM_LOCK_NONE;
     q->preload_rel[0] = '\0';
     for (int i = 0; i < q->param_count; i++) {
         corm_param_free(&q->params[i]);
@@ -772,6 +773,20 @@ corm_query_no_cache(corm_query_t* q)
         return NULL;
     }
     q->no_cache = true;
+    return q;
+}
+
+corm_query_t*
+corm_query_lock(corm_query_t* q, corm_lock_mode_t mode)
+{
+    if (!q) {
+        return NULL;
+    }
+    if (mode < CORM_LOCK_NONE || mode > CORM_LOCK_SHARE_SKIP_LOCKED) {
+        query_set_err(q, CORM_ERR_TYPE);
+        return q;
+    }
+    q->lock_mode = mode;
     return q;
 }
 

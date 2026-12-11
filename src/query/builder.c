@@ -314,6 +314,37 @@ build_where_clause(corm_query_t*       q,
     return CORM_OK;
 }
 
+static corm_err_t
+append_lock_clause(corm_strbuf_t* sql, corm_backend_type_t bt, corm_lock_mode_t mode)
+{
+    if (mode == CORM_LOCK_NONE) {
+        return CORM_OK;
+    }
+    if (bt == CORM_BACKEND_SQLITE || bt == CORM_BACKEND_MONGODB) {
+        return CORM_ERR_UNSUPPORTED;
+    }
+    if (bt == CORM_BACKEND_ORACLE && (mode == CORM_LOCK_SHARE || mode == CORM_LOCK_SHARE_NOWAIT ||
+                                      mode == CORM_LOCK_SHARE_SKIP_LOCKED)) {
+        return CORM_ERR_UNSUPPORTED;
+    }
+    switch (mode) {
+    case CORM_LOCK_UPDATE:
+        return corm_strbuf_append(sql, " FOR UPDATE");
+    case CORM_LOCK_UPDATE_NOWAIT:
+        return corm_strbuf_append(sql, " FOR UPDATE NOWAIT");
+    case CORM_LOCK_UPDATE_SKIP_LOCKED:
+        return corm_strbuf_append(sql, " FOR UPDATE SKIP LOCKED");
+    case CORM_LOCK_SHARE:
+        return corm_strbuf_append(sql, " FOR SHARE");
+    case CORM_LOCK_SHARE_NOWAIT:
+        return corm_strbuf_append(sql, " FOR SHARE NOWAIT");
+    case CORM_LOCK_SHARE_SKIP_LOCKED:
+        return corm_strbuf_append(sql, " FOR SHARE SKIP LOCKED");
+    default:
+        return CORM_ERR_TYPE;
+    }
+}
+
 /* ── SELECT SQL builder ── */
 
 static corm_err_t
@@ -376,6 +407,7 @@ build_select_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             SQL_TRY(corm_strbuf_appendf(sql, " LIMIT -1 OFFSET %d", q->offset));
         }
     }
+    SQL_TRY(append_lock_clause(sql, bt, q->lock_mode));
     return CORM_OK;
 }
 
@@ -725,6 +757,9 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
     }
     if (q->build_err != CORM_OK) {
         return q->build_err;
+    }
+    if (q->lock_mode != CORM_LOCK_NONE && q->op != CORM_OP_SELECT) {
+        return CORM_ERR_TYPE;
     }
     corm_err_t err;
     switch (q->op) {
