@@ -1,7 +1,8 @@
 /* test_soak.c — multi-backend continuous soak test for CORM
  *
  * Purpose: Validates long-term stability (RSS, FD count, DB connection count,
- * and clean connection release) across SQLite3, MySQL, PostgreSQL, and MongoDB.
+ * and clean connection release) across SQLite3, MySQL, PostgreSQL, MongoDB,
+ * and Oracle.
  *
  * Environment knobs:
  *   CORM_SOAK_DSN            — Target DSN (default: temp WAL SQLite DB)
@@ -120,6 +121,7 @@ typedef enum {
     SOAK_MYSQL,
     SOAK_POSTGRES,
     SOAK_MONGODB,
+    SOAK_ORACLE,
 } soak_backend_kind_t;
 
 static soak_backend_kind_t
@@ -133,6 +135,9 @@ detect_backend(const char* dsn)
     }
     if (strncmp(dsn, "mongodb://", 10) == 0 || strncmp(dsn, "mongodb+srv://", 14) == 0) {
         return SOAK_MONGODB;
+    }
+    if (strncmp(dsn, "oracle://", 9) == 0 || strncmp(dsn, "oci://", 6) == 0) {
+        return SOAK_ORACLE;
     }
     return SOAK_SQLITE;
 }
@@ -581,11 +586,20 @@ main(void)
         }
     }
 
-    /* Drop table on external servers to keep instances tidy. */
+    /* Drop table on external servers to keep instances tidy. Oracle has no
+     * "DROP TABLE IF EXISTS" before 23ai, so use a PL/SQL block that ignores
+     * ORA-00942 (table does not exist). */
     if (kind != SOAK_SQLITE && kind != SOAK_MONGODB) {
         corm_t* clean = NULL;
         if (corm_pool_acquire(pool, &clean) == CORM_OK && clean) {
-            (void)corm_exec(clean, "DROP TABLE IF EXISTS corm_soak_items");
+            if (kind == SOAK_ORACLE) {
+                (void)corm_exec(clean,
+                                "BEGIN EXECUTE IMMEDIATE 'DROP TABLE corm_soak_items'; "
+                                "EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; "
+                                "END IF; END;");
+            } else {
+                (void)corm_exec(clean, "DROP TABLE IF EXISTS corm_soak_items");
+            }
             corm_pool_release(pool, clean);
         }
     }

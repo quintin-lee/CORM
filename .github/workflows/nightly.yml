@@ -41,6 +41,10 @@ jobs:
             dsn: 'mongodb://127.0.0.1:27017/corm_test'
             cmake_flags: '-DCORM_WITH_SQLITE3=ON -DCORM_WITH_MYSQL=OFF -DCORM_WITH_POSTGRES=OFF -DCORM_WITH_MONGODB=ON -DCORM_WITH_REDIS=OFF'
             apt_pkgs: 'libsqlite3-dev libmongoc-dev libbson-dev'
+          - backend: oracle
+            dsn: 'oracle://system:TestSoak123@127.0.0.1:1521/FREEPDB1'
+            cmake_flags: '-DCORM_WITH_SQLITE3=ON -DCORM_WITH_MYSQL=OFF -DCORM_WITH_POSTGRES=OFF -DCORM_WITH_MONGODB=OFF -DCORM_WITH_ORACLE=ON -DCORM_WITH_REDIS=OFF'
+            apt_pkgs: 'libsqlite3-dev'
     steps:
       - uses: actions/checkout@v7
 
@@ -48,6 +52,30 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-upgrade ${{ matrix.apt_pkgs }}
+
+      - name: Install ODPI-C driver + Oracle Instant Client
+        if: matrix.backend == 'oracle'
+        env:
+          IC_URL: 'https://download.oracle.com/otn_software/linux/instantclient/instantclient-basic-linuxx64.zip'
+        run: |
+          set -euo pipefail
+          # ODPI-C driver library (prefer distro package, else build from source)
+          if ! pkg-config --exists odpic && ! ls /usr/local/lib/libodpic.so >/dev/null 2>&1; then
+            sudo apt-get install -y -qq --no-upgrade libodpic-dev || true
+          fi
+          if ! pkg-config --exists odpic && ! ls /usr/local/lib/libodpic.so >/dev/null 2>&1; then
+            git clone --depth 1 --branch v5.6.0 https://github.com/oracle/odpi.git /tmp/odpi
+            make -C /tmp/odpi -j"$(nproc)"
+            sudo make -C /tmp/odpi install PREFIX=/usr/local
+            sudo ldconfig
+          fi
+          # ODPI-C is thick-mode only: it needs the Oracle Client (libclntsh)
+          curl -sSL -o /tmp/ic.zip "$IC_URL"
+          sudo mkdir -p /opt/oracle
+          sudo unzip -oq /tmp/ic.zip -d /opt/oracle
+          IC_DIR=$(echo /opt/oracle/instantclient_*)
+          echo "LD_LIBRARY_PATH=$IC_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "Instant Client at $IC_DIR"
 
       - name: Start database service
         if: matrix.backend != 'sqlite3'
@@ -94,6 +122,21 @@ jobs:
                 sleep 1
               done
               timeout 1 bash -c '</dev/tcp/127.0.0.1/27017'
+              ;;
+            oracle)
+              # Oracle 23ai Free: first boot initializes FREEPDB1 (takes minutes)
+              docker run -d --name corm-soak-db \
+                -p 127.0.0.1:1521:1521 \
+                -e ORACLE_PASSWORD=TestSoak123 \
+                gvenzl/oracle-free:23-slim
+              for i in $(seq 1 150); do
+                if timeout 1 bash -c '</dev/tcp/127.0.0.1/1521' 2>/dev/null && \
+                   docker logs corm-soak-db 2>/dev/null | grep -q 'DATABASE IS READY TO USE'; then
+                  break
+                fi
+                sleep 2
+              done
+              docker logs corm-soak-db 2>/dev/null | grep -q 'DATABASE IS READY TO USE'
               ;;
           esac
 
