@@ -27,7 +27,7 @@ jobs:
           - { name: "UBSAN (Undefined)",   cc: clang,  build_type: Debug,   sanitizer: ubsan  }
           - { name: "TSAN (ThreadSan)",    cc: clang,  build_type: Debug,   sanitizer: tsan   }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -148,7 +148,7 @@ jobs:
     name: Static analysis (clang-tidy)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -173,7 +173,7 @@ jobs:
     name: Format check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check formatting with clang-format
         uses: jidicula/clang-format-action@v4.14.0
@@ -214,7 +214,7 @@ jobs:
         ports:
           - 6379:6379
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -531,7 +531,7 @@ jobs:
     name: macOS Clang Release (SQLite3)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Configure CMake
         run: >

@@ -17,85 +17,118 @@ on:
         type: string
 
 jobs:
-  soak-multi-backend:
-    name: Multi-backend Soak Test
+  soak:
+    name: Soak (${{ matrix.backend }})
     runs-on: ubuntu-latest
-    services:
-      mysql:
-        image: mysql:8.0
-        ports:
-          - 3306:3306
-        env:
-          MYSQL_ROOT_PASSWORD: testpassword
-          MYSQL_DATABASE: corm_test
-      postgres:
-        image: postgres:15
-        ports:
-          - 5432:5432
-        env:
-          POSTGRES_PASSWORD: testpassword
-          POSTGRES_USER: postgres
-          POSTGRES_DB: postgres
-      mongodb:
-        image: mongo:7
-        ports:
-          - 27017:27017
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: sqlite3
+            dsn: ''
+            cmake_flags: '-DCORM_WITH_SQLITE3=ON -DCORM_WITH_MYSQL=OFF -DCORM_WITH_POSTGRES=OFF -DCORM_WITH_MONGODB=OFF -DCORM_WITH_REDIS=OFF'
+            apt_pkgs: 'libsqlite3-dev'
+          - backend: mysql
+            dsn: 'mysql://root:testpassword@127.0.0.1:3306/corm_test'
+            cmake_flags: '-DCORM_WITH_SQLITE3=ON -DCORM_WITH_MYSQL=ON -DCORM_WITH_POSTGRES=OFF -DCORM_WITH_MONGODB=OFF -DCORM_WITH_REDIS=OFF'
+            apt_pkgs: 'libsqlite3-dev libmysqlclient-dev mysql-client'
+          - backend: postgres
+            dsn: 'postgres://postgres:testpassword@127.0.0.1:5432/postgres'
+            cmake_flags: '-DCORM_WITH_SQLITE3=ON -DCORM_WITH_MYSQL=OFF -DCORM_WITH_POSTGRES=ON -DCORM_WITH_MONGODB=OFF -DCORM_WITH_REDIS=OFF'
+            apt_pkgs: 'libsqlite3-dev libpq-dev postgresql-client'
+          - backend: mongodb
+            dsn: 'mongodb://127.0.0.1:27017/corm_test'
+            cmake_flags: '-DCORM_WITH_SQLITE3=ON -DCORM_WITH_MYSQL=OFF -DCORM_WITH_POSTGRES=OFF -DCORM_WITH_MONGODB=ON -DCORM_WITH_REDIS=OFF'
+            apt_pkgs: 'libsqlite3-dev libmongoc-dev libbson-dev'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-upgrade \
-            libsqlite3-dev \
-            libmysqlclient-dev \
-            libpq-dev \
-            libmongoc-dev \
-            libbson-dev \
-            libhiredis-dev \
-            libssl-dev \
-            mysql-client \
-            postgresql-client
+          sudo apt-get install -y -qq --no-upgrade ${{ matrix.apt_pkgs }}
 
-      - name: Wait for databases
+      - name: Start database service
+        if: matrix.backend != 'sqlite3'
         run: |
-          until mysql -h 127.0.0.1 -u root -ptestpassword -e 'SELECT 1'; do sleep 1; done
-          until PGPASSWORD=testpassword pg_isready -h 127.0.0.1 -p 5432 -U postgres; do sleep 1; done
-          until timeout 1 bash -c '</dev/tcp/127.0.0.1/27017' 2>/dev/null; do sleep 1; done
+          set -euo pipefail
+          case "${{ matrix.backend }}" in
+            mysql)
+              docker run -d --name corm-soak-db \
+                -p 127.0.0.1:3306:3306 \
+                -e MYSQL_ROOT_PASSWORD=testpassword \
+                -e MYSQL_DATABASE=corm_test \
+                mysql:8.0
+              for i in $(seq 1 90); do
+                if mysql -h 127.0.0.1 -u root -ptestpassword -e 'SELECT 1' >/dev/null 2>&1; then
+                  break
+                fi
+                sleep 1
+              done
+              mysql -h 127.0.0.1 -u root -ptestpassword -e 'SELECT 1'
+              ;;
+            postgres)
+              docker run -d --name corm-soak-db \
+                -p 127.0.0.1:5432:5432 \
+                -e POSTGRES_PASSWORD=testpassword \
+                -e POSTGRES_USER=postgres \
+                -e POSTGRES_DB=postgres \
+                postgres:15
+              for i in $(seq 1 60); do
+                if PGPASSWORD=testpassword pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then
+                  break
+                fi
+                sleep 1
+              done
+              PGPASSWORD=testpassword pg_isready -h 127.0.0.1 -p 5432 -U postgres
+              ;;
+            mongodb)
+              docker run -d --name corm-soak-db \
+                -p 127.0.0.1:27017:27017 \
+                mongo:7
+              for i in $(seq 1 60); do
+                if timeout 1 bash -c '</dev/tcp/127.0.0.1/27017' 2>/dev/null; then
+                  break
+                fi
+                sleep 1
+              done
+              timeout 1 bash -c '</dev/tcp/127.0.0.1/27017'
+              ;;
+          esac
 
       - name: Configure & build Release soak binary
         run: >
           cmake -B build
           -DCMAKE_C_COMPILER=gcc
           -DCMAKE_BUILD_TYPE=Release
-          -DCORM_WITH_SQLITE3=ON
-          -DCORM_WITH_MYSQL=ON
-          -DCORM_WITH_POSTGRES=ON
-          -DCORM_WITH_MONGODB=ON
-          -DCORM_WITH_REDIS=ON
+          ${{ matrix.cmake_flags }}
           -DCORM_BUILD_TESTS=ON &&
           cmake --build build --target test_soak --parallel $(nproc)
 
-      - name: Run soak suite (SQLite3, MySQL, PostgreSQL, MongoDB)
+      - name: Run soak test (${{ matrix.backend }})
         env:
           SOAK_SEC: ${{ inputs.soak_duration_sec || '180' }}
+          SOAK_DSN: ${{ matrix.dsn }}
         run: |
           set -euo pipefail
-          echo "--- SQLite3 Soak ($SOAK_SEC s) ---"
-          CORM_SOAK_DURATION_SEC="$SOAK_SEC" CORM_SOAK_OPS=0 ./build/test_soak
-          for dsn in \
-            "mysql://root:testpassword@127.0.0.1:3306/corm_test" \
-            "postgres://postgres:testpassword@127.0.0.1:5432/postgres" \
-            "mongodb://127.0.0.1:27017/corm_test"; do
-            echo "--- Soak: $dsn ($SOAK_SEC s) ---"
-            CORM_SOAK_DSN="$dsn" CORM_SOAK_DURATION_SEC="$SOAK_SEC" CORM_SOAK_OPS=0 ./build/test_soak
-          done
+          echo "--- ${{ matrix.backend }} Soak (${SOAK_SEC}s) ---"
+          if [ -n "$SOAK_DSN" ]; then
+            CORM_SOAK_DSN="$SOAK_DSN" CORM_SOAK_DURATION_SEC="$SOAK_SEC" CORM_SOAK_OPS=0 ./build/test_soak
+          else
+            CORM_SOAK_DURATION_SEC="$SOAK_SEC" CORM_SOAK_OPS=0 ./build/test_soak
+          fi
+
+      - name: Cleanup database service
+        if: always() && matrix.backend != 'sqlite3'
+        run: docker rm -f corm-soak-db >/dev/null 2>&1 || true
 
   continuous-fuzz:
     name: Continuous Fuzzing (libFuzzer + ASan)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -128,7 +161,7 @@ jobs:
 
       - name: Upload crash artifacts on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-artifacts
           path: fuzz-artifacts/

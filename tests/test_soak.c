@@ -10,7 +10,9 @@
  *   CORM_SOAK_OPS            — Max ops/worker; 0 = run continuously until
  *                              duration elapses (default: 50 when DSN unset,
  *                              0 when CORM_SOAK_DSN is set)
- *   CORM_SOAK_MAX_FD_GROWTH  — Max allowed FD delta from warmup (default: 16)
+ *   CORM_SOAK_MAX_FD_GROWTH       — Max allowed FD delta from warmup (default: 16)
+ *   CORM_SOAK_MAX_DB_CONN_GROWTH  — Max allowed DB connection delta while pool is live
+ *                                   (default: max_open_conns + 2)
  */
 
 #ifndef __APPLE__
@@ -150,20 +152,17 @@ soak_sleep_ms(int64_t ms)
 }
 
 static int64_t
-query_db_connections(corm_pool_t* pool, soak_backend_kind_t kind)
+query_db_connections_on_conn(corm_t* db, soak_backend_kind_t kind)
 {
-    if (kind != SOAK_MYSQL && kind != SOAK_POSTGRES) {
-        return -1;
-    }
-    corm_t* db = NULL;
-    if (corm_pool_acquire(pool, &db) != CORM_OK || !db) {
+    if (!db || (kind != SOAK_MYSQL && kind != SOAK_POSTGRES)) {
         return -1;
     }
     corm_result_t* res = NULL;
     const char*    sql =
         (kind == SOAK_MYSQL)
                ? "SHOW STATUS LIKE 'Threads_connected'"
-               : "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()";
+               : "SELECT count(*) FROM pg_stat_activity "
+                 "WHERE datname = current_database() AND backend_type = 'client backend'";
     int64_t conns = -1;
     if (corm_raw(db, sql, &res) == CORM_OK && res && res->row_count > 0) {
         if (kind == SOAK_MYSQL && corm_result_col_count(res) >= 2) {
@@ -176,7 +175,36 @@ query_db_connections(corm_pool_t* pool, soak_backend_kind_t kind)
         }
     }
     corm_result_release(res);
+    return conns;
+}
+
+static int64_t
+query_db_connections(corm_pool_t* pool, soak_backend_kind_t kind)
+{
+    if (kind != SOAK_MYSQL && kind != SOAK_POSTGRES) {
+        return -1;
+    }
+    corm_t* db = NULL;
+    if (corm_pool_acquire(pool, &db) != CORM_OK || !db) {
+        return -1;
+    }
+    int64_t conns = query_db_connections_on_conn(db, kind);
     corm_pool_release(pool, db);
+    return conns;
+}
+
+static int64_t
+query_db_connections_direct(const char* dsn, soak_backend_kind_t kind)
+{
+    if (!dsn || (kind != SOAK_MYSQL && kind != SOAK_POSTGRES)) {
+        return -1;
+    }
+    corm_t* db = NULL;
+    if (corm_open(dsn, &db) != CORM_OK || !db) {
+        return -1;
+    }
+    int64_t conns = query_db_connections_on_conn(db, kind);
+    corm_close(db);
     return conns;
 }
 
@@ -417,6 +445,21 @@ main(void)
             max_fd = fd;
         }
         samples++;
+        if (samples % 120 == 0) {
+            corm_pool_stats_t cur = {0};
+            corm_pool_get_stats(pool, &cur);
+            printf("soak: progress elapsed=%" PRId64 "s ops=%" PRIuFAST64
+                   " failures=%d rss_kb=%" PRId64 " fd=%" PRId64
+                   " pool_total=%d idle=%d active=%d\n",
+                   (int64_t)time(NULL) - start_wall,
+                   atomic_load(&total_ops),
+                   atomic_load(&failures),
+                   rss,
+                   fd,
+                   cur.total,
+                   cur.idle,
+                   cur.active);
+        }
         soak_sleep_ms(500);
     }
 
@@ -469,8 +512,16 @@ main(void)
                 atomic_load(&failures));
         ok = 0;
     }
-    if (st.active != 0 || st.waiters != 0) {
-        fprintf(stderr, "soak: FAIL — active=%d waiters=%d at end\n", st.active, st.waiters);
+    if (st.active != 0 || st.waiters != 0 || st.total > cfg.max_open_conns ||
+        st.idle > cfg.max_idle_conns) {
+        fprintf(stderr,
+                "soak: FAIL — pool bounds violated (total=%d/%d idle=%d/%d active=%d waiters=%d)\n",
+                st.total,
+                cfg.max_open_conns,
+                st.idle,
+                cfg.max_idle_conns,
+                st.active,
+                st.waiters);
         ok = 0;
     }
     if (end_rss_kb < 0 || end_fd < 0 || fd_delta > max_fd_growth) {
@@ -483,6 +534,21 @@ main(void)
                 max_fd_growth);
         ok = 0;
     }
+    const int64_t max_db_conn_growth =
+        env_i64("CORM_SOAK_MAX_DB_CONN_GROWTH", (int64_t)cfg.max_open_conns + 2);
+    if (initial_db_conns >= 0 && final_db_conns >= 0) {
+        int64_t db_conn_delta = final_db_conns - initial_db_conns;
+        if (db_conn_delta > max_db_conn_growth) {
+            fprintf(stderr,
+                    "soak: FAIL — db_connections grew by %" PRId64 " (initial=%" PRId64
+                    " final=%" PRId64 " limit=%" PRId64 ")\n",
+                    db_conn_delta,
+                    initial_db_conns,
+                    final_db_conns,
+                    max_db_conn_growth);
+            ok = 0;
+        }
+    }
 
     /* Drop table on external servers to keep instances tidy. */
     if (kind != SOAK_SQLITE && kind != SOAK_MONGODB) {
@@ -494,6 +560,21 @@ main(void)
     }
 
     corm_pool_destroy(pool);
+
+    if (kind == SOAK_MYSQL || kind == SOAK_POSTGRES) {
+        soak_sleep_ms(200);
+        int64_t post_destroy_db_conns = query_db_connections_direct(dsn, kind);
+        printf("soak: db_connections post_destroy=%" PRId64 "\n", post_destroy_db_conns);
+        if (initial_db_conns >= 0 && post_destroy_db_conns >= 0 &&
+            (post_destroy_db_conns - initial_db_conns) > 2) {
+            fprintf(stderr,
+                    "soak: FAIL — db_connections not released after pool destroy "
+                    "(initial=%" PRId64 " post_destroy=%" PRId64 ")\n",
+                    initial_db_conns,
+                    post_destroy_db_conns);
+            ok = 0;
+        }
+    }
 
     if (remove_tmp_db) {
         char wal_path[160];
