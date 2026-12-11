@@ -767,6 +767,12 @@ corm_ping(corm_t* db)
     return rc;
 }
 
+bool
+corm_backend_supports_interrupt(corm_t* db)
+{
+    return db != NULL && db->backend != NULL && db->backend->interrupt != NULL;
+}
+
 /* ── Raw SQL ── */
 
 void

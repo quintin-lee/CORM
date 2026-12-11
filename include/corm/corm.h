@@ -50,6 +50,11 @@ extern corm_err_t corm_close_ptr(corm_t** dbp);
 /** Ping the database to verify connectivity. */
 extern corm_err_t corm_ping(corm_t* db);
 
+/** Return true when the connection's backend implements interrupt().
+ *  When false, corm_future_cancel() only marks the future canceled and
+ *  cannot abort an already executing query. */
+extern bool corm_backend_supports_interrupt(corm_t* db);
+
 /** Set a logging callback for SQL queries. Pass NULL to disable. */
 extern void corm_set_logger(corm_t* db, corm_logger_fn logger, void* user_data);
 

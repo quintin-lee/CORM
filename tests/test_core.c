@@ -711,6 +711,19 @@ test_open_stub_backend_reports_nobackend(void)
     PASS();
 }
 
+static void
+test_backend_interrupt_capability(void)
+{
+    TEST("backend interrupt capability is queryable");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_backend_supports_interrupt(db) == true);
+    corm_close(db);
+
+    assert(corm_backend_supports_interrupt(NULL) == false);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -741,6 +754,7 @@ main(void)
     test_dsn_parse_schemes();
     test_dsn_parse_rejects_invalid();
     test_open_stub_backend_reports_nobackend();
+    test_backend_interrupt_capability();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
