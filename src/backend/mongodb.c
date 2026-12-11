@@ -20,6 +20,28 @@
 #define CORM_MONGO_LIKE_MAX_LEN 512
 #define CORM_MONGO_LIKE_MAX_WILDCARDS 8
 
+#ifdef CORM_HAVE_MONGODB
+
+#define CORM_MONGO_MAX_HELD_LOCKS 16
+#define CORM_MONGO_LOCK_LEASE_MS 30000LL
+
+typedef struct {
+    mongoc_client_t*         client;
+    char                     db_name[128];
+    mongoc_client_session_t* session;
+    bool                     in_tx;
+    int64_t                  last_insert_id_val;
+    int                      rows_affected_val;
+    char                     lock_owner[64];
+    int64_t                  held_locks[CORM_MONGO_MAX_HELD_LOCKS];
+    int                      held_lock_count;
+} mongo_conn_t;
+
+static pthread_once_t       g_mongo_once = PTHREAD_ONCE_INIT;
+static atomic_uint_fast64_t g_mongo_owner_seq = 1;
+
+#endif /* CORM_HAVE_MONGODB */
+
 corm_err_t
 corm_mongo_like_to_regex(const char* pattern, corm_strbuf_t* out)
 {
@@ -223,29 +245,11 @@ corm_mongo_validate_update_query(corm_t* db, const corm_query_t* q)
 
 #ifdef CORM_HAVE_MONGODB
 
-static pthread_once_t       g_mongo_once = PTHREAD_ONCE_INIT;
-static atomic_uint_fast64_t g_mongo_owner_seq = 1;
-
-#define CORM_MONGO_MAX_HELD_LOCKS 16
-#define CORM_MONGO_LOCK_LEASE_MS 30000LL
-
 static void
 mongo_global_init(void)
 {
     mongoc_init();
 }
-
-typedef struct {
-    mongoc_client_t*         client;
-    char                     db_name[128];
-    mongoc_client_session_t* session;
-    bool                     in_tx;
-    int64_t                  last_insert_id_val;
-    int                      rows_affected_val;
-    char                     lock_owner[64];
-    int64_t                  held_locks[CORM_MONGO_MAX_HELD_LOCKS];
-    int                      held_lock_count;
-} mongo_conn_t;
 
 static corm_err_t
 mongo_append_session_opt(mongo_conn_t* mc, bson_t* opts, corm_t* db)

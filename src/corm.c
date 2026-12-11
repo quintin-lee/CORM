@@ -48,6 +48,14 @@ typedef struct {
     char* sql;
 } corm_error_tls_t;
 
+struct corm_tx {
+    corm_t* db;
+    int     depth;    /**< Nesting depth at creation time */
+    int     sp_idx;   /**< Index of the auto-savepoint for this level */
+    int     sp_count; /**< Named savepoints created within this context */
+    bool    finished; /**< True once committed or rolled back */
+};
+
 /* Lock-free atomic allocator hooks: corm_set_allocator may run concurrently
  * with allocation calls from pool/async worker threads without lock contention.
  */
@@ -892,14 +900,6 @@ corm_release_savepoint(corm_t* db, const char* name)
 }
 
 /* ── Nested Transaction API (corm_tx_t) ── */
-
-struct corm_tx {
-    corm_t* db;
-    int     depth;    /**< Nesting depth at creation time */
-    int     sp_idx;   /**< Index of the auto-savepoint for this level */
-    int     sp_count; /**< Named savepoints created within this context */
-    bool    finished; /**< True once committed or rolled back */
-};
 
 corm_err_t
 corm_tx_begin(corm_t* db, corm_tx_t** out)

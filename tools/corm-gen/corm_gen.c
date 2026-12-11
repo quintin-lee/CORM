@@ -29,28 +29,6 @@
 #include <unistd.h>
 #endif
 
-static FILE*
-fopen_nofollow_write(const char* path)
-{
-#ifdef _WIN32
-    return fopen(path, "w");
-#else
-    int flags = O_WRONLY | O_CREAT | O_TRUNC;
-#ifdef O_NOFOLLOW
-    flags |= O_NOFOLLOW;
-#endif
-    int fd = open(path, flags, 0644);
-    if (fd < 0) {
-        return NULL;
-    }
-    FILE* f = fdopen(fd, "w");
-    if (!f) {
-        close(fd);
-    }
-    return f;
-#endif
-}
-
 #define SQLITE_MAX_COLUMNS 64
 #define SQLITE_MAX_NAME 256
 #define SQL_MAX_FILE_BYTES (16u * 1024u * 1024u)
@@ -99,6 +77,28 @@ static const char* g_prefix = NULL;
 static int         g_verbose = 0;
 
 /* ── Helpers ───────────────────────────────────────────────────────── */
+
+static FILE*
+fopen_nofollow_write(const char* path)
+{
+#ifdef _WIN32
+    return fopen(path, "w");
+#else
+    int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    int fd = open(path, flags, 0644);
+    if (fd < 0) {
+        return NULL;
+    }
+    FILE* f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
+    }
+    return f;
+#endif
+}
 
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((format(printf, 1, 2)))

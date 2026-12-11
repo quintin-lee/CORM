@@ -14,6 +14,45 @@
 
 /* ── MySQL backend ── */
 
+#ifdef CORM_HAVE_MYSQL
+
+#if defined(MARIADB_BASE_VERSION)
+typedef my_bool corm_my_bool_t;
+#else
+typedef bool corm_my_bool_t;
+#endif
+
+/* Persistent output bindings for cached MYSQL_STMT entries:
+ * mysql_stmt_free_result() / mysql_stmt_reset() retain stmt->bind across
+ * re-executions, so freeing result buffers per call left dangling pointers
+ * that libmysqlclient later overwrote on the next mysql_stmt_execute(). */
+#define CORM_MYSQL_STMT_BUF_CAP 4096UL
+
+typedef struct {
+    MYSQL_STMT*     stmt;
+    MYSQL_BIND*     res_bind;
+    corm_my_bool_t* res_is_null;
+    unsigned long*  res_lengths;
+    corm_my_bool_t* res_errors;
+    char**          res_buffers;
+    unsigned long*  res_buf_lens;
+    int             res_cols;
+    bool            res_bound;
+} corm_mysql_stmt_entry_t;
+
+typedef struct {
+    char* key_name;
+    char* col_name;
+    int   seq;
+    int   unique;
+} mysql_idx_row_t;
+
+static pthread_once_t  g_mysql_lib_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t g_mysql_init_mu = PTHREAD_MUTEX_INITIALIZER;
+static int             g_mysql_lib_init_rc = 0;
+
+#endif /* CORM_HAVE_MYSQL */
+
 corm_err_t
 corm_mysql_escape_ident(const char* name, char* out, size_t out_sz)
 {
@@ -379,30 +418,6 @@ corm_map_mysql_err(unsigned int myerr)
 
 #ifdef CORM_HAVE_MYSQL
 
-#if defined(MARIADB_BASE_VERSION)
-typedef my_bool corm_my_bool_t;
-#else
-typedef bool corm_my_bool_t;
-#endif
-
-/* Persistent output bindings for cached MYSQL_STMT entries:
- * mysql_stmt_free_result() / mysql_stmt_reset() retain stmt->bind across
- * re-executions, so freeing result buffers per call left dangling pointers
- * that libmysqlclient later overwrote on the next mysql_stmt_execute(). */
-#define CORM_MYSQL_STMT_BUF_CAP 4096UL
-
-typedef struct {
-    MYSQL_STMT*     stmt;
-    MYSQL_BIND*     res_bind;
-    corm_my_bool_t* res_is_null;
-    unsigned long*  res_lengths;
-    corm_my_bool_t* res_errors;
-    char**          res_buffers;
-    unsigned long*  res_buf_lens;
-    int             res_cols;
-    bool            res_bound;
-} corm_mysql_stmt_entry_t;
-
 static void
 mysql_stmt_free_result_buffers(corm_mysql_stmt_entry_t* entry)
 {
@@ -446,10 +461,6 @@ mysql_stmt_entry_destroy(void* ptr)
     mysql_stmt_free_result_buffers(entry);
     free(entry);
 }
-
-static pthread_once_t  g_mysql_lib_once = PTHREAD_ONCE_INIT;
-static pthread_mutex_t g_mysql_init_mu = PTHREAD_MUTEX_INITIALIZER;
-static int             g_mysql_lib_init_rc = 0;
 
 static void
 mysql_lib_init_once(void)
@@ -1626,13 +1637,6 @@ mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t** ou
     *count = n;
     return CORM_OK;
 }
-
-typedef struct {
-    char* key_name;
-    char* col_name;
-    int   seq;
-    int   unique;
-} mysql_idx_row_t;
 
 static void
 mysql_idx_rows_free(mysql_idx_row_t* rows, int count)

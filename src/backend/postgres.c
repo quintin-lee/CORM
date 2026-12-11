@@ -15,6 +15,34 @@
 
 /* ── PostgreSQL backend ── */
 
+#ifdef CORM_HAVE_POSTGRES
+
+typedef struct {
+    PGconn*         conn;
+    char**          pending_dealloc;
+    int             pending_count;
+    int             pending_cap;
+    pthread_mutex_t cancel_lock;
+    PGcancel*       cancel;
+} pg_conn_t;
+
+typedef struct {
+    pg_conn_t* pconn;
+    char*      name;
+} pg_cached_stmt_t;
+
+typedef struct {
+    const char** values;
+    int*         lengths;
+    int*         formats;
+    char**       tmp_strs;
+    int          count;
+} pg_prepared_params_t;
+
+static _Atomic uint64_t g_pg_stmt_seq = 0;
+
+#endif /* CORM_HAVE_POSTGRES */
+
 /* Append " key='value'" with libpq keyword/value quoting: backslash and
  * single-quote are backslash-escaped so values cannot break out into
  * adjacent keywords. Returns CORM_OK or CORM_ERR_BOUNDS on overflow. */
@@ -416,22 +444,6 @@ corm_map_pg_sqlstate(const char* sqlstate)
 
 #ifdef CORM_HAVE_POSTGRES
 
-typedef struct {
-    PGconn*         conn;
-    char**          pending_dealloc;
-    int             pending_count;
-    int             pending_cap;
-    pthread_mutex_t cancel_lock;
-    PGcancel*       cancel;
-} pg_conn_t;
-
-typedef struct {
-    pg_conn_t* pconn;
-    char*      name;
-} pg_cached_stmt_t;
-
-static _Atomic uint64_t g_pg_stmt_seq = 0;
-
 static void
 pg_queue_pending_dealloc(pg_conn_t* pconn, const char* name)
 {
@@ -725,14 +737,6 @@ pg_ping(corm_t* db)
     PQclear(pr);
     return CORM_OK;
 }
-
-typedef struct {
-    const char** values;
-    int*         lengths;
-    int*         formats;
-    char**       tmp_strs;
-    int          count;
-} pg_prepared_params_t;
 
 static void
 pg_free_params(pg_prepared_params_t* p)

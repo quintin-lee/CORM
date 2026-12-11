@@ -3,6 +3,30 @@
 #include <string.h>
 #include <time.h>
 
+struct corm_find_op_ctx {
+    const corm_query_t* q;
+    corm_result_t**     out;
+};
+
+struct corm_insert_op_ctx {
+    const corm_model_t* model;
+    const void*         record;
+    int64_t*            out_id;
+};
+
+struct corm_affected_op_ctx {
+    const corm_query_t* q;
+    int*                out_affected;
+    bool                is_delete;
+};
+
+struct corm_agg_op_ctx {
+    const corm_query_t* q;
+    corm_agg_op_t       op;
+    const char*         field;
+    corm_value_t*       out_val;
+};
+
 /** Compare two corm_value_t's for equality (by value, ignoring pointer).
  *  Used for PK deduplication and batch-result row matching in preload. */
 static bool
@@ -104,11 +128,6 @@ preload_coerce_key(const corm_value_t* src, corm_field_type_t target_type, corm_
 
 /* ── Execution ── */
 
-struct corm_find_op_ctx {
-    const corm_query_t* q;
-    corm_result_t**     out;
-};
-
 static corm_err_t
 op_find_query_cb(corm_t* db, void* ctx)
 {
@@ -116,24 +135,12 @@ op_find_query_cb(corm_t* db, void* ctx)
     return db->backend->find_query(db, c->q, c->out);
 }
 
-struct corm_insert_op_ctx {
-    const corm_model_t* model;
-    const void*         record;
-    int64_t*            out_id;
-};
-
 static corm_err_t
 op_insert_record_cb(corm_t* db, void* ctx)
 {
     struct corm_insert_op_ctx* c = (struct corm_insert_op_ctx*)ctx;
     return db->backend->insert_record(db, c->model, c->record, c->out_id);
 }
-
-struct corm_affected_op_ctx {
-    const corm_query_t* q;
-    int*                out_affected;
-    bool                is_delete;
-};
 
 static corm_err_t
 op_affected_query_cb(corm_t* db, void* ctx)
@@ -144,13 +151,6 @@ op_affected_query_cb(corm_t* db, void* ctx)
     }
     return db->backend->update_query(db, c->q, c->out_affected);
 }
-
-struct corm_agg_op_ctx {
-    const corm_query_t* q;
-    corm_agg_op_t       op;
-    const char*         field;
-    corm_value_t*       out_val;
-};
 
 static corm_err_t
 op_agg_query_cb(corm_t* db, void* ctx)
@@ -532,7 +532,7 @@ corm_find(corm_query_t* q, corm_result_t** out)
          (q->having.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->having))) ||
          (q->select_cols.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->select_cols))));
     bool     use_cache = (q->db->cache != NULL && q->model != NULL && !q->no_cache &&
-                          !has_join_or_subq && q->db->tx_depth == 0 && q->preload_rel[0] == '\0');
+                      !has_join_or_subq && q->db->tx_depth == 0 && q->preload_rel[0] == '\0');
     uint64_t start_tx_seq = q->db->tx_seq;
     pthread_mutex_unlock(&q->db->backend_lock);
     char ver_snapshot[32] = "";

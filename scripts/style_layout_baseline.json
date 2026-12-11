@@ -1,8 +1,8 @@
 {
   "large_file": {
-    "src/backend/mongodb.c": 2389,
-    "src/backend/mysql.c": 2060,
-    "src/backend/postgres.c": 1529,
+    "src/backend/mongodb.c": 2393,
+    "src/backend/mysql.c": 2064,
+    "src/backend/postgres.c": 1533,
     "src/backend/sqlite3.c": 1222,
     "src/cache/cache.c": 2348,
     "src/corm.c": 1836,
@@ -10,27 +10,10 @@
     "src/query_exec.c": 1302,
     "tools/corm-gen/corm_gen.c": 1548
   },
-  "late_global": {
-    "src/backend/mongodb.c": 2,
-    "src/backend/mysql.c": 3,
-    "src/backend/postgres.c": 1,
-    "tools/corm-gen/corm_gen.c": 6
-  },
+  "late_global": {},
   "late_include": {},
-  "late_macro": {
-    "src/backend/mongodb.c": 2,
-    "src/backend/mysql.c": 1,
-    "tools/corm-gen/corm_gen.c": 3
-  },
-  "late_type": {
-    "src/backend/mongodb.c": 1,
-    "src/backend/mysql.c": 4,
-    "src/backend/postgres.c": 3,
-    "src/corm.c": 1,
-    "src/model_schema.c": 2,
-    "src/query_exec.c": 4,
-    "tools/corm-gen/corm_gen.c": 3
-  },
+  "late_macro": {},
+  "late_type": {},
   "long_function": {
     "src/async.c:corm_future_worker": 151,
     "src/async.c:corm_query_async": 211,

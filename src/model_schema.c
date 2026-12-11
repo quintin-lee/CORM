@@ -9,6 +9,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef enum { JSON_NULL, JSON_NUMBER, JSON_STRING, JSON_TRUE, JSON_FALSE, JSON_ERROR } json_type_t;
+
+typedef struct {
+    json_type_t type;
+    const char* start;
+    size_t      len;
+} json_token_t;
+
 /* ── Field iteration helpers ── */
 
 int
@@ -160,14 +168,6 @@ json_escape(char* dst, const char* s, size_t len)
 }
 
 /* ── Simple JSON tokenizer (minimal, no allocation) ── */
-
-typedef enum { JSON_NULL, JSON_NUMBER, JSON_STRING, JSON_TRUE, JSON_FALSE, JSON_ERROR } json_type_t;
-
-typedef struct {
-    json_type_t type;
-    const char* start;
-    size_t      len;
-} json_token_t;
 
 static const char*
 json_skip_ws(const char* p)
