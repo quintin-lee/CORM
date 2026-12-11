@@ -177,7 +177,7 @@ jobs:
           -DCORM_BUILD_EXAMPLES=OFF
 
       - name: Build
-        run: cmake --build build-valgrind --target test_core test_pool test_arena test_soak --parallel $(nproc)
+        run: cmake --build build-valgrind --target test_core test_pool test_arena test_oracle test_soak --parallel $(nproc)
 
       - name: Run Valgrind
         run: |
@@ -196,6 +196,7 @@ jobs:
           run_vg test_core
           run_vg test_pool
           run_vg test_arena
+          run_vg test_oracle
           # Short file-DSN soak (no CORM_SOAK_DSN -> temp SQLite file); ops=50/worker bounds it.
           run_vg test_soak </dev/null
 

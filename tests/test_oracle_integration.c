@@ -4,7 +4,10 @@
  * Skips cleanly with exit code 0 when CORM_ORACLE_DSN is unset.
  */
 #include "corm/corm_pub.h"
+#include "corm/expr.h"
+
 #include <assert.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,23 +34,34 @@ static corm_model_t ora_user_model = {
     .primary_key = &ora_user_fields[0],
 };
 
-int
-main(void)
+typedef struct {
+    int64_t id;
+    char    name[128];
+    int     age;
+    double  score;
+    char    note[128];
+} ora_user_v2_t;
+
+static corm_field_t ora_user_v2_fields[] = {
+    CORM_FIELD(ora_user_v2_t, id, CORM_INT64, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+    CORM_FIELD(ora_user_v2_t, name, CORM_STRING, CORM_FLAG_NOT_NULL | CORM_FLAG_UNIQUE, NULL),
+    CORM_FIELD(ora_user_v2_t, age, CORM_INT, 0, "0"),
+    CORM_FIELD(ora_user_v2_t, score, CORM_DOUBLE, 0, "0"),
+    CORM_FIELD(ora_user_v2_t, note, CORM_STRING, CORM_FLAG_NOT_NULL, "'n/a'"),
+};
+
+static corm_model_t ora_user_v2_model = {
+    .table_name = "corm_ora_it_users",
+    .struct_size = sizeof(ora_user_v2_t),
+    .fields = ora_user_v2_fields,
+    .field_count = 5,
+    .primary_key = &ora_user_v2_fields[0],
+};
+
+static void
+test_crud_pagination_and_upsert(corm_t* db)
 {
-    const char* dsn = getenv("CORM_ORACLE_DSN");
-    if (!dsn || !dsn[0]) {
-        printf("SKIP: CORM_ORACLE_DSN not set\n");
-        return 0;
-    }
-
-    corm_init();
-    corm_t* db = NULL;
-    assert(corm_open(dsn, &db) == CORM_OK);
-    assert(db != NULL);
-    assert(corm_ping(db) == CORM_OK);
-
-    (void)corm_exec(db, "DROP TABLE \"corm_ora_it_users\"");
-
+    printf("  test_crud_pagination_and_upsert...\n");
     corm_model_t* models[1] = {&ora_user_model};
     assert(corm_auto_migrate(db, models, 1) == CORM_OK);
     /* Second auto-migrate must be idempotent even without IF NOT EXISTS. */
@@ -67,6 +81,7 @@ main(void)
     assert(corm_create_batch(db, &ora_user_model, batch, 3, 2, &inserted) == CORM_OK);
     assert(inserted == 3);
 
+    /* Pagination: OFFSET + FETCH NEXT */
     corm_query_t* q = corm_query_new(db, &ora_user_model);
     assert(q != NULL);
     corm_query_order(q, "\"age\" ASC");
@@ -78,19 +93,159 @@ main(void)
     corm_result_release(res);
     corm_query_free(q);
 
-    /* Isolation level + transaction + savepoint rollback */
+    /* MERGE INTO upsert: DO NOTHING + DO UPDATE SET */
+    corm_query_t* uq = corm_query_new(db, &ora_user_model);
+    assert(uq != NULL);
+    corm_query_on_conflict(uq, "name", "DO NOTHING");
+    ora_user_t u_dup = {.name = "alice", .age = 99, .score = 1.0};
+    assert(corm_create(uq, &u_dup, NULL) == CORM_OK);
+    corm_query_free(uq);
+
+    uq = corm_query_new(db, &ora_user_model);
+    assert(uq != NULL);
+    corm_query_on_conflict(uq, "name", "DO UPDATE SET \"age\"=excluded.age");
+    ora_user_t u_upd = {.name = "alice", .age = 31, .score = 1.0};
+    assert(corm_create(uq, &u_upd, NULL) == CORM_OK);
+    corm_query_free(uq);
+
+    /* Schema evolution: ALTER TABLE ADD (...) + index create/drop */
+    corm_model_t* m2[1] = {&ora_user_v2_model};
+    assert(corm_auto_migrate(db, m2, 1) == CORM_OK);
+    assert(corm_create_index(db, "corm_ora_it_users", "age", "idx_ora_it_age", 0) == CORM_OK);
+    assert(corm_drop_index(db, "idx_ora_it_age") == CORM_OK);
+}
+
+static void
+test_tx_isolation_and_migrator(corm_t* db)
+{
+    printf("  test_tx_isolation_and_migrator...\n");
+
     assert(corm_set_isolation(db, CORM_ISOLATION_READ_UNCOMMITTED) == CORM_ERR_UNSUPPORTED);
+    assert(corm_set_isolation(db, CORM_ISOLATION_REPEATABLE_READ) == CORM_ERR_UNSUPPORTED);
     assert(corm_set_isolation(db, CORM_ISOLATION_SERIALIZABLE) == CORM_OK);
-    assert(corm_begin(db) == CORM_OK);
-    assert(corm_savepoint(db, "sp1") == CORM_OK);
+
+    corm_tx_t* outer = NULL;
+    corm_tx_t* inner = NULL;
+    assert(corm_tx_begin(db, &outer) == CORM_OK);
+    assert(corm_tx_begin(db, &inner) == CORM_OK);
     ora_user_t u_tmp = {.name = "rollback_me", .age = 99, .score = 1.0};
     assert(corm_create_one(db, &ora_user_model, &u_tmp, NULL) == CORM_OK);
-    assert(corm_rollback_to(db, "sp1") == CORM_OK);
-    assert(corm_release_savepoint(db, "sp1") == CORM_OK);
-    assert(corm_commit(db) == CORM_OK);
+    assert(corm_tx_rollback(inner) == CORM_OK);
+    assert(corm_tx_commit(outer) == CORM_OK);
+    corm_tx_free(inner);
+    corm_tx_free(outer);
+
+    /* Verify inner savepoint rollback actually undid the row */
+    corm_query_t* q = corm_query_new(db, &ora_user_model);
+    assert(q != NULL);
+    corm_query_where_expr(q, corm_expr_eq(corm_expr_column("name"), corm_expr_text("rollback_me")));
+    corm_result_t* res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(res != NULL && res->row_count == 0);
+    corm_result_release(res);
+    corm_query_free(q);
+
+    /* Versioned migrator up -> status -> down */
+    (void)corm_exec(db, "DROP TABLE \"corm_ora_it_mig\"");
+    (void)corm_exec(db, "DROP TABLE \"_corm_migrations\"");
+    corm_migrator_t* migr = NULL;
+    assert(corm_migrator_create(db, &migr) == CORM_OK);
+    corm_migration_t m_v1 = {
+        .name = "001_ora_init",
+        .up_sql = "CREATE TABLE \"corm_ora_it_mig\" "
+                  "(\"id\" NUMBER(19) PRIMARY KEY, \"tag\" VARCHAR2(64))",
+        .down_sql = "DROP TABLE \"corm_ora_it_mig\"",
+    };
+    assert(corm_migrator_add(migr, m_v1) == CORM_OK);
+    assert(corm_migrator_up(migr, 0) == CORM_OK);
+
+    corm_migration_info_t* infos = NULL;
+    int                    icnt = 0;
+    assert(corm_migrator_status(migr, &infos, &icnt) == CORM_OK);
+    assert(icnt == 1 && infos[0].applied == 1);
+    corm_migrator_info_free(infos, icnt);
+
+    assert(corm_migrator_down(migr, 1) == CORM_OK);
+    corm_migrator_free(migr);
+    (void)corm_exec(db, "DROP TABLE \"_corm_migrations\"");
+}
+
+typedef struct {
+    corm_pool_t* pool;
+    int          id;
+    int          ok;
+} ora_pool_worker_t;
+
+static void*
+ora_pool_worker_fn(void* arg)
+{
+    ora_pool_worker_t* w = (ora_pool_worker_t*)arg;
+    w->ok = 1;
+    for (int i = 0; i < 10; i++) {
+        corm_t* conn = NULL;
+        if (corm_pool_acquire(w->pool, &conn) != CORM_OK || !conn) {
+            w->ok = 0;
+            break;
+        }
+        corm_result_t* res = NULL;
+        if (corm_raw(conn, "SELECT 1 FROM DUAL", &res) != CORM_OK || !res || res->row_count != 1) {
+            w->ok = 0;
+        }
+        corm_result_release(res);
+        (void)corm_pool_release(w->pool, conn);
+    }
+    return NULL;
+}
+
+static void
+test_pool_concurrency(const char* dsn)
+{
+    printf("  test_pool_concurrency...\n");
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    cfg.max_open_conns = 4;
+    cfg.max_idle_conns = 2;
+    cfg.timeout_ms = 10000;
+
+    corm_pool_t* pool = NULL;
+    assert(corm_pool_create(dsn, cfg, &pool) == CORM_OK && pool != NULL);
+
+    pthread_t         th[4];
+    ora_pool_worker_t args[4];
+    for (int i = 0; i < 4; i++) {
+        args[i] = (ora_pool_worker_t){.pool = pool, .id = i, .ok = 0};
+        assert(pthread_create(&th[i], NULL, ora_pool_worker_fn, &args[i]) == 0);
+    }
+    for (int i = 0; i < 4; i++) {
+        pthread_join(th[i], NULL);
+        assert(args[i].ok == 1);
+    }
+    corm_pool_destroy(pool);
+}
+
+int
+main(void)
+{
+    const char* dsn = getenv("CORM_ORACLE_DSN");
+    if (!dsn || !dsn[0]) {
+        printf("SKIP: CORM_ORACLE_DSN not set\n");
+        return 0;
+    }
+
+    printf("=== Oracle Integration Tests ===\n");
+    corm_init();
+    corm_t* db = NULL;
+    assert(corm_open(dsn, &db) == CORM_OK);
+    assert(db != NULL);
+    assert(corm_ping(db) == CORM_OK);
 
     (void)corm_exec(db, "DROP TABLE \"corm_ora_it_users\"");
+    test_crud_pagination_and_upsert(db);
+    test_tx_isolation_and_migrator(db);
+    (void)corm_exec(db, "DROP TABLE \"corm_ora_it_users\"");
     assert(corm_close(db) == CORM_OK);
+
+    test_pool_concurrency(dsn);
+
     printf("Oracle integration tests PASSED\n");
     return 0;
 }

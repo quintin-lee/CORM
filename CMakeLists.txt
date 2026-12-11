@@ -430,6 +430,11 @@ if(CORM_BUILD_TESTS)
         target_link_libraries(test_sqlite corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_sqlite COMMAND test_sqlite)
 
+        add_executable(test_oracle tests/test_oracle.c)
+        target_link_libraries(test_oracle corm ${CORM_EXTRA_LIBS})
+        target_include_directories(test_oracle PRIVATE src)
+        add_test(NAME test_oracle COMMAND test_oracle)
+
         add_executable(test_backend_drivers tests/test_backend_drivers.c)
         target_link_libraries(test_backend_drivers corm ${CORM_EXTRA_LIBS})
         target_include_directories(test_backend_drivers PRIVATE src)
