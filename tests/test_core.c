@@ -532,6 +532,28 @@ test_result_datetime_string(void)
     PASS();
 }
 
+/* ── Failed open: no leak, reason readable via corm_open_error() ── */
+static void
+test_open_failure_reports_reason(void)
+{
+    TEST("corm_open failure exposes corm_open_error()");
+    corm_t* db = NULL;
+    /* Parent directory does not exist, so sqlite3_open_v2 must fail. */
+    corm_err_t err = corm_open("sqlite3:///nonexistent_corm_dir_xyz/a.db", &db);
+    assert(err != CORM_OK);
+    assert(db == NULL);
+    const char* why = corm_open_error();
+    assert(why != NULL && why[0] != '\0');
+
+    assert(corm_open(NULL, &db) == CORM_ERR_NULL);
+    assert(corm_open_error() != NULL);
+
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_open_error() == NULL);
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -555,6 +577,7 @@ main(void)
     test_tx_commit_failure_recovery();
     test_datetime_iso_offsets();
     test_result_datetime_string();
+    test_open_failure_reports_reason();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

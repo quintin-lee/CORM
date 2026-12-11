@@ -148,6 +148,14 @@ extern const corm_error_t* corm_get_error(const corm_t* db);
  *  DEPRECATED — prefer corm_get_error() for structured access. */
 extern corm_err_t corm_last_error(corm_t* db, char* buf, size_t bufsz);
 
+/** Reason the most recent corm_open() / corm_open_with_config() on the
+ *  calling thread failed (no handle exists to query in that case).
+ *  Returns NULL when the last open on this thread succeeded or none ran.
+ *  The string is thread-local and owned by CORM. CORM never copies the DSN
+ *  into it, but driver messages may name the host or user. It stays valid
+ *  until the next open attempt on the same thread. */
+extern const char* corm_open_error(void);
+
 /** Auto-migrate: create missing tables and add missing columns for the given
  * models. */
 extern corm_err_t corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count);

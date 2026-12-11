@@ -436,6 +436,21 @@ corm_init_locked_backend_ops(corm_t* db)
     db->backend = &db->backend_ops;
 }
 
+/* Populate a freshly calloc'd handle with its config, ABI tag, default
+ * allocators and DSN fingerprint. Cannot fail. */
+static void
+corm_open_init_fields(corm_t* db, const char* dsn, corm_config_t config)
+{
+    db->config = config;
+    db->abi_version = CORM_ABI_VERSION;
+    db->last_err = CORM_OK;
+    db->malloc_fn = atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
+    db->realloc_fn = atomic_load_explicit(&g_realloc_fn, memory_order_acquire);
+    db->free_fn = atomic_load_explicit(&g_free_fn, memory_order_acquire);
+    db->strdup_fn = atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
+    corm_sha256_bytes(dsn, strlen(dsn), db->dsn_hash);
+}
+
 corm_err_t
 corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
 {
@@ -468,24 +483,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     pthread_mutexattr_destroy(&attr);
     lock_init = true;
 
-    db->config = config;
-    db->abi_version = CORM_ABI_VERSION;
-    db->last_err = CORM_OK;
-    db->err_msg = NULL;
-    db->err_sql = NULL;
-    db->last_error_sql = NULL;
-    db->os_errno = 0;
-
-    /* Initialize per-connection allocators to global defaults */
-    db->malloc_fn = atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
-    db->realloc_fn = atomic_load_explicit(&g_realloc_fn, memory_order_acquire);
-    db->free_fn = atomic_load_explicit(&g_free_fn, memory_order_acquire);
-    db->strdup_fn = atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
-    db->owning_pool = NULL;
-    db->tx_depth = 0;
-    db->sp_count = 0;
-    db->sp_seq = 0;
-    corm_sha256_bytes(dsn, strlen(dsn), db->dsn_hash);
+    corm_open_init_fields(db, dsn, config);
 
     err = corm_model_registry_init(&db->registry);
     if (err != CORM_OK) {

@@ -16,6 +16,7 @@
 typedef struct {
     char* msg;
     char* sql;
+    char* open_msg; /* reason for the last failed corm_open* on this thread */
 } corm_error_tls_t;
 
 static pthread_key_t              corm_error_tls_key;
@@ -221,6 +222,7 @@ corm_error_tls_destroy(void* ptr)
     corm_error_tls_t* tls = (corm_error_tls_t*)ptr;
     corm_free(tls->msg);
     corm_free(tls->sql);
+    corm_free(tls->open_msg);
     corm_free(tls);
 }
 
@@ -230,7 +232,44 @@ corm_error_tls_key_init(void)
     (void)pthread_key_create(&corm_error_tls_key, corm_error_tls_destroy);
 }
 
+/* Return this thread's error scratch block, allocating it on first use. */
+static corm_error_tls_t*
+corm_error_tls_get(void)
+{
+    pthread_once(&corm_error_tls_key_once, corm_error_tls_key_init);
+    corm_error_tls_t* tls = (corm_error_tls_t*)pthread_getspecific(corm_error_tls_key);
+    if (!tls) {
+        tls = (corm_error_tls_t*)corm_calloc(1, sizeof(corm_error_tls_t));
+        if (!tls) {
+            return NULL;
+        }
+        if (pthread_setspecific(corm_error_tls_key, tls) != 0) {
+            corm_free(tls);
+            return NULL;
+        }
+    }
+    return tls;
+}
+
 /* ── Public Error API ── */
+
+void
+corm_error_set_open_msg(const char* msg)
+{
+    corm_error_tls_t* tls = corm_error_tls_get();
+    if (!tls) {
+        return;
+    }
+    corm_free(tls->open_msg);
+    tls->open_msg = msg ? corm_strdup(msg) : NULL;
+}
+
+const char*
+corm_open_error(void)
+{
+    corm_error_tls_t* tls = corm_error_tls_get();
+    return tls ? tls->open_msg : NULL;
+}
 
 const corm_error_t*
 corm_get_error(const corm_t* db)
@@ -239,16 +278,9 @@ corm_get_error(const corm_t* db)
         return NULL;
     }
 
-    pthread_once(&corm_error_tls_key_once, corm_error_tls_key_init);
-    corm_error_tls_t* tls = (corm_error_tls_t*)pthread_getspecific(corm_error_tls_key);
+    corm_error_tls_t* tls = corm_error_tls_get();
     if (!tls) {
-        tls = (corm_error_tls_t*)corm_malloc(sizeof(corm_error_tls_t));
-        if (!tls) {
-            return NULL;
-        }
-        tls->msg = NULL;
-        tls->sql = NULL;
-        pthread_setspecific(corm_error_tls_key, tls);
+        return NULL;
     }
 
     /* Free previous TLS copies to avoid leaking across calls */

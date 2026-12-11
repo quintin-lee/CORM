@@ -47,6 +47,10 @@ corm_err_t corm_exec_write_recorded(corm_t*       db,
                                     int*          out_affected);
 corm_err_t corm_exec_op_recorded(corm_t* db, corm_recorded_op_fn fn, void* ctx);
 
+/** Record (copy) the reason for a failed corm_open* on the calling thread;
+ *  NULL clears it. Read back through corm_open_error(). */
+void corm_error_set_open_msg(const char* msg);
+
 typedef struct {
     corm_hash_t models_by_table;
 } corm_registry_t;
