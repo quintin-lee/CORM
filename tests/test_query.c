@@ -53,6 +53,24 @@ static corm_model_t test_user_model = {
     .primary_key = &test_user_fields[0],
 };
 
+typedef struct {
+    int id;
+} where_params_row_t;
+
+static corm_field_t where_params_fields[] = {
+    {.name = "id",
+     .type = CORM_INT,
+     .offset = offsetof(where_params_row_t, id),
+     .size = sizeof(int)},
+};
+
+static corm_model_t where_params_model = {
+    .table_name = "where_params",
+    .struct_size = sizeof(where_params_row_t),
+    .fields = where_params_fields,
+    .field_count = 1,
+};
+
 /* We test the query builder's SQL construction */
 
 static void
@@ -519,6 +537,39 @@ test_expr_ownership_and_column_copy(void)
     PASS();
 }
 
+static void
+test_where_params(void)
+{
+    TEST("corm_query_where_params appends and binds values");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_query_t* q = corm_query_new(db, &where_params_model);
+    assert(q != NULL);
+
+    corm_value_t vals[2] = {
+        {.type = CORM_INT,    .is_null = false, .v.i = 18     },
+        {.type = CORM_STRING, .is_null = false, .v.s = "alice"},
+    };
+    assert(corm_query_where_params(q, "age > ? AND name = ?", vals, 2) == q);
+    assert(q->param_count == 2);
+    assert(q->params[0].v.i == 18);
+    assert(strcmp(q->params[1].v.s, "alice") == 0);
+    assert(q->params[1].v.s != vals[1].v.s); /* 深拷贝 */
+    assert(strcmp(corm_strbuf_cstr(&q->where), "age > ? AND name = ?") == 0);
+
+    corm_query_free(q);
+
+    corm_query_t* bad = corm_query_new(db, &where_params_model);
+    assert(bad != NULL);
+    assert(corm_query_where_params(bad, "id = ?", NULL, 1) == bad);
+    assert(bad->build_err == CORM_ERR_BOUNDS);
+    corm_query_free(bad);
+
+    corm_close(db);
+    PASS();
+}
+
 typedef struct {
     int64_t id;
     char    name[64];
@@ -660,6 +711,7 @@ main(void)
     test_query_count();
     test_raii_cleanup();
     test_expr_ownership_and_column_copy();
+    test_where_params();
     test_prod13_query_builder_and_conversions();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);

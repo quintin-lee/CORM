@@ -698,6 +698,10 @@ corm_close(corm_t* db)
    * closing is set under the same lock so a concurrent submit cannot
    * slip in between this check and teardown. */
     pthread_mutex_lock(&db->backend_lock);
+    if (db->closing) {
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_CLOSED;
+    }
     if (db->async_inflight > 0) {
         corm_set_error(
             db, CORM_ERR_BUSY, "Cannot close: %d async operation(s) in flight", db->async_inflight);
@@ -731,6 +735,19 @@ corm_close(corm_t* db)
 }
 
 corm_err_t
+corm_close_ptr(corm_t** dbp)
+{
+    if (!dbp || !*dbp) {
+        return CORM_OK;
+    }
+    corm_err_t err = corm_close(*dbp);
+    if (err == CORM_OK) {
+        *dbp = NULL;
+    }
+    return err;
+}
+
+corm_err_t
 corm_ping(corm_t* db)
 {
     if (!db || !db->backend) {
@@ -748,6 +765,12 @@ corm_ping(corm_t* db)
     corm_record_op_finish_locked(db, rc, NULL, NULL, NULL);
     pthread_mutex_unlock(&db->backend_lock);
     return rc;
+}
+
+bool
+corm_backend_supports_interrupt(corm_t* db)
+{
+    return db != NULL && db->backend != NULL && db->backend->interrupt != NULL;
 }
 
 /* ── Raw SQL ── */
@@ -1045,6 +1068,7 @@ corm_set_connection_allocator(corm_t*         db,
     if (!db) {
         return;
     }
+    pthread_mutex_lock(&db->backend_lock);
     db->malloc_fn =
         malloc_fn ? malloc_fn : atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
     db->realloc_fn =
@@ -1052,6 +1076,7 @@ corm_set_connection_allocator(corm_t*         db,
     db->free_fn = free_fn ? free_fn : atomic_load_explicit(&g_free_fn, memory_order_acquire);
     db->strdup_fn =
         strdup_fn ? strdup_fn : atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
+    pthread_mutex_unlock(&db->backend_lock);
 }
 
 /* ── Backend initialization ── */

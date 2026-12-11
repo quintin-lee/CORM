@@ -1,4 +1,5 @@
 #include "corm/corm_pub.h"
+#include "internal/corm_internal.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -210,6 +211,91 @@ test_custom_allocator_backend(void)
 
     assert(g_alloc_count == 0);
     corm_set_allocator(NULL, NULL, NULL, NULL);
+    PASS();
+}
+
+static void
+test_connection_allocator_api(void)
+{
+    TEST("per-connection allocator setter is safe and connection stays usable");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_set_connection_allocator(db, my_malloc, my_realloc, my_free, my_strdup);
+
+    assert(corm_exec(db, "CREATE TABLE alloc_conn (id INTEGER)") == CORM_OK);
+
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT 1 AS v", &r) == CORM_OK);
+    assert(r != NULL);
+    corm_result_release(r);
+
+    corm_close(db);
+    PASS();
+}
+
+static void
+test_close_ptr_idempotent(void)
+{
+    TEST("corm_close_ptr closes once and nulls the pointer");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(db != NULL);
+
+    assert(corm_close_ptr(&db) == CORM_OK);
+    assert(db == NULL);
+
+    /* 已为 NULL 时重复调用必须是安全的空操作 */
+    assert(corm_close_ptr(&db) == CORM_OK);
+    assert(db == NULL);
+
+    /* NULL 指针参数同样安全 */
+    assert(corm_close_ptr(NULL) == CORM_OK);
+    PASS();
+}
+
+static void
+test_result_string_dup(void)
+{
+    TEST("corm_result_string_dup survives result release");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT 'hello' AS v", &r) == CORM_OK);
+    assert(r != NULL);
+
+    char* copy = corm_result_string_dup(r, 0, 0);
+    assert(copy != NULL);
+    assert(strcmp(copy, "hello") == 0);
+
+    /* 越界访问返回 NULL */
+    assert(corm_result_string_dup(r, 9, 9) == NULL);
+
+    corm_result_release(r);
+
+    /* 原 result 已释放，副本仍然有效 */
+    assert(strcmp(copy, "hello") == 0);
+    corm_free(copy);
+    corm_close(db);
+    PASS();
+}
+
+static void
+test_close_reentry_guard(void)
+{
+    TEST("corm_close refuses re-entry while closing");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(db != NULL);
+
+    /* Simulate an in-progress close: the guard must refuse the second entry. */
+    db->closing = 1;
+    assert(corm_close(db) == CORM_ERR_CLOSED);
+    db->closing = 0;
+
+    /* Once the closing flag is cleared, a normal close still succeeds. */
+    assert(corm_close(db) == CORM_OK);
     PASS();
 }
 
@@ -645,6 +731,19 @@ test_open_stub_backend_reports_nobackend(void)
     PASS();
 }
 
+static void
+test_backend_interrupt_capability(void)
+{
+    TEST("backend interrupt capability is queryable");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_backend_supports_interrupt(db) == true);
+    corm_close(db);
+
+    assert(corm_backend_supports_interrupt(NULL) == false);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -658,6 +757,10 @@ main(void)
     test_transaction_helper();
     test_custom_allocator();
     test_custom_allocator_backend();
+    test_connection_allocator_api();
+    test_close_ptr_idempotent();
+    test_result_string_dup();
+    test_close_reentry_guard();
     test_tx_nested_transaction();
     test_tx_nested_rollback();
     test_tx_nested_savepoint();
@@ -672,6 +775,7 @@ main(void)
     test_dsn_parse_schemes();
     test_dsn_parse_rejects_invalid();
     test_open_stub_backend_reports_nobackend();
+    test_backend_interrupt_capability();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

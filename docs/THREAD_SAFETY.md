@@ -33,6 +33,19 @@ Do not close the db before futures complete — `corm_close` refuses with
 `CORM_ERR_BUSY`; wait on / free the futures first. Abandoned futures
 (leaked `corm_future_t`) keep their worker thread alive.
 
+### Backend cancellation capability
+
+`corm_backend_supports_interrupt(db)` reports whether `corm_future_cancel()`
+can abort an executing query:
+
+| Backend   | Interrupt support | Notes |
+|-----------|-------------------|-------|
+| SQLite3   | Yes               | `sqlite3_interrupt()` |
+| PostgreSQL| Yes               | `PQcancel()` |
+| Oracle    | Yes               | `dpiConn_breakExecution()` |
+| MySQL     | No                | Cancel only marks the future; the running statement completes |
+| MongoDB   | No                | Cancel only marks the future |
+
 ## Raw backend (SPI) contract
 
 `db->backend->exec` and the `last_id` / `affected` getters are two

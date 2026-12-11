@@ -73,6 +73,10 @@ extern double corm_result_double(corm_result_t* r, int row, int col);
  *  CORM_DATETIME cells are formatted as UTC ISO-8601 ("YYYY-MM-DDTHH:MM:SSZ")
  *  and owned by the result set (freed by corm_result_release()). */
 extern const char* corm_result_string(corm_result_t* r, int row, int col);
+/** Return a newly allocated copy of the string value at (row, col).
+ *  The caller owns the returned buffer and MUST release it with corm_free().
+ *  Returns NULL when the cell is out of range, NULL, or not a string type. */
+extern char* corm_result_string_dup(corm_result_t* r, int row, int col);
 /** Format a CORM_DATETIME cell at (row, col) as UTC ISO-8601 ("YYYY-MM-DDTHH:MM:SSZ")
  *  into caller-supplied buf (bufsz >= 24). Returns buf on success, NULL if NULL,
  *  wrong type, out-of-range timestamp, or buffer too small. */

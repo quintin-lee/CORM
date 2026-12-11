@@ -37,11 +37,23 @@ extern corm_err_t corm_open(const char* dsn, corm_t** out);
 /** Open a connection with custom config (pool limits, timeouts, logging). */
 extern corm_err_t corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out);
 
-/** Close a database connection and free all resources. */
+/** Close a database connection and free all resources.
+ *  The handle becomes invalid after this call: call it exactly once.
+ *  Concurrent or repeated calls on the same non-NULL handle are undefined
+ *  behavior. Use corm_close_ptr() when the pointer may be closed twice. */
 extern corm_err_t corm_close(corm_t* db);
+
+/** Close a database connection and set @p dbp to NULL on success.
+ *  Passing NULL or a pointer to NULL is a safe no-op. */
+extern corm_err_t corm_close_ptr(corm_t** dbp);
 
 /** Ping the database to verify connectivity. */
 extern corm_err_t corm_ping(corm_t* db);
+
+/** Return true when the connection's backend implements interrupt().
+ *  When false, corm_future_cancel() only marks the future canceled and
+ *  cannot abort an already executing query. */
+extern bool corm_backend_supports_interrupt(corm_t* db);
 
 /** Set a logging callback for SQL queries. Pass NULL to disable. */
 extern void corm_set_logger(corm_t* db, corm_logger_fn logger, void* user_data);
@@ -213,9 +225,16 @@ extern corm_err_t corm_register_model(corm_t* db, corm_model_t* model);
 extern corm_err_t
 corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_body);
 
-/** Set custom memory allocator for a specific connection.
- *  If NULL, falls back to the global default allocator set via
- * corm_set_allocator(). */
+/** Set custom memory allocator hooks for a specific connection.
+ *
+ *  @note Reserved / currently not applied: this version stores the callbacks
+ *  on the connection, but allocation paths still use the process-wide
+ *  allocator configured by corm_set_allocator(). Do not rely on
+ *  per-connection allocators yet.
+ *
+ *  Passing NULL for a callback falls back to the corresponding global hook.
+ *  The callback fields are updated under backend_lock, so the call itself is
+ *  thread-safe. Current allocation paths do not consult these fields. */
 extern void corm_set_connection_allocator(corm_t*         db,
                                           corm_malloc_fn  malloc_fn,
                                           corm_realloc_fn realloc_fn,
@@ -298,14 +317,11 @@ extern corm_err_t corm_check_abi(const corm_t* db);
 
 /* ── RAII Scope-Guard Macros ── */
 
-/** RAII scope guard cleanup function for corm_t pointers (corm_close). */
+/** RAII scope guard cleanup function for corm_t pointers (corm_close_ptr). */
 static inline void
 corm_auto_db_cleanup(corm_t** dbp)
 {
-    if (dbp && *dbp) {
-        corm_close(*dbp);
-        *dbp = NULL;
-    }
+    (void)corm_close_ptr(dbp);
 }
 
 #if defined(__GNUC__) || defined(__clang__)

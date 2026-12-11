@@ -373,6 +373,38 @@ corm_query_where(corm_query_t* q, const char* condition)
 }
 
 corm_query_t*
+corm_query_where_params(corm_query_t*       q,
+                        const char*         condition,
+                        const corm_value_t* params,
+                        int                 count)
+{
+    if (!q) {
+        return NULL;
+    }
+    if (!condition) {
+        query_set_err(q, CORM_ERR_NULL);
+        return q;
+    }
+    if (count < 0 || (count > 0 && !params)) {
+        query_set_err(q, CORM_ERR_BOUNDS);
+        return q;
+    }
+    if (q->where.len > 0 && !query_append_str(q, &q->where, " AND ")) {
+        return q;
+    }
+    if (!query_append_str(q, &q->where, condition)) {
+        return q;
+    }
+    for (int i = 0; i < count; i++) {
+        corm_query_bind(q, params[i]);
+        if (q->build_err != CORM_OK) {
+            return q;
+        }
+    }
+    return q;
+}
+
+corm_query_t*
 corm_query_or_where(corm_query_t* q, const char* condition)
 {
     if (!q) {
