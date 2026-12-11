@@ -8,7 +8,7 @@ Rules checked on src/**/*.c (excluding src/memory/) and tools/**/*.c:
   4. late_global  : top-level global/static variable after first function
                     (allows EOF read-only vtables: corm_backend_t, corm_cache_ops_t)
   5. large_file   : file exceeding MAX_FILE_LINES (1200)
-  6. long_function: function exceeding MAX_FUNC_LINES (150; tightened in Stage 5)
+  6. long_function: function exceeding MAX_FUNC_LINES (120)
 
 Existing legacy debt is tracked in scripts/style_layout_baseline.json. Any new
 violation or growth above baseline fails with exit code 1.
@@ -26,7 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE_PATH = os.path.join(ROOT, "scripts", "style_layout_baseline.json")
 
 MAX_FILE_LINES = 1200
-MAX_FUNC_LINES = 150
+MAX_FUNC_LINES = 120
 
 VTABLE_TYPE_RE = re.compile(r"\b(corm_backend_t|corm_cache_ops_t)\b")
 FUNC_SIG_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{}]*\)\s*$")

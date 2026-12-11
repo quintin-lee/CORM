@@ -72,6 +72,70 @@ mysql_lib_init_once(void)
 }
 
 static corm_err_t
+mysql_apply_ssl_options(corm_t* db, MYSQL* handle, const corm_mysql_dsn_t* parsed)
+{
+    if (parsed->ssl_mode != CORM_MYSQL_SSL_UNSET) {
+#if !defined(MARIADB_BASE_VERSION)
+        unsigned int mode = SSL_MODE_PREFERRED;
+        switch (parsed->ssl_mode) {
+        case CORM_MYSQL_SSL_DISABLED:
+            mode = SSL_MODE_DISABLED;
+            break;
+        case CORM_MYSQL_SSL_PREFERRED:
+            mode = SSL_MODE_PREFERRED;
+            break;
+        case CORM_MYSQL_SSL_REQUIRED:
+            mode = SSL_MODE_REQUIRED;
+            break;
+        case CORM_MYSQL_SSL_VERIFY_CA:
+            mode = SSL_MODE_VERIFY_CA;
+            break;
+        case CORM_MYSQL_SSL_VERIFY_IDENTITY:
+            mode = SSL_MODE_VERIFY_IDENTITY;
+            break;
+        default:
+            break;
+        }
+        if (mysql_options(handle, MYSQL_OPT_SSL_MODE, &mode) != 0) {
+            corm_set_err_msg(db, "Failed to set MySQL SSL mode");
+            return CORM_ERR_BACKEND;
+        }
+#else
+        if (parsed->ssl_mode == CORM_MYSQL_SSL_DISABLED) {
+            bool disable = false;
+            mysql_options(handle, MYSQL_OPT_SSL_ENFORCE, &disable);
+            mysql_options(handle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &disable);
+        } else if (parsed->ssl_mode != CORM_MYSQL_SSL_PREFERRED) {
+            bool enforce = true;
+            if (mysql_options(handle, MYSQL_OPT_SSL_ENFORCE, &enforce) != 0) {
+                corm_set_err_msg(db, "Failed to enforce MariaDB TLS");
+                return CORM_ERR_BACKEND;
+            }
+            if ((parsed->ssl_mode == CORM_MYSQL_SSL_VERIFY_CA ||
+                 parsed->ssl_mode == CORM_MYSQL_SSL_VERIFY_IDENTITY) &&
+                mysql_options(handle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &enforce) != 0) {
+                corm_set_err_msg(db, "Failed to enable MariaDB server cert verification");
+                return CORM_ERR_BACKEND;
+            }
+        }
+#endif
+    }
+    if (parsed->ssl_ca[0] && mysql_options(handle, MYSQL_OPT_SSL_CA, parsed->ssl_ca) != 0) {
+        corm_set_err_msg(db, "Failed to set MySQL SSL CA");
+        return CORM_ERR_BACKEND;
+    }
+    if (parsed->ssl_cert[0] && mysql_options(handle, MYSQL_OPT_SSL_CERT, parsed->ssl_cert) != 0) {
+        corm_set_err_msg(db, "Failed to set MySQL SSL cert");
+        return CORM_ERR_BACKEND;
+    }
+    if (parsed->ssl_key[0] && mysql_options(handle, MYSQL_OPT_SSL_KEY, parsed->ssl_key) != 0) {
+        corm_set_err_msg(db, "Failed to set MySQL SSL key");
+        return CORM_ERR_BACKEND;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
 mysql_open(corm_t* db, const char* dsn)
 {
     pthread_once(&g_mysql_lib_once, mysql_lib_init_once);
@@ -104,75 +168,9 @@ mysql_open(corm_t* db, const char* dsn)
     mysql_options(handle, MYSQL_OPT_WRITE_TIMEOUT, &conn_timeout);
     mysql_options(handle, MYSQL_SET_CHARSET_NAME, "utf8mb4");
 
-    if (parsed.ssl_mode != CORM_MYSQL_SSL_UNSET) {
-#if !defined(MARIADB_BASE_VERSION)
-        unsigned int mode = SSL_MODE_PREFERRED;
-        switch (parsed.ssl_mode) {
-        case CORM_MYSQL_SSL_DISABLED:
-            mode = SSL_MODE_DISABLED;
-            break;
-        case CORM_MYSQL_SSL_PREFERRED:
-            mode = SSL_MODE_PREFERRED;
-            break;
-        case CORM_MYSQL_SSL_REQUIRED:
-            mode = SSL_MODE_REQUIRED;
-            break;
-        case CORM_MYSQL_SSL_VERIFY_CA:
-            mode = SSL_MODE_VERIFY_CA;
-            break;
-        case CORM_MYSQL_SSL_VERIFY_IDENTITY:
-            mode = SSL_MODE_VERIFY_IDENTITY;
-            break;
-        default:
-            break;
-        }
-        if (mysql_options(handle, MYSQL_OPT_SSL_MODE, &mode) != 0) {
-            corm_set_err_msg(db, "Failed to set MySQL SSL mode");
-            mysql_close(handle);
-            rc = CORM_ERR_BACKEND;
-            goto cleanup;
-        }
-#else
-        if (parsed.ssl_mode == CORM_MYSQL_SSL_DISABLED) {
-            bool disable = false;
-            mysql_options(handle, MYSQL_OPT_SSL_ENFORCE, &disable);
-            mysql_options(handle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &disable);
-        } else if (parsed.ssl_mode != CORM_MYSQL_SSL_PREFERRED) {
-            bool enforce = true;
-            if (mysql_options(handle, MYSQL_OPT_SSL_ENFORCE, &enforce) != 0) {
-                corm_set_err_msg(db, "Failed to enforce MariaDB TLS");
-                mysql_close(handle);
-                rc = CORM_ERR_BACKEND;
-                goto cleanup;
-            }
-            if (parsed.ssl_mode == CORM_MYSQL_SSL_VERIFY_CA ||
-                parsed.ssl_mode == CORM_MYSQL_SSL_VERIFY_IDENTITY) {
-                if (mysql_options(handle, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &enforce) != 0) {
-                    corm_set_err_msg(db, "Failed to enable MariaDB server cert verification");
-                    mysql_close(handle);
-                    rc = CORM_ERR_BACKEND;
-                    goto cleanup;
-                }
-            }
-        }
-#endif
-    }
-    if (parsed.ssl_ca[0] && mysql_options(handle, MYSQL_OPT_SSL_CA, parsed.ssl_ca) != 0) {
-        corm_set_err_msg(db, "Failed to set MySQL SSL CA");
+    rc = mysql_apply_ssl_options(db, handle, &parsed);
+    if (rc != CORM_OK) {
         mysql_close(handle);
-        rc = CORM_ERR_BACKEND;
-        goto cleanup;
-    }
-    if (parsed.ssl_cert[0] && mysql_options(handle, MYSQL_OPT_SSL_CERT, parsed.ssl_cert) != 0) {
-        corm_set_err_msg(db, "Failed to set MySQL SSL cert");
-        mysql_close(handle);
-        rc = CORM_ERR_BACKEND;
-        goto cleanup;
-    }
-    if (parsed.ssl_key[0] && mysql_options(handle, MYSQL_OPT_SSL_KEY, parsed.ssl_key) != 0) {
-        corm_set_err_msg(db, "Failed to set MySQL SSL key");
-        mysql_close(handle);
-        rc = CORM_ERR_BACKEND;
         goto cleanup;
     }
 

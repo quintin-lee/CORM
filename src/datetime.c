@@ -17,6 +17,59 @@ dt_parse_digits(const char* p, int count, int* out)
     return true;
 }
 
+static bool
+dt_parse_frac_and_tz(const char** pp, int64_t* out_offset_sec)
+{
+    const char* p = *pp;
+    if (*p == '.') {
+        p++;
+        int frac_digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            frac_digits++;
+            p++;
+        }
+        if (frac_digits < 1 || frac_digits > 9) {
+            return false;
+        }
+    }
+
+    int64_t tz_offset_sec = 0;
+    if (*p == 'Z' || *p == 'z') {
+        p++;
+    } else if (*p == '+' || *p == '-') {
+        int sign = (*p == '+') ? 1 : -1;
+        int tz_h = 0, tz_m = 0;
+        p++;
+        if (!dt_parse_digits(p, 2, &tz_h)) {
+            return false;
+        }
+        p += 2;
+        if (*p == ':') {
+            p++;
+            if (!dt_parse_digits(p, 2, &tz_m)) {
+                return false;
+            }
+            p += 2;
+        } else if (*p >= '0' && *p <= '9') {
+            if (!dt_parse_digits(p, 2, &tz_m)) {
+                return false;
+            }
+            p += 2;
+        }
+        if (tz_h < 0 || tz_h > 23 || tz_m < 0 || tz_m > 59) {
+            return false;
+        }
+        tz_offset_sec = (int64_t)sign * ((int64_t)tz_h * 3600 + (int64_t)tz_m * 60);
+    }
+
+    if (*p != '\0') {
+        return false;
+    }
+    *pp = p;
+    *out_offset_sec = tz_offset_sec;
+    return true;
+}
+
 int64_t
 corm_datetime_from_iso(const char* s, corm_err_t* err)
 {
@@ -40,63 +93,8 @@ corm_datetime_from_iso(const char* s, corm_err_t* err)
     }
 
     const char* p = s + 19;
-    if (*p == '.') {
-        p++;
-        int frac_digits = 0;
-        while (*p >= '0' && *p <= '9') {
-            frac_digits++;
-            p++;
-        }
-        if (frac_digits < 1 || frac_digits > 9) {
-            if (err) {
-                *err = CORM_ERR_TYPE;
-            }
-            return 0;
-        }
-    }
-
-    int64_t tz_offset_sec = 0;
-    if (*p == 'Z' || *p == 'z') {
-        p++;
-    } else if (*p == '+' || *p == '-') {
-        int sign = (*p == '+') ? 1 : -1;
-        int tz_h = 0, tz_m = 0;
-        p++;
-        if (!dt_parse_digits(p, 2, &tz_h)) {
-            if (err) {
-                *err = CORM_ERR_TYPE;
-            }
-            return 0;
-        }
-        p += 2;
-        if (*p == ':') {
-            p++;
-            if (!dt_parse_digits(p, 2, &tz_m)) {
-                if (err) {
-                    *err = CORM_ERR_TYPE;
-                }
-                return 0;
-            }
-            p += 2;
-        } else if (*p >= '0' && *p <= '9') {
-            if (!dt_parse_digits(p, 2, &tz_m)) {
-                if (err) {
-                    *err = CORM_ERR_TYPE;
-                }
-                return 0;
-            }
-            p += 2;
-        }
-        if (tz_h < 0 || tz_h > 23 || tz_m < 0 || tz_m > 59) {
-            if (err) {
-                *err = CORM_ERR_TYPE;
-            }
-            return 0;
-        }
-        tz_offset_sec = (int64_t)sign * ((int64_t)tz_h * 3600 + (int64_t)tz_m * 60);
-    }
-
-    if (*p != '\0') {
+    int64_t     tz_offset_sec = 0;
+    if (!dt_parse_frac_and_tz(&p, &tz_offset_sec)) {
         if (err) {
             *err = CORM_ERR_TYPE;
         }

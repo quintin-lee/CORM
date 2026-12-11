@@ -36,64 +36,104 @@ sqlite_pick_rowid_alias(const corm_model_t* model)
  * Appends: <quoted_name> <type> [constraints...] to sql.
  * Returns CORM_OK on success, or error code on failure. */
 static corm_err_t
+append_column_type(corm_strbuf_t*      sql,
+                   corm_backend_type_t backend,
+                   int                 pk_count,
+                   const corm_field_t* f,
+                   const char**        sqlite_autoinc_col,
+                   bool*               early_done)
+{
+    *early_done = false;
+    if (!(f->flags & CORM_FLAG_AUTOINC)) {
+        char type_buf[64];
+        corm_dialect_type_name_str(backend, f->type, f->size, type_buf, sizeof(type_buf));
+        return corm_strbuf_appendf(sql, " %s", type_buf);
+    }
+    if (backend == CORM_BACKEND_MYSQL) {
+        /* MySQL needs type before AUTO_INCREMENT, e.g. "INT AUTO_INCREMENT" */
+        char type_buf[64];
+        corm_dialect_type_name_str(backend, f->type, f->size, type_buf, sizeof(type_buf));
+        return corm_strbuf_appendf(sql, " %s AUTO_INCREMENT", type_buf);
+    }
+    if (backend == CORM_BACKEND_POSTGRES) {
+        const char* pg_seq = (f->type == CORM_INT64) ? "BIGSERIAL" : "SERIAL";
+        if ((f->flags & CORM_FLAG_PRIMARY) && pk_count == 1) {
+            *early_done = true;
+            return corm_strbuf_appendf(sql, " %s PRIMARY KEY", pg_seq);
+        }
+        return corm_strbuf_appendf(sql, " %s", pg_seq);
+    }
+    if (backend == CORM_BACKEND_SQLITE) {
+        if ((f->flags & CORM_FLAG_PRIMARY) && pk_count == 1) {
+            *early_done = true;
+            return corm_strbuf_appendf(sql, " %s", corm_dialect_autoinc(backend));
+        }
+        /* SQLite only natively auto-increments a single INTEGER PRIMARY KEY.
+         * For composite PK (or non-PK) autoinc columns, declare INTEGER and
+         * backfill missing/zero values from rowid via an AFTER INSERT trigger. */
+        if (*sqlite_autoinc_col != NULL) {
+            return CORM_ERR_UNSUPPORTED;
+        }
+        *sqlite_autoinc_col = f->name;
+        return corm_strbuf_append(sql, " INTEGER");
+    }
+    *early_done = true;
+    return corm_strbuf_appendf(sql, " %s", corm_dialect_autoinc(backend));
+}
+
+static corm_err_t
+append_column_fk_ref(corm_strbuf_t* sql, corm_backend_type_t backend, const char* fk_ref)
+{
+    if (!corm_is_valid_fk_ref(fk_ref)) {
+        return CORM_ERR_TYPE;
+    }
+    corm_err_t sb_err = corm_strbuf_append(sql, " REFERENCES ");
+    if (sb_err != CORM_OK) {
+        return sb_err;
+    }
+    const char* dot = strchr(fk_ref, '.');
+    if (dot) {
+        size_t tlen = (size_t)(dot - fk_ref);
+        char   ref_tbl[128];
+        if (tlen >= sizeof(ref_tbl)) {
+            return CORM_ERR_BOUNDS;
+        }
+        memcpy(ref_tbl, fk_ref, tlen);
+        ref_tbl[tlen] = '\0';
+        sb_err = corm_append_quoted_ident(sql, backend, ref_tbl);
+    } else {
+        sb_err = corm_append_quoted_ident(sql, backend, fk_ref);
+    }
+    if (sb_err != CORM_OK) {
+        return sb_err;
+    }
+    sb_err = corm_strbuf_append(sql, "(");
+    if (sb_err != CORM_OK) {
+        return sb_err;
+    }
+    sb_err = corm_append_quoted_ident(sql, backend, dot ? (dot + 1) : "id");
+    if (sb_err != CORM_OK) {
+        return sb_err;
+    }
+    return corm_strbuf_append(sql, ")");
+}
+
+static corm_err_t
 build_column_def(corm_strbuf_t*      sql,
                  corm_backend_type_t backend,
                  int                 pk_count,
                  const corm_field_t* f,
                  const char**        sqlite_autoinc_col)
 {
-    corm_err_t sb_err = CORM_OK;
-
-    /* Column name */
-    sb_err = corm_append_quoted_ident(sql, backend, f->name);
+    corm_err_t sb_err = corm_append_quoted_ident(sql, backend, f->name);
     if (sb_err != CORM_OK) {
         return sb_err;
     }
 
-    /* Column type */
-    if (f->flags & CORM_FLAG_AUTOINC) {
-        if (backend == CORM_BACKEND_MYSQL) {
-            /* MySQL needs type before AUTO_INCREMENT, e.g. "INT AUTO_INCREMENT" */
-            char type_buf[64];
-            corm_dialect_type_name_str(backend, f->type, f->size, type_buf, sizeof(type_buf));
-            sb_err = corm_strbuf_appendf(sql, " %s AUTO_INCREMENT", type_buf);
-            if (sb_err != CORM_OK) {
-                return sb_err;
-            }
-        } else if (backend == CORM_BACKEND_POSTGRES) {
-            const char* pg_seq = (f->type == CORM_INT64) ? "BIGSERIAL" : "SERIAL";
-            if ((f->flags & CORM_FLAG_PRIMARY) && pk_count == 1) {
-                return corm_strbuf_appendf(sql, " %s PRIMARY KEY", pg_seq);
-            }
-            sb_err = corm_strbuf_appendf(sql, " %s", pg_seq);
-            if (sb_err != CORM_OK) {
-                return sb_err;
-            }
-        } else if (backend == CORM_BACKEND_SQLITE) {
-            if ((f->flags & CORM_FLAG_PRIMARY) && pk_count == 1) {
-                return corm_strbuf_appendf(sql, " %s", corm_dialect_autoinc(backend));
-            }
-            /* SQLite only natively auto-increments a single INTEGER PRIMARY KEY.
-       * For composite PK (or non-PK) autoinc columns, declare INTEGER and
-       * backfill missing/zero values from rowid via an AFTER INSERT trigger. */
-            if (*sqlite_autoinc_col != NULL) {
-                return CORM_ERR_UNSUPPORTED;
-            }
-            *sqlite_autoinc_col = f->name;
-            sb_err = corm_strbuf_append(sql, " INTEGER");
-            if (sb_err != CORM_OK) {
-                return sb_err;
-            }
-        } else {
-            return corm_strbuf_appendf(sql, " %s", corm_dialect_autoinc(backend));
-        }
-    } else {
-        char type_buf[64];
-        corm_dialect_type_name_str(backend, f->type, f->size, type_buf, sizeof(type_buf));
-        sb_err = corm_strbuf_appendf(sql, " %s", type_buf);
-        if (sb_err != CORM_OK) {
-            return sb_err;
-        }
+    bool early_done = false;
+    sb_err = append_column_type(sql, backend, pk_count, f, sqlite_autoinc_col, &early_done);
+    if (sb_err != CORM_OK || early_done) {
+        return sb_err;
     }
 
     /* Constraints */
@@ -119,7 +159,7 @@ build_column_def(corm_strbuf_t*      sql,
         }
     } else if (backend == CORM_BACKEND_SQLITE && (f->flags & CORM_FLAG_AUTOINC)) {
         /* Allows INSERT to omit the autoinc column even with NOT NULL before
-     * trigger runs. */
+         * trigger runs. */
         sb_err = corm_strbuf_append(sql, " DEFAULT 0");
         if (sb_err != CORM_OK) {
             return sb_err;
@@ -136,42 +176,7 @@ build_column_def(corm_strbuf_t*      sql,
 
     /* Foreign key reference — format: "referenced_table.referenced_column" */
     if (f->fk_ref) {
-        if (!corm_is_valid_fk_ref(f->fk_ref)) {
-            return CORM_ERR_TYPE;
-        }
-        sb_err = corm_strbuf_append(sql, " REFERENCES ");
-        if (sb_err != CORM_OK) {
-            return sb_err;
-        }
-        const char* dot = strchr(f->fk_ref, '.');
-        if (dot) {
-            size_t tlen = (size_t)(dot - f->fk_ref);
-            char   ref_tbl[128];
-            if (tlen >= sizeof(ref_tbl)) {
-                return CORM_ERR_BOUNDS;
-            }
-            memcpy(ref_tbl, f->fk_ref, tlen);
-            ref_tbl[tlen] = '\0';
-            sb_err = corm_append_quoted_ident(sql, backend, ref_tbl);
-        } else {
-            sb_err = corm_append_quoted_ident(sql, backend, f->fk_ref);
-        }
-        if (sb_err != CORM_OK) {
-            return sb_err;
-        }
-        sb_err = corm_strbuf_append(sql, "(");
-        if (sb_err != CORM_OK) {
-            return sb_err;
-        }
-        if (dot) {
-            sb_err = corm_append_quoted_ident(sql, backend, dot + 1);
-        } else {
-            sb_err = corm_append_quoted_ident(sql, backend, "id");
-        }
-        if (sb_err != CORM_OK) {
-            return sb_err;
-        }
-        sb_err = corm_strbuf_append(sql, ")");
+        sb_err = append_column_fk_ref(sql, backend, f->fk_ref);
     }
     return sb_err;
 }

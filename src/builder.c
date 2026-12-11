@@ -56,6 +56,50 @@ pg_dollar_tag_len(const char* p)
     return (size_t)(t - p + 1);
 }
 
+static const char*
+skip_block_comment(const char* p, corm_backend_type_t bt)
+{
+    p += 2;
+    if (bt == CORM_BACKEND_POSTGRES) {
+        int depth = 1;
+        while (*p && depth > 0) {
+            if (*p == '/' && *(p + 1) == '*') {
+                depth++;
+                p += 2;
+            } else if (*p == '*' && *(p + 1) == '/') {
+                depth--;
+                p += 2;
+            } else {
+                p++;
+            }
+        }
+        return (depth > 0) ? NULL : (p - 1);
+    }
+    while (*p && !(*p == '*' && *(p + 1) == '/')) {
+        p++;
+    }
+    return (*p == '\0') ? NULL : (p + 1);
+}
+
+static const char*
+skip_dollar_quote(const char* p, bool* handled)
+{
+    size_t tlen = pg_dollar_tag_len(p);
+    if (tlen == 0) {
+        *handled = false;
+        return p;
+    }
+    *handled = true;
+    const char* cur = p + tlen;
+    while (*cur) {
+        if (*cur == '$' && strncmp(cur, p, tlen) == 0) {
+            return cur + tlen - 1;
+        }
+        cur++;
+    }
+    return NULL;
+}
+
 /* Find the next unquoted, uncommented '?' placeholder in `text`, skipping
  * dialect-specific string literals, quoted identifiers, dollar-quotes, and
  * line/block comments (including PostgreSQL nested comments and E'...'). */
@@ -129,32 +173,9 @@ corm_find_next_placeholder(const char* text, corm_backend_type_t bt)
             continue;
         }
         if (*p == '/' && *(p + 1) == '*') {
-            p += 2;
-            if (bt == CORM_BACKEND_POSTGRES) {
-                int depth = 1;
-                while (*p && depth > 0) {
-                    if (*p == '/' && *(p + 1) == '*') {
-                        depth++;
-                        p += 2;
-                    } else if (*p == '*' && *(p + 1) == '/') {
-                        depth--;
-                        p += 2;
-                    } else {
-                        p++;
-                    }
-                }
-                if (depth > 0) {
-                    return NULL;
-                }
-                p--;
-            } else {
-                while (*p && !(*p == '*' && *(p + 1) == '/')) {
-                    p++;
-                }
-                if (*p == '\0') {
-                    return NULL;
-                }
-                p++;
+            p = skip_block_comment(p, bt);
+            if (!p) {
+                return NULL;
             }
             continue;
         }
@@ -166,21 +187,12 @@ corm_find_next_placeholder(const char* text, corm_backend_type_t bt)
             continue;
         }
         if (bt == CORM_BACKEND_POSTGRES && *p == '$') {
-            size_t tlen = pg_dollar_tag_len(p);
-            if (tlen > 0) {
-                const char* cur = p + tlen;
-                const char* close = NULL;
-                while (*cur) {
-                    if (*cur == '$' && strncmp(cur, p, tlen) == 0) {
-                        close = cur;
-                        break;
-                    }
-                    cur++;
-                }
-                if (!close) {
+            bool handled = false;
+            p = skip_dollar_quote(p, &handled);
+            if (handled) {
+                if (!p) {
                     return NULL;
                 }
-                p = close + tlen - 1;
                 continue;
             }
         }

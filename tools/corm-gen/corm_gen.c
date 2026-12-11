@@ -81,6 +81,91 @@ die_fmt(const char* fmt, ...)
 /* ── SQLite DB schema reader ──────────────────────────────────────── */
 
 static void
+read_table_columns_from_db(sqlite3* db, tbl_t* tables, int idx)
+{
+    tbl_t* tbl = &tables[idx];
+    char*  sql = sqlite3_mprintf("PRAGMA table_info(\"%w\")", tbl->name);
+    if (!sql) {
+        free(tables);
+        sqlite3_close(db);
+        die_fmt("Out of memory");
+    }
+
+    sqlite3_stmt* cs = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &cs, NULL) != SQLITE_OK) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "%s", sqlite3_errmsg(db));
+        sqlite3_free(sql);
+        free(tables);
+        sqlite3_close(db);
+        die_fmt("SQL error: %s", msg);
+    }
+    sqlite3_free(sql);
+
+    int rc;
+    while ((rc = sqlite3_step(cs)) == SQLITE_ROW) {
+        if (tbl->col_count >= SQLITE_MAX_COLUMNS) {
+            break;
+        }
+        col_t* c = &tbl->cols[tbl->col_count];
+        memset(c, 0, sizeof(*c));
+
+        const unsigned char* nm = sqlite3_column_text(cs, 1);
+        const unsigned char* tp = sqlite3_column_text(cs, 2);
+        int                  nul = sqlite3_column_int(cs, 3);
+        const unsigned char* dv = sqlite3_column_text(cs, 4);
+        int                  pk = sqlite3_column_int(cs, 5);
+
+        if (!nm || !((const char*)nm)[0]) {
+            char tname[SQLITE_MAX_NAME];
+            snprintf(tname, sizeof(tname), "%s", tbl->name);
+            sqlite3_finalize(cs);
+            free(tables);
+            sqlite3_close(db);
+            die_fmt("NULL or empty column name in table %s", tname);
+        }
+        strncpy(c->name, (const char*)nm, sizeof(c->name) - 1);
+        if (tp) {
+            strncpy(c->sql_type, (const char*)tp, sizeof(c->sql_type) - 1);
+        }
+        c->not_null = nul ? 1u : 0u;
+        /* PRAGMA table_info returns 1,2,... for composite PK columns; normalize to 1 bit. */
+        c->pk = (pk != 0) ? 1u : 0u;
+        if (dv) {
+            strncpy(c->default_val, (const char*)dv, sizeof(c->default_val) - 1);
+            c->has_default = 1;
+        }
+        tbl->col_count++;
+    }
+    sqlite3_finalize(cs);
+    if (rc != SQLITE_DONE && tbl->col_count < SQLITE_MAX_COLUMNS) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "%s", sqlite3_errmsg(db));
+        free(tables);
+        sqlite3_close(db);
+        die_fmt("SQL error: %s", msg);
+    }
+
+    int pk_total = 0;
+    for (int j = 0; j < tbl->col_count; j++) {
+        if (tbl->cols[j].pk) {
+            pk_total++;
+        }
+    }
+    /* Detect AUTOINCREMENT: only valid when there is a single INTEGER/INT PK column. */
+    if (pk_total == 1) {
+        for (int j = 0; j < tbl->col_count; j++) {
+            if (tbl->cols[j].pk) {
+                char* t = tbl->cols[j].sql_type;
+                if (strcasecmp(t, "INTEGER") == 0 || strcasecmp(t, "INT") == 0) {
+                    tbl->cols[j].autoinc = 1;
+                }
+            }
+        }
+    }
+}
+
+static void
 read_schema_from_db(const char* path, tbl_t** out_tables, int* out_count)
 {
     sqlite3* db = NULL;
@@ -138,84 +223,7 @@ read_schema_from_db(const char* path, tbl_t** out_tables, int* out_count)
 
     /* For each table, read column info via pragma_table_info. */
     for (int i = 0; i < count; i++) {
-        char* sql = sqlite3_mprintf("PRAGMA table_info(\"%w\")", tables[i].name);
-        if (!sql) {
-            free(tables);
-            sqlite3_close(db);
-            die_fmt("Out of memory");
-        }
-
-        sqlite3_stmt* cs = NULL;
-        if (sqlite3_prepare_v2(db, sql, -1, &cs, NULL) != SQLITE_OK) {
-            char msg[256];
-            snprintf(msg, sizeof(msg), "%s", sqlite3_errmsg(db));
-            sqlite3_free(sql);
-            free(tables);
-            sqlite3_close(db);
-            die_fmt("SQL error: %s", msg);
-        }
-        sqlite3_free(sql);
-
-        while ((rc = sqlite3_step(cs)) == SQLITE_ROW) {
-            if (tables[i].col_count >= SQLITE_MAX_COLUMNS) {
-                break;
-            }
-            col_t* c = &tables[i].cols[tables[i].col_count];
-            memset(c, 0, sizeof(*c));
-
-            const unsigned char* nm = sqlite3_column_text(cs, 1);
-            const unsigned char* tp = sqlite3_column_text(cs, 2);
-            int                  nul = sqlite3_column_int(cs, 3);
-            const unsigned char* dv = sqlite3_column_text(cs, 4);
-            int                  pk = sqlite3_column_int(cs, 5);
-
-            if (!nm || !((const char*)nm)[0]) {
-                char tname[SQLITE_MAX_NAME];
-                snprintf(tname, sizeof(tname), "%s", tables[i].name);
-                sqlite3_finalize(cs);
-                free(tables);
-                sqlite3_close(db);
-                die_fmt("NULL or empty column name in table %s", tname);
-            }
-            strncpy(c->name, (const char*)nm, sizeof(c->name) - 1);
-            if (tp) {
-                strncpy(c->sql_type, (const char*)tp, sizeof(c->sql_type) - 1);
-            }
-            c->not_null = nul ? 1u : 0u;
-            /* PRAGMA table_info returns 1,2,... for composite PK columns; normalize to 1 bit. */
-            c->pk = (pk != 0) ? 1u : 0u;
-            if (dv) {
-                strncpy(c->default_val, (const char*)dv, sizeof(c->default_val) - 1);
-                c->has_default = 1;
-            }
-            tables[i].col_count++;
-        }
-        sqlite3_finalize(cs);
-        if (rc != SQLITE_DONE && tables[i].col_count < SQLITE_MAX_COLUMNS) {
-            char msg[256];
-            snprintf(msg, sizeof(msg), "%s", sqlite3_errmsg(db));
-            free(tables);
-            sqlite3_close(db);
-            die_fmt("SQL error: %s", msg);
-        }
-
-        int pk_total = 0;
-        for (int j = 0; j < tables[i].col_count; j++) {
-            if (tables[i].cols[j].pk) {
-                pk_total++;
-            }
-        }
-        /* Detect AUTOINCREMENT: only valid when there is a single INTEGER/INT PK column. */
-        if (pk_total == 1) {
-            for (int j = 0; j < tables[i].col_count; j++) {
-                if (tables[i].cols[j].pk) {
-                    char* t = tables[i].cols[j].sql_type;
-                    if (strcasecmp(t, "INTEGER") == 0 || strcasecmp(t, "INT") == 0) {
-                        tables[i].cols[j].autoinc = 1;
-                    }
-                }
-            }
-        }
+        read_table_columns_from_db(db, tables, i);
     }
 
     sqlite3_close(db);

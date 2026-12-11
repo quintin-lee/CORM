@@ -49,6 +49,63 @@ mongo_is_dup_key_err(const bson_error_t* err, const bson_t* reply)
     return false;
 }
 
+static bool
+mongo_build_lock_query(const mongo_conn_t* mc,
+                       int64_t             lock_id,
+                       int64_t             now_utc,
+                       int64_t             expires_at,
+                       bson_t*             filter,
+                       bson_t*             update,
+                       bson_t*             opts)
+{
+    bson_t or_arr, b0, b1, exp_doc, set_doc;
+    bool   ok_build = bson_append_int64(filter, "_id", -1, lock_id) &&
+                    bson_append_array_begin(filter, "$or", -1, &or_arr);
+    if (ok_build) {
+        if (bson_append_document_begin(&or_arr, "0", -1, &b0)) {
+            if (bson_append_document_begin(&b0, "expires_at", -1, &exp_doc)) {
+                if (!bson_append_int64(&exp_doc, "$lte", -1, now_utc) ||
+                    !bson_append_document_end(&b0, &exp_doc)) {
+                    ok_build = false;
+                }
+            } else {
+                ok_build = false;
+            }
+            if (!bson_append_document_end(&or_arr, &b0)) {
+                ok_build = false;
+            }
+        } else {
+            ok_build = false;
+        }
+        if (ok_build && bson_append_document_begin(&or_arr, "1", -1, &b1)) {
+            if (!bson_append_utf8(&b1, "owner", -1, mc->lock_owner, -1) ||
+                !bson_append_document_end(&or_arr, &b1)) {
+                ok_build = false;
+            }
+        } else {
+            ok_build = false;
+        }
+        if (!bson_append_array_end(filter, &or_arr)) {
+            ok_build = false;
+        }
+    }
+    if (ok_build) {
+        if (bson_append_document_begin(update, "$set", -1, &set_doc)) {
+            if (!bson_append_utf8(&set_doc, "owner", -1, mc->lock_owner, -1) ||
+                !bson_append_int64(&set_doc, "expires_at", -1, expires_at) ||
+                !bson_append_document_end(update, &set_doc)) {
+                ok_build = false;
+            }
+        } else {
+            ok_build = false;
+        }
+    }
+    if (ok_build && !bson_append_bool(opts, "upsert", -1, true)) {
+        ok_build = false;
+    }
+    return ok_build;
+}
+
 corm_err_t
 corm_mongo_advisory_lock(corm_t* db, int64_t lock_id)
 {
@@ -71,65 +128,12 @@ corm_mongo_advisory_lock(corm_t* db, int64_t lock_id)
         int64_t now_utc = mongo_utc_now_ms();
         int64_t expires_at = now_utc + CORM_MONGO_LOCK_LEASE_MS;
 
-        bson_t filter, or_arr, b0, b1, exp_doc, update, set_doc, opts, reply;
+        bson_t filter, update, opts, reply;
         bson_init(&filter);
         bson_init(&update);
         bson_init(&opts);
 
-        bool ok_build = bson_append_int64(&filter, "_id", -1, lock_id) &&
-                        bson_append_array_begin(&filter, "$or", -1, &or_arr);
-        if (ok_build) {
-            if (bson_append_document_begin(&or_arr, "0", -1, &b0)) {
-                if (bson_append_document_begin(&b0, "expires_at", -1, &exp_doc)) {
-                    if (!bson_append_int64(&exp_doc, "$lte", -1, now_utc)) {
-                        ok_build = false;
-                    }
-                    if (!bson_append_document_end(&b0, &exp_doc)) {
-                        ok_build = false;
-                    }
-                } else {
-                    ok_build = false;
-                }
-                if (!bson_append_document_end(&or_arr, &b0)) {
-                    ok_build = false;
-                }
-            } else {
-                ok_build = false;
-            }
-            if (ok_build && bson_append_document_begin(&or_arr, "1", -1, &b1)) {
-                if (!bson_append_utf8(&b1, "owner", -1, mc->lock_owner, -1)) {
-                    ok_build = false;
-                }
-                if (!bson_append_document_end(&or_arr, &b1)) {
-                    ok_build = false;
-                }
-            } else {
-                ok_build = false;
-            }
-            if (!bson_append_array_end(&filter, &or_arr)) {
-                ok_build = false;
-            }
-        }
-
-        if (ok_build) {
-            if (bson_append_document_begin(&update, "$set", -1, &set_doc)) {
-                if (!bson_append_utf8(&set_doc, "owner", -1, mc->lock_owner, -1) ||
-                    !bson_append_int64(&set_doc, "expires_at", -1, expires_at)) {
-                    ok_build = false;
-                }
-                if (!bson_append_document_end(&update, &set_doc)) {
-                    ok_build = false;
-                }
-            } else {
-                ok_build = false;
-            }
-        }
-
-        if (ok_build && !bson_append_bool(&opts, "upsert", -1, true)) {
-            ok_build = false;
-        }
-
-        if (!ok_build) {
+        if (!mongo_build_lock_query(mc, lock_id, now_utc, expires_at, &filter, &update, &opts)) {
             bson_destroy(&opts);
             bson_destroy(&update);
             bson_destroy(&filter);

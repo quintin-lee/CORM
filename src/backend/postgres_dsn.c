@@ -240,6 +240,57 @@ pg_append_default_conninfo(char** pp, char* end, const pg_conninfo_flags_t* flag
     return kv_err;
 }
 
+static corm_err_t
+pg_resolve_host_and_dbname(const char* s,
+                           char*       host,
+                           size_t      host_sz,
+                           int*        port,
+                           char*       dbname,
+                           size_t      dbname_sz,
+                           char*       err_buf,
+                           size_t      err_buf_sz)
+{
+    const char* slash = strchr(s, '/');
+    size_t      host_part_len = slash ? (size_t)(slash - s) : strlen(s);
+    if (slash) {
+        corm_err_t rc = corm_uri_percent_decode(slash + 1, strlen(slash + 1), dbname, dbname_sz);
+        if (rc != CORM_OK) {
+            if (err_buf && err_buf_sz > 0) {
+                snprintf(err_buf,
+                         err_buf_sz,
+                         rc == CORM_ERR_BOUNDS ? "DSN dbname too long"
+                                               : "Malformed percent-encoding in DSN dbname");
+            }
+            return rc;
+        }
+    }
+    if (host_part_len > 0) {
+        corm_err_t rc = corm_split_host_port(s, host_part_len, host, host_sz, port);
+        if (rc != CORM_OK) {
+            if (err_buf && err_buf_sz > 0) {
+                snprintf(err_buf,
+                         err_buf_sz,
+                         rc == CORM_ERR_BOUNDS ? "DSN host/port out of bounds"
+                                               : "Malformed DSN host/port");
+            }
+            return rc;
+        }
+        char host_dec[256];
+        if (host_sz > sizeof(host_dec)) {
+            return CORM_ERR_BOUNDS;
+        }
+        rc = corm_uri_percent_decode(host, strlen(host), host_dec, sizeof(host_dec));
+        if (rc != CORM_OK) {
+            if (err_buf && err_buf_sz > 0) {
+                snprintf(err_buf, err_buf_sz, "Malformed percent-encoding in DSN host");
+            }
+            return rc;
+        }
+        snprintf(host, host_sz, "%s", host_dec);
+    }
+    return CORM_OK;
+}
+
 /* ── PostgreSQL Conninfo, OID & SQLSTATE API ── */
 
 corm_err_t
@@ -286,40 +337,10 @@ corm_pg_build_conninfo_ex(const char* dsn,
         goto cleanup;
     }
 
-    char*  slash = strchr(s, '/');
-    size_t host_part_len = slash ? (size_t)(slash - s) : strlen(s);
-    if (slash) {
-        rc = corm_uri_percent_decode(slash + 1, strlen(slash + 1), dbname, sizeof(dbname));
-        if (rc != CORM_OK) {
-            if (err_buf && err_buf_sz > 0) {
-                snprintf(err_buf,
-                         err_buf_sz,
-                         rc == CORM_ERR_BOUNDS ? "DSN dbname too long"
-                                               : "Malformed percent-encoding in DSN dbname");
-            }
-            goto cleanup;
-        }
-    }
-    if (host_part_len > 0) {
-        rc = corm_split_host_port(s, host_part_len, host, sizeof(host), &port);
-        if (rc != CORM_OK) {
-            if (err_buf && err_buf_sz > 0) {
-                snprintf(err_buf,
-                         err_buf_sz,
-                         rc == CORM_ERR_BOUNDS ? "DSN host/port out of bounds"
-                                               : "Malformed DSN host/port");
-            }
-            goto cleanup;
-        }
-        char host_dec[sizeof(host)];
-        rc = corm_uri_percent_decode(host, strlen(host), host_dec, sizeof(host_dec));
-        if (rc != CORM_OK) {
-            if (err_buf && err_buf_sz > 0) {
-                snprintf(err_buf, err_buf_sz, "Malformed percent-encoding in DSN host");
-            }
-            goto cleanup;
-        }
-        snprintf(host, sizeof(host), "%s", host_dec);
+    rc = pg_resolve_host_and_dbname(
+        s, host, sizeof(host), &port, dbname, sizeof(dbname), err_buf, err_buf_sz);
+    if (rc != CORM_OK) {
+        goto cleanup;
     }
 
     char*      p = conninfo;

@@ -438,6 +438,54 @@ mem_del(void* impl, const char* key)
 }
 
 static corm_err_t
+mem_incr_ver_locked(mem_cache_impl_t* mc, const char* key, int64_t* out_val)
+{
+    mem_kv_entry_t* ve = mem_find_ver(mc, key);
+    int64_t         cur = 0;
+    if (ve && ve->blob && ve->blob->len > 0 && ve->blob->len < 64) {
+        char num_buf[64];
+        memcpy(num_buf, ve->blob->data, ve->blob->len);
+        num_buf[ve->blob->len] = '\0';
+        cur = strtoll(num_buf, NULL, 10);
+    }
+    if (cur == INT64_MAX) {
+        return CORM_ERR_BOUNDS;
+    }
+    cur++;
+    char next_str[32];
+    int  slen = snprintf(next_str, sizeof(next_str), "%" PRId64, cur);
+    if (slen <= 0) {
+        return CORM_ERR_BOUNDS;
+    }
+    mem_kv_blob_t* nblob = mem_blob_alloc(next_str, (size_t)slen);
+    if (!nblob) {
+        return CORM_ERR_NOMEM;
+    }
+    if (ve) {
+        mem_blob_release(ve->blob);
+        ve->blob = nblob;
+    } else {
+        ve = (mem_kv_entry_t*)corm_calloc(1, sizeof(mem_kv_entry_t));
+        char* kcopy = corm_strdup(key);
+        if (!ve || !kcopy) {
+            corm_free(ve);
+            corm_free(kcopy);
+            mem_blob_release(nblob);
+            return CORM_ERR_NOMEM;
+        }
+        ve->key = kcopy;
+        ve->blob = nblob;
+        size_t idx = mem_hash_key_raw(key) & (MEM_VER_BUCKETS - 1);
+        ve->hash_next = mc->ver_buckets[idx];
+        mc->ver_buckets[idx] = ve;
+    }
+    if (out_val) {
+        *out_val = cur;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
 mem_incr(void* impl, const char* key, int64_t* out_val)
 {
     mem_cache_impl_t* mc = (mem_cache_impl_t*)impl;
@@ -445,54 +493,9 @@ mem_incr(void* impl, const char* key, int64_t* out_val)
     bool              is_ver = is_table_ver_key(key);
     pthread_mutex_lock(&mc->mu);
     if (is_ver) {
-        mem_kv_entry_t* ve = mem_find_ver(mc, key);
-        int64_t         cur = 0;
-        if (ve && ve->blob && ve->blob->len > 0 && ve->blob->len < 64) {
-            char num_buf[64];
-            memcpy(num_buf, ve->blob->data, ve->blob->len);
-            num_buf[ve->blob->len] = '\0';
-            cur = strtoll(num_buf, NULL, 10);
-        }
-        if (cur == INT64_MAX) {
-            pthread_mutex_unlock(&mc->mu);
-            return CORM_ERR_BOUNDS;
-        }
-        cur++;
-        char next_str[32];
-        int  slen = snprintf(next_str, sizeof(next_str), "%" PRId64, cur);
-        if (slen <= 0) {
-            pthread_mutex_unlock(&mc->mu);
-            return CORM_ERR_BOUNDS;
-        }
-        mem_kv_blob_t* nblob = mem_blob_alloc(next_str, (size_t)slen);
-        if (!nblob) {
-            pthread_mutex_unlock(&mc->mu);
-            return CORM_ERR_NOMEM;
-        }
-        if (ve) {
-            mem_blob_release(ve->blob);
-            ve->blob = nblob;
-        } else {
-            ve = (mem_kv_entry_t*)corm_calloc(1, sizeof(mem_kv_entry_t));
-            char* kcopy = corm_strdup(key);
-            if (!ve || !kcopy) {
-                corm_free(ve);
-                corm_free(kcopy);
-                mem_blob_release(nblob);
-                pthread_mutex_unlock(&mc->mu);
-                return CORM_ERR_NOMEM;
-            }
-            ve->key = kcopy;
-            ve->blob = nblob;
-            size_t idx = mem_hash_key_raw(key) & (MEM_VER_BUCKETS - 1);
-            ve->hash_next = mc->ver_buckets[idx];
-            mc->ver_buckets[idx] = ve;
-        }
-        if (out_val) {
-            *out_val = cur;
-        }
+        corm_err_t vrc = mem_incr_ver_locked(mc, key, out_val);
         pthread_mutex_unlock(&mc->mu);
-        return CORM_OK;
+        return vrc;
     }
     mem_prune_expired_kv_tail(mc, now);
     mem_kv_entry_t* e = mem_find_kv(mc, key);

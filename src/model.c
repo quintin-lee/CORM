@@ -70,6 +70,47 @@ model_ci_eq(const char* s, size_t len, const char* kw)
     return true;
 }
 
+static void
+field_set_null_value(uint8_t* ptr, const corm_field_t* field)
+{
+    switch (field->type) {
+    case CORM_INT:
+        *(int*)ptr = 0;
+        break;
+    case CORM_INT64:
+    case CORM_DATETIME:
+        *(int64_t*)ptr = 0;
+        break;
+    case CORM_FLOAT:
+        *(float*)ptr = 0.0f;
+        break;
+    case CORM_DOUBLE:
+        *(double*)ptr = 0.0;
+        break;
+    case CORM_STRING:
+        if (field->size > 0) {
+            ((char*)ptr)[0] = '\0';
+        }
+        break;
+    case CORM_BOOL:
+        *(bool*)ptr = false;
+        break;
+    case CORM_BLOB:
+        if (field->size > 0) {
+            memset(ptr, 0, field->size);
+        }
+        break;
+    case CORM_TEXT:
+    case CORM_JSON:
+    case CORM_JSONB: {
+        char* old = *(char**)ptr;
+        *(char**)ptr = NULL;
+        corm_free(old);
+        break;
+    }
+    }
+}
+
 bool
 corm_is_valid_fk_ref(const char* ref)
 {
@@ -318,42 +359,7 @@ corm_field_set_value(void* record, corm_field_t* field, corm_value_t* val)
     }
     uint8_t* ptr = (uint8_t*)record + field->offset;
     if (val->is_null) {
-        switch (field->type) {
-        case CORM_INT:
-            *(int*)ptr = 0;
-            break;
-        case CORM_INT64:
-        case CORM_DATETIME:
-            *(int64_t*)ptr = 0;
-            break;
-        case CORM_FLOAT:
-            *(float*)ptr = 0.0f;
-            break;
-        case CORM_DOUBLE:
-            *(double*)ptr = 0.0;
-            break;
-        case CORM_STRING:
-            if (field->size > 0) {
-                ((char*)ptr)[0] = '\0';
-            }
-            break;
-        case CORM_BOOL:
-            *(bool*)ptr = false;
-            break;
-        case CORM_BLOB:
-            if (field->size > 0) {
-                memset(ptr, 0, field->size);
-            }
-            break;
-        case CORM_TEXT:
-        case CORM_JSON:
-        case CORM_JSONB: {
-            char* old = *(char**)ptr;
-            *(char**)ptr = NULL;
-            corm_free(old);
-            break;
-        }
-        }
+        field_set_null_value(ptr, field);
         return;
     }
     switch (field->type) {
@@ -422,7 +428,7 @@ corm_field_set_value(void* record, corm_field_t* field, corm_value_t* val)
     case CORM_JSON:
     case CORM_JSONB: {
         bool  is_str = (val->type == CORM_STRING || val->type == CORM_TEXT ||
-                        val->type == CORM_JSON || val->type == CORM_JSONB);
+                       val->type == CORM_JSON || val->type == CORM_JSONB);
         char* old = *(char**)ptr;
         *(char**)ptr = (is_str && val->v.s) ? corm_strdup(val->v.s) : NULL;
         corm_free(old);
