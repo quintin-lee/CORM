@@ -8,7 +8,10 @@ All notable changes to CORM will be documented in this file.
 - **Async cancel**: Implemented PostgreSQL `PQcancel` query interrupt hook (`pg_interrupt()`); documented MySQL `interrupt` omission (`corm_secure_zero()` credential scrubbing rationale)
 - **Error context**: Direct backend failure paths in `sqlite3.c`, `mysql.c`, and `postgres.c` now populate `corm_error_t.sql` via `corm_set_err_sql()`
 - **Packaging**: Added `corm::corm` CMake alias, `cormConfigVersion.cmake`, `find_dependency(Threads)` / conditional `OpenSSL` in `cormConfig.cmake.in`, and relocatable `${pcfiledir}` prefix + `Libs.private` in `corm.pc.in`
-- **CI**: Added blocking `check-tidy-src` gate, `cmake --install` external consumer smoke test (`find_package` + `pkg-config --static`), `test_redis_fencing` & `test_mongodb_tls_txn` integration runs, and `macos-build` job
+- **CI**: Added blocking `check-tidy-src` gate, `scripts/check_style_layout.py` file layout/size check, `cmake --install` external consumer smoke test (`find_package` + `pkg-config --static`), `test_redis_fencing` & `test_mongodb_tls_txn` integration runs, and `macos-build` job
+
+### Changed
+- **Code layout & modularization**: Standardized top-down `.c` declaration ordering (`AGENTS.md`, `CONTRIBUTING.md`), split large modules (`corm_tx.c`, `corm_error.c`, `query_validate.c`, `query_preload.c`, `cache_mem.c`, `cache_codec.c`, `mysql_dsn.c`, `mysql_query.c`, `mysql_ddl.c`, `postgres_dsn.c`, `mongodb_crud.c`, `mongodb_admin.c`, `tools/corm-gen/{sql_parser.c,codegen.c}`), and enforced `<= 1200` lines/file and `<= 120` lines/function with `readability-function-size.LineThreshold: 120` in `.clang-tidy` (zero baseline debt)
 
 ### Fixed
 - **SQL sanitization**: Rewrote `corm_sanitize_sql()` using dynamic `corm_strbuf_t` sizing, fixing buffer overflow risk on unterminated `$tag$` dollar-quotes, `$1`/`$2` placeholder truncation, and GCC `-Wparentheses` warning

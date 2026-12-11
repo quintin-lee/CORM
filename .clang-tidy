@@ -20,4 +20,7 @@ Checks: >
 WarningsAsErrors: >
   clang-diagnostic-*,
   clang-analyzer-*
+CheckOptions:
+  - key: readability-function-size.LineThreshold
+    value: '120'
 ...
