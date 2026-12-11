@@ -466,6 +466,10 @@ if(CORM_BUILD_TESTS)
         target_link_libraries(test_predicates corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_predicates COMMAND test_predicates)
 
+        add_executable(test_oom tests/test_oom.c)
+        target_link_libraries(test_oom corm ${CORM_EXTRA_LIBS})
+        add_test(NAME test_oom COMMAND test_oom)
+
         add_executable(test_preload tests/test_preload.c)
         target_link_libraries(test_preload corm ${CORM_EXTRA_LIBS})
         add_test(NAME test_preload COMMAND test_preload)
