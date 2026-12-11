@@ -70,13 +70,26 @@ jobs:
             sudo ldconfig
           fi
           # ODPI-C is thick-mode only: it needs the Oracle Client (libclntsh),
-          # which itself links against libaio (absent from minimal runners)
-          sudo apt-get install -y -qq libaio1t64 libnsl3 || \
-            sudo apt-get install -y -qq libaio1 libnsl3 || true
+          # which itself links against libaio.so.1 (absent from minimal runners).
+          # Install libaio separately from optional libnsl2 so a missing optional
+          # package cannot abort libaio installation.
+          sudo apt-get install -y -qq libaio1t64 || sudo apt-get install -y -qq libaio1
+          sudo apt-get install -y -qq libnsl2 || true
+          if ! ldconfig -p | grep -q 'libaio\.so\.1 '; then
+            AIO_LIB=$(find /usr/lib /lib -name 'libaio.so.1t64*' 2>/dev/null | head -n 1 || true)
+            if [ -n "$AIO_LIB" ]; then
+              sudo ln -sf "$AIO_LIB" "$(dirname "$AIO_LIB")/libaio.so.1"
+              sudo ldconfig
+            fi
+          fi
           curl -sSL -o /tmp/ic.zip "$IC_URL"
           sudo mkdir -p /opt/oracle
           sudo unzip -oq /tmp/ic.zip -d /opt/oracle
           IC_DIR=$(echo /opt/oracle/instantclient_*)
+          if LD_LIBRARY_PATH="$IC_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$IC_DIR/libclntsh.so" | grep -q 'not found'; then
+            LD_LIBRARY_PATH="$IC_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$IC_DIR/libclntsh.so" | grep 'not found'
+            exit 1
+          fi
           echo "LD_LIBRARY_PATH=$IC_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "Instant Client at $IC_DIR"
 
