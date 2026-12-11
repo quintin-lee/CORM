@@ -13,6 +13,9 @@
  *   CORM_SOAK_MAX_FD_GROWTH       — Max allowed FD delta from warmup (default: 16)
  *   CORM_SOAK_MAX_DB_CONN_GROWTH  — Max allowed DB connection delta while pool is live
  *                                   (default: max_open_conns + 2)
+ *   CORM_SOAK_MAX_RSS_DELTA_KB    — Max allowed RSS growth (KB) vs. the 2-second
+ *                                   warmup baseline; 0 disables the check
+ *                                   (default: 0)
  */
 
 #ifndef __APPLE__
@@ -368,6 +371,7 @@ main(void)
     const int64_t default_ops = (env_dsn && env_dsn[0]) ? 0 : 50;
     const int64_t ops_per_worker = env_i64("CORM_SOAK_OPS", default_ops);
     const int64_t max_fd_growth = env_i64("CORM_SOAK_MAX_FD_GROWTH", 16);
+    const int64_t max_rss_delta_kb = env_i64("CORM_SOAK_MAX_RSS_DELTA_KB", 0);
 
     printf("=== CORM Soak Test ===\n");
     printf("backend=%d duration=%" PRId64 "s workers=%d ops/worker=%" PRId64 "\n",
@@ -375,10 +379,16 @@ main(void)
            duration_sec,
            n_workers,
            ops_per_worker);
+    printf("soak: limits fd_growth=%" PRId64 " rss_delta_kb=%" PRId64 "\n",
+           max_fd_growth,
+           max_rss_delta_kb);
 
     corm_config_t cfg = CORM_DEFAULT_CONFIG;
-    cfg.max_open_conns = (kind == SOAK_SQLITE) ? 4 : 8;
-    cfg.max_idle_conns = (kind == SOAK_SQLITE) ? 2 : 4;
+    /* SQLite permits only one active writer at a time. Keeping a single pooled
+     * connection serializes the concurrent write workers fairly via the pool's
+     * condition queue instead of starving them in sqlite3_busy_timeout() polling. */
+    cfg.max_open_conns = (kind == SOAK_SQLITE) ? 1 : 8;
+    cfg.max_idle_conns = (kind == SOAK_SQLITE) ? 1 : 4;
     cfg.timeout_ms = 10000;
 
     corm_pool_t* pool = NULL;
@@ -431,12 +441,24 @@ main(void)
     int64_t max_fd = 0;
     int64_t samples = 0;
 
+    /* Warmup window: first 5 samples (~2s). The RSS baseline is the *peak* RSS
+     * seen in that window so a spike during pool warm-up is not misread as a
+     * later leak. max_rss_kb tracks the global peak for the progress log. */
+    const int64_t warmup_samples = 5;
+    int64_t       warmup_rss_max = 0;
+
     while ((int64_t)time(NULL) < end_wall) {
         int64_t rss = proc_rss_kb();
         int64_t fd = proc_fd_count();
         if (samples == 1) {
-            warmup_rss_kb = rss;
             warmup_fd = fd;
+        }
+        if (samples < warmup_samples && rss > warmup_rss_max) {
+            warmup_rss_max = rss;
+        }
+        if (samples == warmup_samples) {
+            /* Baseline: peak RSS observed during the warmup window only. */
+            warmup_rss_kb = warmup_rss_max;
         }
         if (rss > max_rss_kb) {
             max_rss_kb = rss;
@@ -532,6 +554,15 @@ main(void)
                 end_fd,
                 fd_delta,
                 max_fd_growth);
+        ok = 0;
+    }
+    if (max_rss_delta_kb > 0 && rss_delta_kb > max_rss_delta_kb) {
+        fprintf(stderr,
+                "soak: FAIL — rss grew %" PRId64 " kB over warmup baseline %" PRId64
+                " (limit=%" PRId64 " kB)\n",
+                rss_delta_kb,
+                warmup_rss_kb,
+                max_rss_delta_kb);
         ok = 0;
     }
     const int64_t max_db_conn_growth =
