@@ -80,6 +80,100 @@ pool_deadline_expired(clockid_t clk, const struct timespec* deadline)
            (now.tv_sec == deadline->tv_sec && now.tv_nsec >= deadline->tv_nsec);
 }
 
+/* ── FIFO waiter queue (all helpers require pool->lock) ── */
+
+/* True when an acquirer could proceed right now: an idle connection exists or
+ * another one may be opened under max_open_conns. */
+static bool
+pool_slot_available_locked(const corm_pool_t* pool)
+{
+    return pool->idle_head != NULL || pool->config.max_open_conns <= 0 ||
+           pool->current_open < pool->config.max_open_conns;
+}
+
+/* Wake the oldest waiter (if any) so it can re-check for a slot. */
+static void
+pool_wake_head_locked(corm_pool_t* pool)
+{
+    if (pool->wait_head) {
+        pthread_cond_signal(&pool->wait_head->cond);
+    }
+}
+
+/* Pass the baton: if capacity is still left after the caller took (or gave
+ * up) its turn, the next waiter must not sleep through it. */
+static void
+pool_pass_baton_locked(corm_pool_t* pool)
+{
+    if (pool->wait_head && pool_slot_available_locked(pool)) {
+        pool_wake_head_locked(pool);
+    }
+}
+
+/* Wake every waiter (shutdown). */
+static void
+pool_wake_all_locked(corm_pool_t* pool)
+{
+    for (corm_pool_waiter_t* w = pool->wait_head; w; w = w->next) {
+        pthread_cond_signal(&w->cond);
+    }
+}
+
+/* Initialise a waiter's condvar on the same clock as the pool deadlines. */
+static int
+pool_waiter_init(const corm_pool_t* pool, corm_pool_waiter_t* w)
+{
+    w->prev = NULL;
+    w->next = NULL;
+#if !defined(__APPLE__) && !defined(_WIN32)
+    if (pool->cond_monotonic) {
+        pthread_condattr_t attr;
+        if (pthread_condattr_init(&attr) != 0) {
+            return -1;
+        }
+        int rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+        if (rc == 0) {
+            rc = pthread_cond_init(&w->cond, &attr);
+        }
+        pthread_condattr_destroy(&attr);
+        return rc;
+    }
+#else
+    (void)pool;
+#endif
+    return pthread_cond_init(&w->cond, NULL);
+}
+
+static void
+pool_waiter_enqueue_locked(corm_pool_t* pool, corm_pool_waiter_t* w)
+{
+    w->prev = pool->wait_tail;
+    w->next = NULL;
+    if (pool->wait_tail) {
+        pool->wait_tail->next = w;
+    } else {
+        pool->wait_head = w;
+    }
+    pool->wait_tail = w;
+}
+
+static void
+pool_waiter_dequeue_locked(corm_pool_t* pool, corm_pool_waiter_t* w)
+{
+    if (w->prev) {
+        w->prev->next = w->next;
+    } else {
+        pool->wait_head = w->next;
+    }
+    if (w->next) {
+        w->next->prev = w->prev;
+    } else {
+        pool->wait_tail = w->prev;
+    }
+    w->prev = NULL;
+    w->next = NULL;
+}
+
 /* ── Health checker thread ──
 
    Periodically scans the idle queue and closes stale connections so that
@@ -180,6 +274,10 @@ corm_pool_health_check(void* arg)
                 pp = &n->next;
             }
         }
+        /* Evictions freed slots: hand one to the oldest waiter. */
+        if (evicted > 0) {
+            pool_wake_head_locked(pool);
+        }
         pthread_mutex_unlock(&pool->lock);
 
         while (evict_list) {
@@ -187,11 +285,6 @@ corm_pool_health_check(void* arg)
             corm_close(evict_list->db);
             free(evict_list);
             evict_list = nxt;
-        }
-
-        /* Wake waiters if the queue changed — they may now have a slot. */
-        if (evicted > 0) {
-            pthread_cond_broadcast(&pool->cond);
         }
     }
     return NULL;
@@ -372,7 +465,7 @@ corm_pool_destroy(corm_pool_t* pool)
         return CORM_ERR_BUSY;
     }
     atomic_store_explicit(&pool->shutdown, 1, memory_order_release);
-    pthread_cond_broadcast(&pool->cond);
+    pool_wake_all_locked(pool);
     pthread_cond_broadcast(&pool->health_cond);
     while (pool->acquiring > 0) {
         pthread_cond_wait(&pool->drain_cond, &pool->lock);
@@ -483,48 +576,63 @@ pool_release_slot_locked(corm_pool_t* pool)
 {
     pool->current_open--;
     atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
-    pthread_cond_signal(&pool->cond);
+    pool_wake_head_locked(pool);
 }
 
+/* Block until this thread is at the head of the FIFO and a slot is free.
+ * Fast path only when nobody is queued, so new arrivals never overtake
+ * earlier waiters (prevents starvation under max_open_conns pressure). */
 static corm_err_t
 pool_wait_for_slot_locked(corm_pool_t*           pool,
                           clockid_t              wait_clk,
                           bool                   has_deadline,
                           const struct timespec* deadline)
 {
-    bool waiting = false;
-    while (!pool->idle_head && pool->config.max_open_conns > 0 &&
-           pool->current_open >= pool->config.max_open_conns) {
-        if (!waiting) {
-            atomic_fetch_add_explicit(&pool->waiter_count, 1, memory_order_relaxed);
-            waiting = true;
-        }
-        if (has_deadline) {
-            if (pool_deadline_expired(wait_clk, deadline)) {
-                atomic_fetch_sub_explicit(&pool->waiter_count, 1, memory_order_relaxed);
-                return CORM_ERR_TIMEOUT;
-            }
-            int rc = pthread_cond_timedwait(&pool->cond, &pool->lock, deadline);
-            if (rc == ETIMEDOUT && !pool->idle_head) {
-                atomic_fetch_sub_explicit(&pool->waiter_count, 1, memory_order_relaxed);
-                return CORM_ERR_TIMEOUT;
-            }
-            if (rc != 0 && rc != ETIMEDOUT && !pool->idle_head) {
-                atomic_fetch_sub_explicit(&pool->waiter_count, 1, memory_order_relaxed);
-                return CORM_ERR_GENERIC;
-            }
-        } else {
-            pthread_cond_wait(&pool->cond, &pool->lock);
-        }
+    if (!pool->wait_head && pool_slot_available_locked(pool)) {
+        return CORM_OK;
+    }
+    corm_pool_waiter_t self;
+    if (pool_waiter_init(pool, &self) != 0) {
+        return CORM_ERR_NOMEM;
+    }
+    pool_waiter_enqueue_locked(pool, &self);
+    atomic_fetch_add_explicit(&pool->waiter_count, 1, memory_order_relaxed);
+
+    corm_err_t err = CORM_OK;
+    while (pool->wait_head != &self || !pool_slot_available_locked(pool)) {
         if (atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
-            atomic_fetch_sub_explicit(&pool->waiter_count, 1, memory_order_relaxed);
-            return CORM_ERR_GENERIC;
+            err = CORM_ERR_GENERIC;
+            break;
+        }
+        if (!has_deadline) {
+            pthread_cond_wait(&self.cond, &pool->lock);
+            continue;
+        }
+        if (pool_deadline_expired(wait_clk, deadline)) {
+            err = CORM_ERR_TIMEOUT;
+            break;
+        }
+        int rc = pthread_cond_timedwait(&self.cond, &pool->lock, deadline);
+        if (rc != 0 && rc != ETIMEDOUT) {
+            err = CORM_ERR_GENERIC;
+            break;
         }
     }
-    if (waiting) {
-        atomic_fetch_sub_explicit(&pool->waiter_count, 1, memory_order_relaxed);
+    /* A shutdown wake-up must never turn into a successful hand-off:
+     * corm_pool_destroy only drains threads still inside acquire, so one
+     * leaving with a connection would outlive the pool. */
+    if (err == CORM_OK && atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
+        err = CORM_ERR_GENERIC;
     }
-    return CORM_OK;
+
+    pool_waiter_dequeue_locked(pool, &self);
+    atomic_fetch_sub_explicit(&pool->waiter_count, 1, memory_order_relaxed);
+    pthread_cond_destroy(&self.cond);
+    if (err != CORM_OK) {
+        /* Giving up our turn must not strand a slot meant for us. */
+        pool_pass_baton_locked(pool);
+    }
+    return err;
 }
 
 static corm_err_t
@@ -594,6 +702,7 @@ retry_acquire_locked:
         int64_t last_used_at = node->last_used_at_ms;
         int64_t created_at = node->created_at_ms;
         free(node);
+        pool_pass_baton_locked(pool);
         pthread_mutex_unlock(&pool->lock);
 
         int64_t now_ms = (pool->config.conn_max_lifetime_ms > 0 || pool->config.idle_timeout_ms > 0)
@@ -622,6 +731,7 @@ retry_acquire_locked:
 
     pool->current_open++;
     atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
+    pool_pass_baton_locked(pool);
     pthread_mutex_unlock(&pool->lock);
 
     corm_t*    db = NULL;
@@ -783,7 +893,7 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
     if (stale_list) {
         atomic_store_explicit(&pool->total_count, pool->current_open, memory_order_release);
     }
-    pthread_cond_signal(&pool->cond);
+    pool_wake_head_locked(pool);
     pthread_mutex_unlock(&pool->lock);
     pool_close_node_list(stale_list);
     return CORM_OK;

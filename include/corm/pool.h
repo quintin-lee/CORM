@@ -39,9 +39,14 @@ extern corm_err_t corm_pool_create(const char* dsn, corm_config_t config, corm_p
 
 /** Acquire a connection from the pool. Blocks up to config.timeout_ms.
  *
+ * Blocked callers are served first-come-first-served: once anyone is queued,
+ * new callers (including a thread that just released) queue behind them, so
+ * no waiter can be starved past timeout_ms by faster competitors.
+ *
  * @param pool   Pool handle from corm_pool_create()
  * @param out_db Receives a borrowed corm_t pointer (do NOT call corm_close)
- * @return CORM_OK on success */
+ * @return CORM_OK on success; CORM_ERR_TIMEOUT when no connection became
+ *         available within timeout_ms; CORM_ERR_GENERIC during shutdown */
 extern corm_err_t corm_pool_acquire(corm_pool_t* pool, struct corm** out_db);
 
 /** Return a connection to the pool for reuse.

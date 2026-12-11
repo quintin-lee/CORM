@@ -487,6 +487,134 @@ test_prod20_pool_monotonic_waiters_tail_evict_and_long_dsn(void)
     printf("test_prod20_pool_monotonic_waiters_tail_evict_and_long_dsn PASSED\n");
 }
 
+/* ── FIFO fairness: waiters are served in arrival order, no barging ── */
+
+typedef struct {
+    corm_pool_t* pool;
+    atomic_int*  next_rank;
+    int          rank; /* order in which this thread obtained the connection */
+} fifo_ctx_t;
+
+static void*
+fifo_waiter_thread(void* arg)
+{
+    fifo_ctx_t* c = (fifo_ctx_t*)arg;
+    corm_t*     db = NULL;
+    if (corm_pool_acquire(c->pool, &db) == CORM_OK && db) {
+        c->rank = atomic_fetch_add(c->next_rank, 1);
+        struct timespec hold = {0, 1000000};
+        nanosleep(&hold, NULL);
+        corm_pool_release(c->pool, db);
+    }
+    return NULL;
+}
+
+static void
+wait_for_waiters(corm_pool_t* pool, int n)
+{
+    corm_pool_stats_t st;
+    for (int spin = 0; spin < 5000; spin++) {
+        corm_pool_get_stats(pool, &st);
+        if (st.waiters >= n) {
+            return;
+        }
+        struct timespec ts = {0, 200000};
+        nanosleep(&ts, NULL);
+    }
+    assert(!"waiters never queued");
+}
+
+static void
+test_pool_fifo_order_no_barging(void)
+{
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    cfg.max_open_conns = 1;
+    cfg.max_idle_conns = 1;
+    cfg.timeout_ms = 5000;
+    corm_pool_t* pool = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+
+    corm_t* owner = NULL;
+    assert(corm_pool_acquire(pool, &owner) == CORM_OK);
+
+    enum { N = 3 };
+    atomic_int next_rank = 0;
+    fifo_ctx_t ctx[N];
+    pthread_t  tid[N];
+    for (int i = 0; i < N; i++) {
+        ctx[i] = (fifo_ctx_t){.pool = pool, .next_rank = &next_rank, .rank = -1};
+        assert(pthread_create(&tid[i], NULL, fifo_waiter_thread, &ctx[i]) == 0);
+        wait_for_waiters(pool, i + 1); /* enqueue strictly in index order */
+    }
+
+    /* Release and immediately re-acquire: the owner must queue behind all
+     * earlier waiters instead of grabbing the idle connection back. */
+    assert(corm_pool_release(pool, owner) == CORM_OK);
+    assert(corm_pool_acquire(pool, &owner) == CORM_OK);
+    int owner_rank = atomic_fetch_add(&next_rank, 1);
+    assert(corm_pool_release(pool, owner) == CORM_OK);
+
+    for (int i = 0; i < N; i++) {
+        pthread_join(tid[i], NULL);
+        assert(ctx[i].rank == i);
+    }
+    assert(owner_rank == N);
+    assert(corm_pool_destroy(pool) == CORM_OK);
+    printf("test_pool_fifo_order_no_barging PASSED\n");
+}
+
+typedef struct {
+    corm_pool_t* pool;
+    int          ops;
+    atomic_int*  failures;
+} fair_ctx_t;
+
+static void*
+fair_worker(void* arg)
+{
+    fair_ctx_t* c = (fair_ctx_t*)arg;
+    for (int i = 0; i < c->ops; i++) {
+        corm_t* db = NULL;
+        if (corm_pool_acquire(c->pool, &db) != CORM_OK || !db) {
+            atomic_fetch_add(c->failures, 1);
+            continue;
+        }
+        corm_pool_release(c->pool, db);
+    }
+    return NULL;
+}
+
+/* 4 threads hammering 1 connection in a tight release->acquire loop: with
+ * barging a waiter could starve past timeout_ms; FIFO hand-off must not. */
+static void
+test_pool_fair_under_contention(void)
+{
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    cfg.max_open_conns = 1;
+    cfg.max_idle_conns = 1;
+    cfg.timeout_ms = 2000;
+    corm_pool_t* pool = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+
+    enum { W = 4 };
+    atomic_int failures = 0;
+    fair_ctx_t ctx = {.pool = pool, .ops = 5000, .failures = &failures};
+    pthread_t  tid[W];
+    for (int i = 0; i < W; i++) {
+        assert(pthread_create(&tid[i], NULL, fair_worker, &ctx) == 0);
+    }
+    for (int i = 0; i < W; i++) {
+        pthread_join(tid[i], NULL);
+    }
+    assert(atomic_load(&failures) == 0);
+
+    corm_pool_stats_t st;
+    corm_pool_get_stats(pool, &st);
+    assert(st.waiters == 0 && st.active == 0 && st.total <= 1);
+    assert(corm_pool_destroy(pool) == CORM_OK);
+    printf("test_pool_fair_under_contention PASSED\n");
+}
+
 int
 main(void)
 {
@@ -502,5 +630,7 @@ main(void)
     test_sec55_release_busy_and_scrub();
     test_pool_failed_commit_no_poison();
     test_prod20_pool_monotonic_waiters_tail_evict_and_long_dsn();
+    test_pool_fifo_order_no_barging();
+    test_pool_fair_under_contention();
     return 0;
 }
