@@ -408,6 +408,44 @@ corm_locked_drop_index(corm_t* db, const char* table, const char* name)
     return err;
 }
 
+static void
+corm_init_locked_backend_ops(corm_t* db)
+{
+    db->backend_real = db->backend;
+    db->backend_ops = *db->backend;
+    db->backend_ops.exec = db->backend_real->exec ? corm_locked_exec : NULL;
+    db->backend_ops.exec2 = db->backend_real->exec2 ? corm_locked_exec2 : NULL;
+    db->backend_ops.query = db->backend_real->query ? corm_locked_query : NULL;
+    db->backend_ops.last_insert_id = db->backend_real->last_insert_id ? corm_locked_last_id : NULL;
+    db->backend_ops.rows_affected = db->backend_real->rows_affected ? corm_locked_affected : NULL;
+    db->backend_ops.find_query = db->backend_real->find_query ? corm_locked_find_query : NULL;
+    db->backend_ops.insert_record =
+        db->backend_real->insert_record ? corm_locked_insert_record : NULL;
+    db->backend_ops.insert_batch = db->backend_real->insert_batch ? corm_locked_insert_batch : NULL;
+    db->backend_ops.update_query = db->backend_real->update_query ? corm_locked_update_query : NULL;
+    db->backend_ops.delete_query = db->backend_real->delete_query ? corm_locked_delete_query : NULL;
+    db->backend_ops.aggregate_query =
+        db->backend_real->aggregate_query ? corm_locked_aggregate_query : NULL;
+    db->backend_ops.ensure_model = db->backend_real->ensure_model ? corm_locked_ensure_model : NULL;
+    db->backend_ops.ping = db->backend_real->ping ? corm_locked_ping : NULL;
+    db->backend_ops.begin = db->backend_real->begin ? corm_locked_begin : NULL;
+    db->backend_ops.commit = db->backend_real->commit ? corm_locked_commit : NULL;
+    db->backend_ops.rollback = db->backend_real->rollback ? corm_locked_rollback : NULL;
+    db->backend_ops.escape_string =
+        db->backend_real->escape_string ? corm_locked_escape_string : NULL;
+    db->backend_ops.describe_table =
+        db->backend_real->describe_table ? corm_locked_describe_table : NULL;
+    db->backend_ops.describe_indexes =
+        db->backend_real->describe_indexes ? corm_locked_describe_indexes : NULL;
+    db->backend_ops.advisory_lock =
+        db->backend_real->advisory_lock ? corm_locked_advisory_lock : NULL;
+    db->backend_ops.advisory_unlock =
+        db->backend_real->advisory_unlock ? corm_locked_advisory_unlock : NULL;
+    db->backend_ops.create_index = db->backend_real->create_index ? corm_locked_create_index : NULL;
+    db->backend_ops.drop_index = db->backend_real->drop_index ? corm_locked_drop_index : NULL;
+    db->backend = &db->backend_ops;
+}
+
 corm_err_t
 corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
 {
@@ -455,14 +493,12 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     db->sp_seq = 0;
     corm_sha256_bytes(dsn, strlen(dsn), db->dsn_hash);
 
-    /* Init model registry */
     err = corm_model_registry_init(&db->registry);
     if (err != CORM_OK) {
         goto cleanup;
     }
     reg_init = true;
 
-    /* Init statement cache (configurable size, default 64) */
     db->stmt_cache = NULL;
     size_t cache_size = (size_t)(db->config.stmt_cache_size > 0 ? db->config.stmt_cache_size : 64);
     err = corm_stmt_cache_create(cache_size, &db->stmt_cache);
@@ -472,7 +508,6 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     }
     cache_created = true;
 
-    /* Parse DSN and get backend */
     const char*         dsn_body;
     corm_backend_type_t backend_type;
     err = corm_dsn_parse(dsn, &backend_type, &dsn_body);
@@ -492,41 +527,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
         goto cleanup;
     }
 
-    /* Per-handle ops copy: exec/query run under backend_lock so async
-   * workers and sync callers cannot share conn/stmt_cache concurrently. */
-    db->backend_real = db->backend;
-    db->backend_ops = *db->backend;
-    db->backend_ops.exec = db->backend_real->exec ? corm_locked_exec : NULL;
-    db->backend_ops.exec2 = db->backend_real->exec2 ? corm_locked_exec2 : NULL;
-    db->backend_ops.query = db->backend_real->query ? corm_locked_query : NULL;
-    db->backend_ops.last_insert_id = db->backend_real->last_insert_id ? corm_locked_last_id : NULL;
-    db->backend_ops.rows_affected = db->backend_real->rows_affected ? corm_locked_affected : NULL;
-    db->backend_ops.find_query = db->backend_real->find_query ? corm_locked_find_query : NULL;
-    db->backend_ops.insert_record =
-        db->backend_real->insert_record ? corm_locked_insert_record : NULL;
-    db->backend_ops.insert_batch = db->backend_real->insert_batch ? corm_locked_insert_batch : NULL;
-    db->backend_ops.update_query = db->backend_real->update_query ? corm_locked_update_query : NULL;
-    db->backend_ops.delete_query = db->backend_real->delete_query ? corm_locked_delete_query : NULL;
-    db->backend_ops.aggregate_query =
-        db->backend_real->aggregate_query ? corm_locked_aggregate_query : NULL;
-    db->backend_ops.ensure_model = db->backend_real->ensure_model ? corm_locked_ensure_model : NULL;
-    db->backend_ops.ping = db->backend_real->ping ? corm_locked_ping : NULL;
-    db->backend_ops.begin = db->backend_real->begin ? corm_locked_begin : NULL;
-    db->backend_ops.commit = db->backend_real->commit ? corm_locked_commit : NULL;
-    db->backend_ops.rollback = db->backend_real->rollback ? corm_locked_rollback : NULL;
-    db->backend_ops.escape_string =
-        db->backend_real->escape_string ? corm_locked_escape_string : NULL;
-    db->backend_ops.describe_table =
-        db->backend_real->describe_table ? corm_locked_describe_table : NULL;
-    db->backend_ops.describe_indexes =
-        db->backend_real->describe_indexes ? corm_locked_describe_indexes : NULL;
-    db->backend_ops.advisory_lock =
-        db->backend_real->advisory_lock ? corm_locked_advisory_lock : NULL;
-    db->backend_ops.advisory_unlock =
-        db->backend_real->advisory_unlock ? corm_locked_advisory_unlock : NULL;
-    db->backend_ops.create_index = db->backend_real->create_index ? corm_locked_create_index : NULL;
-    db->backend_ops.drop_index = db->backend_real->drop_index ? corm_locked_drop_index : NULL;
-    db->backend = &db->backend_ops;
+    corm_init_locked_backend_ops(db);
 
     if (!db->backend->open) {
         err = CORM_ERR_NOBACKEND;

@@ -712,6 +712,111 @@ corm_model_to_json(const corm_model_t* model, const void* record, char** out)
 
 /* ── JSON → Model ── */
 
+static corm_err_t
+json_decode_unicode_escape(
+    const char* src, size_t slen, size_t* io_si, char* buf, size_t bufsz, size_t* io_di)
+{
+    size_t si = *io_si;
+    size_t di = *io_di;
+    if (si + 5 >= slen) {
+        return CORM_ERR_BOUNDS;
+    }
+    unsigned cp = 0;
+    for (int k = 2; k <= 5; k++) {
+        char c = src[si + (size_t)k];
+        cp <<= 4;
+        if (c >= '0' && c <= '9') {
+            cp |= (unsigned)(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            cp |= (unsigned)(c - 'a' + 10);
+        } else if (c >= 'A' && c <= 'F') {
+            cp |= (unsigned)(c - 'A' + 10);
+        } else {
+            return CORM_ERR_TYPE;
+        }
+    }
+    if (cp == 0 || (cp >= 0xD800 && cp <= 0xDFFF)) {
+        return CORM_ERR_TYPE;
+    }
+    if (di + 3 >= bufsz) {
+        return CORM_ERR_BOUNDS;
+    }
+    if (cp < 0x80) {
+        buf[di++] = (char)cp;
+    } else if (cp < 0x800) {
+        buf[di++] = (char)(0xC0 | (cp >> 6));
+        buf[di++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        buf[di++] = (char)(0xE0 | (cp >> 12));
+        buf[di++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[di++] = (char)(0x80 | (cp & 0x3F));
+    }
+    *io_si = si + 5;
+    *io_di = di;
+    return CORM_OK;
+}
+
+static corm_err_t
+json_unescape_string_inplace(char* buf, size_t copy_len, size_t bufsz)
+{
+    char*  src = buf + 1;
+    size_t slen = copy_len - 2;
+    size_t di = 0;
+
+    for (size_t si = 0; si < slen && di < bufsz - 1; si++) {
+        if (src[si] != '\\' || si + 1 >= slen) {
+            buf[di++] = src[si];
+            continue;
+        }
+        switch (src[si + 1]) {
+        case '"':
+            buf[di++] = '"';
+            si++;
+            break;
+        case '\\':
+            buf[di++] = '\\';
+            si++;
+            break;
+        case 'b':
+            buf[di++] = '\b';
+            si++;
+            break;
+        case 'f':
+            buf[di++] = '\f';
+            si++;
+            break;
+        case '/':
+            buf[di++] = '/';
+            si++;
+            break;
+        case 'n':
+            buf[di++] = '\n';
+            si++;
+            break;
+        case 't':
+            buf[di++] = '\t';
+            si++;
+            break;
+        case 'r':
+            buf[di++] = '\r';
+            si++;
+            break;
+        case 'u': {
+            corm_err_t uerr = json_decode_unicode_escape(src, slen, &si, buf, bufsz, &di);
+            if (uerr != CORM_OK) {
+                return uerr;
+            }
+            break;
+        }
+        default:
+            buf[di++] = src[si];
+            break;
+        }
+    }
+    buf[di] = '\0';
+    return CORM_OK;
+}
+
 corm_err_t
 corm_model_from_json(const corm_model_t* model, void* record, const char* json)
 {
@@ -723,7 +828,6 @@ corm_model_from_json(const corm_model_t* model, void* record, const char* json)
         corm_field_t* f = &model->fields[i];
         json_token_t  tok = json_find_key(json, f->name);
         if (tok.type == JSON_ERROR) {
-            /* Field not present — skip (leave as-is) */
             continue;
         }
 
@@ -747,100 +851,11 @@ corm_model_from_json(const corm_model_t* model, void* record, const char* json)
         buf[copy_len] = '\0';
 
         corm_err_t derr = CORM_OK;
-        /* Strip quotes from string tokens and unescape */
         if (tok.type == JSON_STRING && copy_len >= 2) {
-            /* Move content from buf[1..copy_len-2] to buf[0..] */
-            char*  src = buf + 1;
-            size_t slen = copy_len - 2;
-            size_t di = 0;
-            for (size_t si = 0; si < slen && di < bufsz - 1; si++) {
-                if (src[si] == '\\' && si + 1 < slen) {
-                    switch (src[si + 1]) {
-                    case '"':
-                        buf[di++] = '"';
-                        si++;
-                        break;
-                    case '\\':
-                        buf[di++] = '\\';
-                        si++;
-                        break;
-                    case 'b':
-                        buf[di++] = '\b';
-                        si++;
-                        break;
-                    case 'f':
-                        buf[di++] = '\f';
-                        si++;
-                        break;
-                    case '/':
-                        buf[di++] = '/';
-                        si++;
-                        break;
-                    case 'n':
-                        buf[di++] = '\n';
-                        si++;
-                        break;
-                    case 't':
-                        buf[di++] = '\t';
-                        si++;
-                        break;
-                    case 'r':
-                        buf[di++] = '\r';
-                        si++;
-                        break;
-                    case 'u': {
-                        /* \uXXXX decodes to UTF-8; malformed escapes are hard
-                         * errors, never silent data loss. */
-                        if (si + 5 >= slen) {
-                            corm_free(dyn_buf);
-                            return CORM_ERR_BOUNDS; /* truncated escape */
-                        }
-                        unsigned cp = 0;
-                        for (int k = 2; k <= 5; k++) {
-                            char c = src[si + (size_t)k];
-                            cp <<= 4;
-                            if (c >= '0' && c <= '9') {
-                                cp |= (unsigned)(c - '0');
-                            } else if (c >= 'a' && c <= 'f') {
-                                cp |= (unsigned)(c - 'a' + 10);
-                            } else if (c >= 'A' && c <= 'F') {
-                                cp |= (unsigned)(c - 'A' + 10);
-                            } else {
-                                corm_free(dyn_buf);
-                                return CORM_ERR_TYPE; /* invalid hex digit */
-                            }
-                        }
-                        if (cp == 0 || (cp >= 0xD800 && cp <= 0xDFFF)) {
-                            corm_free(dyn_buf);
-                            return CORM_ERR_TYPE; /* NUL byte or lone surrogate */
-                        }
-                        if (di + 3 >= bufsz) {
-                            corm_free(dyn_buf);
-                            return CORM_ERR_BOUNDS;
-                        }
-                        if (cp < 0x80) {
-                            buf[di++] = (char)cp;
-                        } else if (cp < 0x800) {
-                            buf[di++] = (char)(0xC0 | (cp >> 6));
-                            buf[di++] = (char)(0x80 | (cp & 0x3F));
-                        } else {
-                            buf[di++] = (char)(0xE0 | (cp >> 12));
-                            buf[di++] = (char)(0x80 | ((cp >> 6) & 0x3F));
-                            buf[di++] = (char)(0x80 | (cp & 0x3F));
-                        }
-                        si += 5;
-                        break;
-                    }
-                    default:
-                        buf[di++] = src[si];
-                        break;
-                    }
-                } else {
-                    buf[di++] = src[si];
-                }
+            derr = json_unescape_string_inplace(buf, copy_len, bufsz);
+            if (derr == CORM_OK) {
+                derr = corm_field_decode(f, record, buf);
             }
-            buf[di] = '\0';
-            derr = corm_field_decode(f, record, buf);
         } else if (tok.type == JSON_NUMBER) {
             derr = corm_field_decode(f, record, buf);
         } else if (tok.type == JSON_TRUE) {
@@ -850,7 +865,6 @@ corm_model_from_json(const corm_model_t* model, void* record, const char* json)
             char zero[] = "0";
             derr = corm_field_decode(f, record, zero);
         }
-        /* JSON_NULL: skip, leave field unchanged */
         corm_free(dyn_buf);
         if (derr != CORM_OK) {
             return derr;

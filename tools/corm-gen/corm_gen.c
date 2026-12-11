@@ -673,16 +673,11 @@ read_entire_sql_file(const char* path, size_t* out_len)
     return buf;
 }
 
-static void
-read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
+static char*
+strip_sql_comments(const char* buf, size_t n)
 {
-    size_t n = 0;
-    char*  buf = read_entire_sql_file(path, &n);
-
-    /* Strip SQL comments outside quoted literals/identifiers ('...', "...", `...`). */
     char* clean = (char*)malloc(n + 1);
     if (!clean) {
-        free(buf);
         die_fmt("malloc failed");
     }
     size_t ci = 0;
@@ -716,23 +711,233 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
             while (i + 1 < n && !(buf[i] == '*' && buf[i + 1] == '/')) {
                 i++;
             }
-            if (i + 1 < n) {
-                i += 2;
-            } else {
-                i = n;
-            }
+            i = (i + 1 < n) ? (i + 2) : n;
             clean[ci++] = ' ';
         } else {
             clean[ci++] = buf[i++];
         }
     }
     clean[ci] = '\0';
-    free(buf);
-    buf = clean;
+    return clean;
+}
 
-    tbl_t* tables = NULL;
-    int    tcount = 0;
+static bool
+try_consume_table_constraint(tbl_t* tbl, const char** pp)
+{
+    const char* p = *pp;
+    const char* csave = p;
+    if (match_kw(&p, "CONSTRAINT")) {
+        char cname[SQLITE_MAX_NAME];
+        read_sql_ident(&p, cname, sizeof(cname), "Constraint name");
+        skip_whitespace(&p);
+        if (!cname[0]) {
+            p = csave;
+        }
+    }
 
+    const char* look = p;
+    if (match_kw2(&look, "PRIMARY", "KEY") && (skip_whitespace(&look), *look == '(')) {
+        p = look;
+        mark_table_pk_columns(tbl, &p);
+        skip_until_comma_or_end(&p);
+        *pp = p;
+        return true;
+    }
+    look = p;
+    if (match_kw(&look, "UNIQUE") &&
+        (skip_whitespace(&look),
+         *look == '(' || match_kw(&look, "KEY") || match_kw(&look, "INDEX"))) {
+        if (*look != '(') {
+            char iname[SQLITE_MAX_NAME];
+            read_sql_ident(&look, iname, sizeof(iname), "Index name");
+            skip_whitespace(&look);
+        }
+        p = look;
+        mark_table_unique_if_single(tbl, &p);
+        skip_until_comma_or_end(&p);
+        *pp = p;
+        return true;
+    }
+    look = p;
+    if ((match_kw2(&look, "FOREIGN", "KEY") || match_kw(&look, "CHECK")) &&
+        (skip_whitespace(&look), *look == '(')) {
+        p = look;
+        skip_until_comma_or_end(&p);
+        *pp = p;
+        return true;
+    }
+    look = p;
+    if (match_kw(&look, "INDEX") || match_kw(&look, "KEY")) {
+        skip_whitespace(&look);
+        if (*look == '(') {
+            p = look;
+            skip_until_comma_or_end(&p);
+            *pp = p;
+            return true;
+        }
+        if (*look == '"' || *look == '`' || isalpha((unsigned char)*look)) {
+            const char* id_start = look;
+            char        tok[SQLITE_MAX_NAME];
+            read_sql_ident(&look, tok, sizeof(tok), "Index name");
+            skip_whitespace(&look);
+            bool looks_like_type =
+                (*id_start != '"' && *id_start != '`') &&
+                (strcasecmp(tok, "VARCHAR") == 0 || strcasecmp(tok, "NVARCHAR") == 0 ||
+                 strcasecmp(tok, "CHAR") == 0 || strcasecmp(tok, "NCHAR") == 0 ||
+                 strcasecmp(tok, "VARBINARY") == 0 || strcasecmp(tok, "BINARY") == 0 ||
+                 strcasecmp(tok, "DECIMAL") == 0 || strcasecmp(tok, "NUMERIC") == 0 ||
+                 strcasecmp(tok, "INT") == 0 || strcasecmp(tok, "INTEGER") == 0 ||
+                 strcasecmp(tok, "BIGINT") == 0 || strcasecmp(tok, "SMALLINT") == 0 ||
+                 strcasecmp(tok, "TINYINT") == 0);
+            if (!looks_like_type && *look == '(') {
+                p = look;
+                skip_until_comma_or_end(&p);
+                *pp = p;
+                return true;
+            }
+        }
+    }
+    *pp = csave;
+    return false;
+}
+
+static void
+parse_sql_column_default(col_t* col, const char** pp)
+{
+    const char* p = *pp;
+    skip_whitespace(&p);
+    if (*p == '\'') {
+        p++;
+        int di = 0;
+        while (*p) {
+            if (*p == '\'') {
+                if (p[1] == '\'') {
+                    if (di < (int)sizeof(col->default_val) - 1) {
+                        col->default_val[di++] = '\'';
+                    }
+                    p += 2;
+                    continue;
+                }
+                p++;
+                break;
+            }
+            if (di < (int)sizeof(col->default_val) - 1) {
+                col->default_val[di++] = *p;
+            }
+            p++;
+        }
+        col->default_val[di] = '\0';
+        col->has_default = 1;
+        col->is_str_default = 1;
+    } else if (*p == '(') {
+        const char* ds = p;
+        skip_balanced_parens(&p);
+        size_t dlen = (size_t)(p - ds);
+        if (dlen >= sizeof(col->default_val)) {
+            dlen = sizeof(col->default_val) - 1;
+        }
+        memcpy(col->default_val, ds, dlen);
+        col->default_val[dlen] = '\0';
+        col->has_default = 1;
+    } else {
+        int di = 0;
+        while (*p && !isspace((unsigned char)*p) && *p != ',' && *p != ')') {
+            if (di < (int)sizeof(col->default_val) - 1) {
+                col->default_val[di++] = *p;
+            }
+            p++;
+        }
+        col->default_val[di] = '\0';
+        col->has_default = 1;
+    }
+    *pp = p;
+}
+
+static void
+parse_sql_column_def(tbl_t* tbl, const char** pp)
+{
+    const char* p = *pp;
+    col_t       col;
+    memset(&col, 0, sizeof(col));
+    read_sql_ident(&p, col.name, sizeof(col.name), "Column name");
+    int ni = (int)strlen(col.name);
+
+    skip_whitespace(&p);
+    if (*p == '(') {
+        const char* tp_start = p;
+        skip_balanced_parens(&p);
+        size_t tl = (size_t)(p - tp_start);
+        if (tl >= sizeof(col.sql_type)) {
+            tl = sizeof(col.sql_type) - 1;
+        }
+        memcpy(col.sql_type, tp_start, tl);
+        col.sql_type[tl] = '\0';
+    } else {
+        const char* tp_start = p;
+        while (*p && !isspace((unsigned char)*p) && *p != ',' && *p != ')' && *p != '(') {
+            p++;
+        }
+        size_t tl = (size_t)(p - tp_start);
+        if (tl >= sizeof(col.sql_type)) {
+            tl = sizeof(col.sql_type) - 1;
+        }
+        memcpy(col.sql_type, tp_start, tl);
+        col.sql_type[tl] = '\0';
+        if (*p == '(') {
+            const char* ps = p;
+            skip_balanced_parens(&p);
+            size_t ps_len = (size_t)(p - ps);
+            if (ps_len < sizeof(col.sql_type) - tl) {
+                memcpy(col.sql_type + tl, ps, ps_len);
+                col.sql_type[tl + ps_len] = '\0';
+            }
+        }
+    }
+
+    skip_whitespace(&p);
+    while (*p && *p != ',' && *p != ')') {
+        if (match_kw2(&p, "NOT", "NULL")) {
+            col.not_null = 1;
+        } else if (match_kw(&p, "NULL")) {
+            /* nullable */
+        } else if (match_kw2(&p, "PRIMARY", "KEY")) {
+            col.pk = 1;
+        } else if (match_kw(&p, "UNIQUE")) {
+            col.unique = 1;
+        } else if (match_kw(&p, "AUTOINCREMENT") || match_kw(&p, "AUTO_INCREMENT")) {
+            col.autoinc = 1;
+        } else if (match_kw(&p, "DEFAULT")) {
+            parse_sql_column_default(&col, &p);
+        } else if (*p == '(') {
+            skip_balanced_parens(&p);
+        } else if (*p == '\'' || *p == '"' || *p == '`') {
+            skip_quoted_literal(&p, *p);
+        } else if (is_ident_char((unsigned char)*p)) {
+            while (is_ident_char((unsigned char)*p)) {
+                p++;
+            }
+        } else {
+            p++;
+        }
+        skip_whitespace(&p);
+    }
+
+    if (ni > 0 && tbl->col_count < SQLITE_MAX_COLUMNS) {
+        tbl->cols[tbl->col_count++] = col;
+    }
+    *pp = p;
+}
+
+static void
+read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
+{
+    size_t n = 0;
+    char*  raw = read_entire_sql_file(path, &n);
+    char*  buf = strip_sql_comments(raw, n);
+    free(raw);
+
+    tbl_t*      tables = NULL;
+    int         tcount = 0;
     const char* p = buf;
     while (*p) {
         skip_whitespace(&p);
@@ -741,8 +946,6 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
             (match_kw2(&p, "CREATE", "TEMPORARY") &&
              (skip_whitespace(&p), match_kw(&p, "TABLE")))) {
             skip_whitespace(&p);
-
-            /* Skip optional IF NOT EXISTS. */
             const char* ifp = p;
             if (match_kw(&ifp, "IF")) {
                 skip_whitespace(&ifp);
@@ -751,8 +954,6 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
                     skip_whitespace(&p);
                 }
             }
-
-            /* Read table name. */
             char tbl_name[SQLITE_MAX_NAME] = {0};
             read_sql_ident(&p, tbl_name, sizeof(tbl_name), "Table name");
             skip_whitespace(&p);
@@ -769,7 +970,6 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
             memset(&tables[tcount], 0, sizeof(tbl_t));
             snprintf(tables[tcount].name, sizeof(tables[tcount].name), "%s", tbl_name);
 
-            /* Parse columns and constraints until matching ')'. */
             while (*p) {
                 skip_whitespace(&p);
                 if (*p == ')') {
@@ -780,208 +980,16 @@ read_schema_from_sql(const char* path, tbl_t** out_tables, int* out_count)
                     p++;
                     continue;
                 }
-
-                /* Optional table-level CONSTRAINT <name> prefix. */
-                const char* csave = p;
-                if (match_kw(&p, "CONSTRAINT")) {
-                    char cname[SQLITE_MAX_NAME];
-                    read_sql_ident(&p, cname, sizeof(cname), "Constraint name");
-                    skip_whitespace(&p);
-                    if (!cname[0]) {
-                        p = csave;
-                    }
+                if (!try_consume_table_constraint(&tables[tcount], &p)) {
+                    parse_sql_column_def(&tables[tcount], &p);
                 }
-
-                const char* look = p;
-                if (match_kw2(&look, "PRIMARY", "KEY") && (skip_whitespace(&look), *look == '(')) {
-                    p = look;
-                    mark_table_pk_columns(&tables[tcount], &p);
-                    skip_until_comma_or_end(&p);
-                    continue;
-                }
-                look = p;
-                if (match_kw(&look, "UNIQUE") &&
-                    (skip_whitespace(&look),
-                     *look == '(' || match_kw(&look, "KEY") || match_kw(&look, "INDEX"))) {
-                    if (*look != '(') {
-                        char iname[SQLITE_MAX_NAME];
-                        read_sql_ident(&look, iname, sizeof(iname), "Index name");
-                        skip_whitespace(&look);
-                    }
-                    p = look;
-                    mark_table_unique_if_single(&tables[tcount], &p);
-                    skip_until_comma_or_end(&p);
-                    continue;
-                }
-                look = p;
-                if ((match_kw2(&look, "FOREIGN", "KEY") || match_kw(&look, "CHECK")) &&
-                    (skip_whitespace(&look), *look == '(')) {
-                    p = look;
-                    skip_until_comma_or_end(&p);
-                    continue;
-                }
-                look = p;
-                if (match_kw(&look, "INDEX") || match_kw(&look, "KEY")) {
-                    skip_whitespace(&look);
-                    if (*look == '(') {
-                        p = look;
-                        skip_until_comma_or_end(&p);
-                        continue;
-                    }
-                    if (*look == '"' || *look == '`' || isalpha((unsigned char)*look)) {
-                        const char* id_start = look;
-                        char        tok[SQLITE_MAX_NAME];
-                        read_sql_ident(&look, tok, sizeof(tok), "Index name");
-                        skip_whitespace(&look);
-                        /* If tok followed by '(' is NOT a column type (VARCHAR, INT, etc.), it's
-                         * MySQL KEY idx_name (col). Note if id was unquoted VARCHAR(...), skip. */
-                        bool looks_like_type =
-                            (*id_start != '"' && *id_start != '`') &&
-                            (strcasecmp(tok, "VARCHAR") == 0 || strcasecmp(tok, "NVARCHAR") == 0 ||
-                             strcasecmp(tok, "CHAR") == 0 || strcasecmp(tok, "NCHAR") == 0 ||
-                             strcasecmp(tok, "VARBINARY") == 0 || strcasecmp(tok, "BINARY") == 0 ||
-                             strcasecmp(tok, "DECIMAL") == 0 || strcasecmp(tok, "NUMERIC") == 0 ||
-                             strcasecmp(tok, "INT") == 0 || strcasecmp(tok, "INTEGER") == 0 ||
-                             strcasecmp(tok, "BIGINT") == 0 || strcasecmp(tok, "SMALLINT") == 0 ||
-                             strcasecmp(tok, "TINYINT") == 0);
-                        if (!looks_like_type && *look == '(') {
-                            p = look;
-                            skip_until_comma_or_end(&p);
-                            continue;
-                        }
-                    }
-                }
-                p = csave;
-
-                /* Column definition. */
-                col_t col;
-                memset(&col, 0, sizeof(col));
-                read_sql_ident(&p, col.name, sizeof(col.name), "Column name");
-                int ni = (int)strlen(col.name);
-
-                /* Type. */
-                skip_whitespace(&p);
-                if (*p == '(') {
-                    const char* tp_start = p;
-                    skip_balanced_parens(&p);
-                    size_t tl = (size_t)(p - tp_start);
-                    if (tl >= sizeof(col.sql_type)) {
-                        tl = sizeof(col.sql_type) - 1;
-                    }
-                    memcpy(col.sql_type, tp_start, tl);
-                    col.sql_type[tl] = '\0';
-                } else {
-                    const char* tp_start = p;
-                    while (*p && !isspace((unsigned char)*p) && *p != ',' && *p != ')' &&
-                           *p != '(') {
-                        p++;
-                    }
-                    size_t tl = (size_t)(p - tp_start);
-                    if (tl >= sizeof(col.sql_type)) {
-                        tl = sizeof(col.sql_type) - 1;
-                    }
-                    memcpy(col.sql_type, tp_start, tl);
-                    col.sql_type[tl] = '\0';
-                    /* Append parenthesized size if present, e.g. VARCHAR(128). */
-                    if (*p == '(') {
-                        const char* ps = p;
-                        skip_balanced_parens(&p);
-                        size_t ps_len = (size_t)(p - ps);
-                        if (ps_len < sizeof(col.sql_type) - tl) {
-                            memcpy(col.sql_type + tl, ps, ps_len);
-                            col.sql_type[tl + ps_len] = '\0';
-                        }
-                    }
-                }
-
-                /* Parse column constraints. */
-                skip_whitespace(&p);
-                while (*p && *p != ',' && *p != ')') {
-                    if (match_kw2(&p, "NOT", "NULL")) {
-                        col.not_null = 1;
-                    } else if (match_kw(&p, "NULL")) {
-                        /* nullable */
-                    } else if (match_kw2(&p, "PRIMARY", "KEY")) {
-                        col.pk = 1;
-                    } else if (match_kw(&p, "UNIQUE")) {
-                        col.unique = 1;
-                    } else if (match_kw(&p, "AUTOINCREMENT") || match_kw(&p, "AUTO_INCREMENT")) {
-                        col.autoinc = 1;
-                    } else if (match_kw(&p, "DEFAULT")) {
-                        skip_whitespace(&p);
-                        if (*p == '\'') {
-                            p++;
-                            int di = 0;
-                            while (*p) {
-                                if (*p == '\'') {
-                                    if (p[1] == '\'') {
-                                        if (di < (int)sizeof(col.default_val) - 1) {
-                                            col.default_val[di++] = '\'';
-                                        }
-                                        p += 2;
-                                        continue;
-                                    }
-                                    p++;
-                                    break;
-                                }
-                                if (di < (int)sizeof(col.default_val) - 1) {
-                                    col.default_val[di++] = *p;
-                                }
-                                p++;
-                            }
-                            col.default_val[di] = '\0';
-                            col.has_default = 1;
-                            col.is_str_default = 1;
-                        } else if (*p == '(') {
-                            const char* ds = p;
-                            skip_balanced_parens(&p);
-                            size_t dlen = (size_t)(p - ds);
-                            if (dlen >= sizeof(col.default_val)) {
-                                dlen = sizeof(col.default_val) - 1;
-                            }
-                            memcpy(col.default_val, ds, dlen);
-                            col.default_val[dlen] = '\0';
-                            col.has_default = 1;
-                        } else {
-                            int di = 0;
-                            while (*p && !isspace((unsigned char)*p) && *p != ',' && *p != ')') {
-                                if (di < (int)sizeof(col.default_val) - 1) {
-                                    col.default_val[di++] = *p;
-                                }
-                                p++;
-                            }
-                            col.default_val[di] = '\0';
-                            col.has_default = 1;
-                        }
-                    } else if (*p == '(') {
-                        skip_balanced_parens(&p);
-                    } else if (*p == '\'' || *p == '"' || *p == '`') {
-                        skip_quoted_literal(&p, *p);
-                    } else if (is_ident_char((unsigned char)*p)) {
-                        while (is_ident_char((unsigned char)*p)) {
-                            p++;
-                        }
-                    } else {
-                        p++;
-                    }
-                    skip_whitespace(&p);
-                }
-
-                if (ni > 0) {
-                    if (tables[tcount].col_count < SQLITE_MAX_COLUMNS) {
-                        tables[tcount].cols[tables[tcount].col_count++] = col;
-                    }
-                }
-
                 skip_whitespace(&p);
                 if (*p == ',') {
                     p++;
                 }
             }
-
             tcount++;
         } else {
-            /* Skip to next semicolon or newline, respecting quoted strings. */
             while (*p && *p != ';' && *p != '\n') {
                 if (*p == '\'' || *p == '"' || *p == '`') {
                     skip_quoted_literal(&p, *p);
@@ -1088,77 +1096,112 @@ make_c_member_ident(const char* sql_name, char* out, size_t out_sz)
     return false;
 }
 
-static void
-emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
+static const char*
+corm_type_macro_name(corm_type_t ct)
 {
-    const char* pfx = prefix ? prefix : "";
-    if (!is_safe_c_ident(tbl->name)) {
-        die_fmt("Unsafe table identifier: %s", tbl->name);
+    switch (ct) {
+    case TYPE_INT:
+        return "CORM_INT";
+    case TYPE_INT64:
+        return "CORM_INT64";
+    case TYPE_FLOAT:
+        return "CORM_FLOAT";
+    case TYPE_DOUBLE:
+        return "CORM_DOUBLE";
+    case TYPE_BOOL:
+        return "CORM_BOOL";
+    case TYPE_DATETIME:
+        return "CORM_DATETIME";
+    case TYPE_BLOB:
+        return "CORM_BLOB";
+    case TYPE_JSON:
+        return "CORM_JSON";
+    case TYPE_JSONB:
+        return "CORM_JSONB";
+    case TYPE_STRING:
+        return "CORM_STRING";
+    case TYPE_TEXT:
+    default:
+        return "CORM_TEXT";
     }
-    if (pfx[0] != '\0' && !is_safe_c_ident(pfx)) {
-        die_fmt("Unsafe prefix identifier: %s", pfx);
-    }
-    for (int i = 0; i < tbl->col_count; i++) {
-        if (!is_safe_c_ident(tbl->cols[i].name)) {
-            die_fmt("Unsafe column identifier: %s", tbl->cols[i].name);
+}
+
+static void
+format_col_flags(const col_t* c, char* flags_str, size_t sz)
+{
+    static const struct {
+        unsigned int bit;
+        const char*  name;
+    } map[] = {
+        {CORM_FLAG_PRIMARY,  "CORM_FLAG_PRIMARY" },
+        {CORM_FLAG_AUTOINC,  "CORM_FLAG_AUTOINC" },
+        {CORM_FLAG_NOT_NULL, "CORM_FLAG_NOT_NULL"},
+        {CORM_FLAG_UNIQUE,   "CORM_FLAG_UNIQUE"  },
+    };
+    unsigned int flags = (c->pk ? CORM_FLAG_PRIMARY : 0u) | (c->autoinc ? CORM_FLAG_AUTOINC : 0u) |
+                         (c->not_null ? CORM_FLAG_NOT_NULL : 0u) |
+                         (c->unique ? CORM_FLAG_UNIQUE : 0u);
+    flags_str[0] = '\0';
+    size_t pos = 0;
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        if (flags & map[i].bit) {
+            int n = snprintf(flags_str + pos, sz - pos, "%s%s", pos ? " | " : "", map[i].name);
+            if (n > 0 && (size_t)n < sz - pos) {
+                pos += (size_t)n;
+            }
         }
     }
-
-    char hdr_path[1024], src_path[1024];
-    int  hn = snprintf(hdr_path, sizeof(hdr_path), "%s/%s%s.h", output_dir, pfx, tbl->name);
-    int  sn = snprintf(src_path, sizeof(src_path), "%s/%s%s.c", output_dir, pfx, tbl->name);
-    if (hn < 0 || (size_t)hn >= sizeof(hdr_path) || sn < 0 || (size_t)sn >= sizeof(src_path)) {
-        die_fmt("Output file path too long: %s%s", pfx, tbl->name);
+    if (pos == 0 && sz > 1) {
+        snprintf(flags_str, sz, "0");
     }
+}
 
-    /* Build the C struct type name (fail closed on overflow). */
-    char struct_name[512];
-    if (strlen(pfx) + strlen(tbl->name) >= sizeof(struct_name)) {
-        die_fmt("Table name too long: %s%s", pfx, tbl->name);
+static void
+emit_sql_default_literal(FILE* fs, const col_t* c)
+{
+    if (!c->is_str_default) {
+        emit_c_escaped_str(fs, c->default_val);
+        return;
     }
-    snprintf(struct_name, sizeof(struct_name), "%s%s", pfx, tbl->name);
-    /* Convert first letter to uppercase. */
-    if (struct_name[0] >= 'a' && struct_name[0] <= 'z') {
-        struct_name[0] -= 32;
-    }
-
-    /* Build include guard. Sized so truncation is impossible by construction
-     * (struct_name < 512 by the check above, suffix is 13 chars). */
-    char guard[sizeof(struct_name) + 16];
-    snprintf(guard, sizeof(guard), "CORM_MODEL_%s_H", struct_name);
-    for (char* q = guard; *q; q++) {
-        if (!isalnum((unsigned char)*q) && *q != '_') {
-            *q = '_';
+    char   qbuf[sizeof(c->default_val) * 2 + 4];
+    size_t qi = 0;
+    qbuf[qi++] = '\'';
+    for (const char* dp = c->default_val; *dp && qi + 3 < sizeof(qbuf); dp++) {
+        if (*dp == '\'') {
+            qbuf[qi++] = '\'';
         }
+        qbuf[qi++] = *dp;
     }
+    qbuf[qi++] = '\'';
+    qbuf[qi] = '\0';
+    emit_c_escaped_str(fs, qbuf);
+}
 
-    /* Write .h file. */
+static void
+emit_header_file(const tbl_t* tbl, const char* hdr_path, const char* struct_name, const char* guard)
+{
     FILE* fh = fopen_nofollow_write(hdr_path);
     if (!fh) {
         die_fmt("Cannot write %s", hdr_path);
     }
-
     fprintf(fh, "/* Auto-generated by corm-gen — do not edit. */\n");
     fprintf(fh, "#ifndef %s\n#define %s\n\n", guard, guard);
-    fprintf(fh, "#include \"corm/model.h\"\n");
-    fprintf(fh, "#include <stdbool.h>\n");
-    fprintf(fh, "#include <stddef.h>\n");
-    fprintf(fh, "#include <stdint.h>\n\n");
-    fprintf(fh, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
-
-    /* Struct typedef. */
+    fprintf(fh,
+            "#include \"corm/model.h\"\n#include <stdbool.h>\n"
+            "#include <stddef.h>\n#include <stdint.h>\n\n"
+            "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
     fprintf(fh, "typedef struct {\n");
     for (int i = 0; i < tbl->col_count; i++) {
-        col_t*      c = &tbl->cols[i];
-        corm_type_t ct = sql_type_to_corm(c->sql_type);
-        char        member_name[SQLITE_MAX_NAME + 4];
+        const col_t* c = &tbl->cols[i];
+        corm_type_t  ct = sql_type_to_corm(c->sql_type);
+        char         member_name[SQLITE_MAX_NAME + 4];
         make_c_member_ident(c->name, member_name, sizeof(member_name));
-
         switch (ct) {
         case TYPE_INT:
             fprintf(fh, "    int%40s%s;\n", "", member_name);
             break;
         case TYPE_INT64:
+        case TYPE_DATETIME:
             fprintf(fh, "    int64_t%34s%s;\n", "", member_name);
             break;
         case TYPE_FLOAT:
@@ -1170,9 +1213,6 @@ emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
         case TYPE_BOOL:
             fprintf(fh, "    bool%43s%s;\n", "", member_name);
             break;
-        case TYPE_DATETIME:
-            fprintf(fh, "    int64_t%34s%s;\n", "", member_name);
-            break;
         case TYPE_BLOB:
             fprintf(fh, "    uint8_t%34s%s[256];\n", "", member_name);
             break;
@@ -1182,7 +1222,6 @@ emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
             fprintf(fh, "    char*%37s%s;\n", "", member_name);
             break;
         case TYPE_STRING: {
-            /* Determine string size (37 for UUID, or parenthesized size). */
             int arr_size = 256;
             if (strcasecmp(c->sql_type, "uuid") == 0) {
                 arr_size = 37;
@@ -1208,117 +1247,32 @@ emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
             break;
         }
     }
-    fprintf(fh, "} %s;\n\n", struct_name);
-
-    /* Extern declarations (defined cleanly in the matching .c TU). */
-    fprintf(fh, "extern corm_field_t %s_fields[];\n", struct_name);
-    fprintf(fh, "extern corm_model_t %s_model;\n", struct_name);
-    fprintf(fh, "\n#ifdef __cplusplus\n}\n#endif\n");
-    fprintf(fh, "\n#endif /* %s */\n", guard);
+    fprintf(fh,
+            "} %s;\n\nextern corm_field_t %s_fields[];\nextern corm_model_t %s_model;\n",
+            struct_name,
+            struct_name,
+            struct_name);
+    fprintf(fh, "\n#ifdef __cplusplus\n}\n#endif\n\n#endif /* %s */\n", guard);
     fclose(fh);
+}
 
-    /* Write .c file. */
+static void
+emit_source_file(const tbl_t* tbl, const char* src_path, const char* pfx, const char* struct_name)
+{
     FILE* fs = fopen_nofollow_write(src_path);
     if (!fs) {
         die_fmt("Cannot write %s", src_path);
     }
-
     fprintf(fs, "/* Auto-generated by corm-gen — do not edit. */\n");
     fprintf(fs, "#include \"%s%s.h\"\n\n", pfx, tbl->name);
-
     fprintf(fs, "corm_field_t %s_fields[] = {\n", struct_name);
     for (int i = 0; i < tbl->col_count; i++) {
-        col_t*       c = &tbl->cols[i];
-        corm_type_t  ct = sql_type_to_corm(c->sql_type);
+        const col_t* c = &tbl->cols[i];
         char         member_name[SQLITE_MAX_NAME + 4];
         bool         is_kw = make_c_member_ident(c->name, member_name, sizeof(member_name));
-        unsigned int flags = 0;
-        if (c->pk) {
-            flags |= CORM_FLAG_PRIMARY;
-        }
-        if (c->autoinc) {
-            flags |= CORM_FLAG_AUTOINC;
-        }
-        if (c->not_null) {
-            flags |= CORM_FLAG_NOT_NULL;
-        }
-        if (c->unique) {
-            flags |= CORM_FLAG_UNIQUE;
-        }
-
-        const char* type_str = NULL;
-        switch (ct) {
-        case TYPE_INT:
-            type_str = "CORM_INT";
-            break;
-        case TYPE_INT64:
-            type_str = "CORM_INT64";
-            break;
-        case TYPE_FLOAT:
-            type_str = "CORM_FLOAT";
-            break;
-        case TYPE_DOUBLE:
-            type_str = "CORM_DOUBLE";
-            break;
-        case TYPE_BOOL:
-            type_str = "CORM_BOOL";
-            break;
-        case TYPE_DATETIME:
-            type_str = "CORM_DATETIME";
-            break;
-        case TYPE_BLOB:
-            type_str = "CORM_BLOB";
-            break;
-        case TYPE_JSON:
-            type_str = "CORM_JSON";
-            break;
-        case TYPE_JSONB:
-            type_str = "CORM_JSONB";
-            break;
-        case TYPE_TEXT:
-            type_str = "CORM_TEXT";
-            break;
-        case TYPE_STRING:
-            type_str = "CORM_STRING";
-            break;
-        default:
-            type_str = "CORM_TEXT";
-            break;
-        }
-
-        char flags_str[128] = "";
-        int  fi = 0;
-        if (flags & CORM_FLAG_PRIMARY) {
-            if (fi) {
-                strcat(flags_str, " | ");
-            }
-            strcat(flags_str, "CORM_FLAG_PRIMARY");
-            fi++;
-        }
-        if (flags & CORM_FLAG_AUTOINC) {
-            if (fi) {
-                strcat(flags_str, " | ");
-            }
-            strcat(flags_str, "CORM_FLAG_AUTOINC");
-            fi++;
-        }
-        if (flags & CORM_FLAG_NOT_NULL) {
-            if (fi) {
-                strcat(flags_str, " | ");
-            }
-            strcat(flags_str, "CORM_FLAG_NOT_NULL");
-            fi++;
-        }
-        if (flags & CORM_FLAG_UNIQUE) {
-            if (fi) {
-                strcat(flags_str, " | ");
-            }
-            strcat(flags_str, "CORM_FLAG_UNIQUE");
-            fi++;
-        }
-        if (fi == 0) {
-            strcpy(flags_str, "0");
-        }
+        const char*  type_str = corm_type_macro_name(sql_type_to_corm(c->sql_type));
+        char         flags_str[128];
+        format_col_flags(c, flags_str, sizeof(flags_str));
 
         if (is_kw) {
             fprintf(fs,
@@ -1332,22 +1286,7 @@ emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
                     member_name,
                     flags_str);
             if (c->has_default) {
-                if (c->is_str_default) {
-                    char   qbuf[sizeof(c->default_val) * 2 + 4];
-                    size_t qi = 0;
-                    qbuf[qi++] = '\'';
-                    for (const char* dp = c->default_val; *dp && qi + 3 < sizeof(qbuf); dp++) {
-                        if (*dp == '\'') {
-                            qbuf[qi++] = '\'';
-                        }
-                        qbuf[qi++] = *dp;
-                    }
-                    qbuf[qi++] = '\'';
-                    qbuf[qi] = '\0';
-                    emit_c_escaped_str(fs, qbuf);
-                } else {
-                    emit_c_escaped_str(fs, c->default_val);
-                }
+                emit_sql_default_literal(fs, c);
             } else {
                 fputs("NULL", fs);
             }
@@ -1355,22 +1294,7 @@ emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
         } else if (c->has_default) {
             fprintf(
                 fs, "    CORM_FIELD(%s, %s, %s, %s, ", struct_name, c->name, type_str, flags_str);
-            if (c->is_str_default) {
-                char   qbuf[sizeof(c->default_val) * 2 + 4];
-                size_t qi = 0;
-                qbuf[qi++] = '\'';
-                for (const char* dp = c->default_val; *dp && qi + 3 < sizeof(qbuf); dp++) {
-                    if (*dp == '\'') {
-                        qbuf[qi++] = '\'';
-                    }
-                    qbuf[qi++] = *dp;
-                }
-                qbuf[qi++] = '\'';
-                qbuf[qi] = '\0';
-                emit_c_escaped_str(fs, qbuf);
-            } else {
-                emit_c_escaped_str(fs, c->default_val);
-            }
+            emit_sql_default_literal(fs, c);
             fprintf(fs, "),\n");
         } else {
             fprintf(fs,
@@ -1399,36 +1323,80 @@ emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
         fprintf(fs, "};\n\n");
     }
 
-    fprintf(fs, "corm_model_t %s_model = {\n", struct_name);
-    fprintf(fs, "    .table_name = \"%s\",\n", tbl->name);
-    fprintf(fs, "    .struct_size = sizeof(%s),\n", struct_name);
-    fprintf(fs, "    .fields = %s_fields,\n", struct_name);
-    fprintf(fs, "    .field_count = %d,\n", tbl->col_count);
-
-    /* Set primary_key to first PK field, plus composite PK array if pk_count > 1. */
+    fprintf(fs,
+            "corm_model_t %s_model = {\n    .table_name = \"%s\",\n"
+            "    .struct_size = sizeof(%s),\n    .fields = %s_fields,\n"
+            "    .field_count = %d,\n",
+            struct_name,
+            tbl->name,
+            struct_name,
+            struct_name,
+            tbl->col_count);
     for (int i = 0; i < tbl->col_count; i++) {
         if (tbl->cols[i].pk) {
             fprintf(fs, "    .primary_key = &%s_fields[%d],\n", struct_name, i);
             break;
         }
     }
-    fprintf(fs, "    .before_create = NULL,\n");
-    fprintf(fs, "    .after_create  = NULL,\n");
-    fprintf(fs, "    .before_update = NULL,\n");
-    fprintf(fs, "    .after_update  = NULL,\n");
-    fprintf(fs, "    .before_delete = NULL,\n");
-    fprintf(fs, "    .after_delete  = NULL,\n");
-    fprintf(fs, "    .relations     = NULL,\n");
-    fprintf(fs, "    .relation_count = 0,\n");
+    fprintf(fs,
+            "    .before_create = NULL,\n    .after_create  = NULL,\n"
+            "    .before_update = NULL,\n    .after_update  = NULL,\n"
+            "    .before_delete = NULL,\n    .after_delete  = NULL,\n"
+            "    .relations     = NULL,\n    .relation_count = 0,\n");
     if (pk_count > 1) {
-        fprintf(fs, "    .primary_keys   = %s_pks,\n", struct_name);
-        fprintf(fs, "    .primary_key_count = %d,\n", pk_count);
+        fprintf(fs,
+                "    .primary_keys   = %s_pks,\n    .primary_key_count = %d,\n};\n",
+                struct_name,
+                pk_count);
     } else {
-        fprintf(fs, "    .primary_keys   = NULL,\n");
-        fprintf(fs, "    .primary_key_count = 0,\n");
+        fprintf(fs, "    .primary_keys   = NULL,\n    .primary_key_count = 0,\n};\n");
     }
-    fprintf(fs, "};\n");
     fclose(fs);
+}
+
+static void
+emit_header(tbl_t* tbl, const char* output_dir, const char* prefix, int verbose)
+{
+    const char* pfx = prefix ? prefix : "";
+    if (!is_safe_c_ident(tbl->name)) {
+        die_fmt("Unsafe table identifier: %s", tbl->name);
+    }
+    if (pfx[0] != '\0' && !is_safe_c_ident(pfx)) {
+        die_fmt("Unsafe prefix identifier: %s", pfx);
+    }
+    for (int i = 0; i < tbl->col_count; i++) {
+        if (!is_safe_c_ident(tbl->cols[i].name)) {
+            die_fmt("Unsafe column identifier: %s", tbl->cols[i].name);
+        }
+    }
+
+    char hdr_path[1024];
+    char src_path[1024];
+    int  hn = snprintf(hdr_path, sizeof(hdr_path), "%s/%s%s.h", output_dir, pfx, tbl->name);
+    int  sn = snprintf(src_path, sizeof(src_path), "%s/%s%s.c", output_dir, pfx, tbl->name);
+    if (hn < 0 || (size_t)hn >= sizeof(hdr_path) || sn < 0 || (size_t)sn >= sizeof(src_path)) {
+        die_fmt("Output file path too long: %s%s", pfx, tbl->name);
+    }
+
+    char struct_name[512];
+    if (strlen(pfx) + strlen(tbl->name) >= sizeof(struct_name)) {
+        die_fmt("Table name too long: %s%s", pfx, tbl->name);
+    }
+    snprintf(struct_name, sizeof(struct_name), "%s%s", pfx, tbl->name);
+    if (struct_name[0] >= 'a' && struct_name[0] <= 'z') {
+        struct_name[0] -= 32;
+    }
+
+    char guard[sizeof(struct_name) + 16];
+    snprintf(guard, sizeof(guard), "CORM_MODEL_%s_H", struct_name);
+    for (char* q = guard; *q; q++) {
+        if (!isalnum((unsigned char)*q) && *q != '_') {
+            *q = '_';
+        }
+    }
+
+    emit_header_file(tbl, hdr_path, struct_name, guard);
+    emit_source_file(tbl, src_path, pfx, struct_name);
 
     if (verbose) {
         fprintf(stderr, "  generated: %s, %s\n", hdr_path, src_path);

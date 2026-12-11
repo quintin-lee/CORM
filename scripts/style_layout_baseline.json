@@ -3,19 +3,15 @@
     "src/backend/mongodb.c": 2405,
     "src/backend/mysql.c": 2090,
     "src/backend/postgres.c": 1559,
-    "src/cache/cache.c": 2348,
-    "src/corm.c": 1836,
+    "src/cache/cache.c": 2343,
+    "src/corm.c": 1837,
     "src/query.c": 1842,
     "src/query_exec.c": 1354,
-    "tools/corm-gen/corm_gen.c": 1548
+    "tools/corm-gen/corm_gen.c": 1516
   },
   "late_global": {},
   "late_include": {},
   "late_macro": {},
   "late_type": {},
-  "long_function": {
-    "src/cache/redis_cache.c:corm_redis_parse_dsn": 178,
-    "tools/corm-gen/corm_gen.c:emit_header": 344,
-    "tools/corm-gen/corm_gen.c:read_schema_from_sql": 324
-  }
+  "long_function": {}
 }

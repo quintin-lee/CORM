@@ -1369,27 +1369,96 @@ is_valid_field_type(uint32_t t)
 }
 
 static corm_err_t
-result_decode(const uint8_t* data, size_t len, corm_result_t** out)
+result_decode_cell(byte_reader_t* br, corm_value_t* v)
 {
-    if (!data || len < 16) {
+    uint32_t vt = 0;
+    if (!br_u32(br, &vt) || !is_valid_field_type(vt)) {
         return CORM_ERR_BOUNDS;
     }
-    if (memcmp(data, "CRMC", 4) != 0) {
+    v->type = (corm_field_type_t)vt;
+    switch (v->type) {
+    case CORM_INT:
+    case CORM_INT64:
+    case CORM_DATETIME: {
+        uint64_t raw = 0;
+        if (!br_u64(br, &raw)) {
+            return CORM_ERR_BOUNDS;
+        }
+        v->v.i = (int64_t)raw;
+        return CORM_OK;
+    }
+    case CORM_FLOAT:
+    case CORM_DOUBLE: {
+        uint64_t raw = 0;
+        if (!br_u64(br, &raw)) {
+            return CORM_ERR_BOUNDS;
+        }
+        memcpy(&v->v.f, &raw, sizeof(raw));
+        return CORM_OK;
+    }
+    case CORM_BOOL: {
+        uint8_t b = 0;
+        if (!br_u8(br, &b)) {
+            return CORM_ERR_BOUNDS;
+        }
+        v->v.b = b != 0;
+        return CORM_OK;
+    }
+    case CORM_BLOB: {
+        uint32_t blen = 0;
+        if (!br_u32(br, &blen) || (size_t)blen > br->len - br->pos) {
+            return CORM_ERR_BOUNDS;
+        }
+        if (blen > 0) {
+            v->v.blob.data = (uint8_t*)corm_malloc(blen);
+            if (!v->v.blob.data) {
+                return CORM_ERR_NOMEM;
+            }
+            memcpy(v->v.blob.data, br->buf + br->pos, blen);
+            v->v.blob.len = blen;
+            br->pos += blen;
+        }
+        return CORM_OK;
+    }
+    case CORM_STRING:
+    case CORM_TEXT:
+    case CORM_JSON:
+    case CORM_JSONB: {
+        uint32_t slen = 0;
+        if (!br_u32(br, &slen) || (size_t)slen > br->len - br->pos) {
+            return CORM_ERR_BOUNDS;
+        }
+        v->v.s = (char*)corm_malloc((size_t)slen + 1);
+        if (!v->v.s) {
+            return CORM_ERR_NOMEM;
+        }
+        if (slen > 0) {
+            memcpy(v->v.s, br->buf + br->pos, slen);
+        }
+        v->v.s[slen] = '\0';
+        br->pos += slen;
+        return CORM_OK;
+    }
+    default:
+        return CORM_ERR_BOUNDS;
+    }
+}
+
+static corm_err_t
+result_decode(const uint8_t* data, size_t len, corm_result_t** out)
+{
+    if (!data || len < 16 || memcmp(data, "CRMC", 4) != 0) {
         return CORM_ERR_BOUNDS;
     }
     byte_reader_t br = {.buf = data, .len = len, .pos = 4};
-    uint32_t      ver = 0, cols = 0, rows = 0;
+    uint32_t      ver = 0;
+    uint32_t      cols = 0;
+    uint32_t      rows = 0;
     if (!br_u32(&br, &ver) || ver != 1 || !br_u32(&br, &cols) || !br_u32(&br, &rows) ||
-        cols > 4096 || rows > 1000000) {
+        cols > 4096 || rows > 1000000 || (cols == 0 && rows > 0)) {
         return CORM_ERR_BOUNDS;
     }
 
-    if (cols == 0 && rows > 0) {
-        return CORM_ERR_BOUNDS;
-    }
-
-    /* Prevent OOM DoS: cap total cells and verify remaining payload can hold at least
-     * 1 byte (is_null) per cell plus column headers before allocating result buffers. */
     uint64_t cells = (uint64_t)cols * (uint64_t)rows;
     if (cells > 16777216ULL || cells > (uint64_t)(br.len - br.pos)) {
         return CORM_ERR_BOUNDS;
@@ -1401,7 +1470,8 @@ result_decode(const uint8_t* data, size_t len, corm_result_t** out)
     }
 
     for (uint32_t c = 0; c < cols; c++) {
-        uint32_t clen = 0, ctype = 0;
+        uint32_t clen = 0;
+        uint32_t ctype = 0;
         if (!br_u32(&br, &clen) || clen > 1024 || (size_t)clen > br.len - br.pos) {
             corm_result_release(res);
             return CORM_ERR_BOUNDS;
@@ -1434,85 +1504,10 @@ result_decode(const uint8_t* data, size_t len, corm_result_t** out)
                 v->is_null = true;
                 continue;
             }
-            uint32_t vt = 0;
-            if (!br_u32(&br, &vt) || !is_valid_field_type(vt)) {
+            corm_err_t cerr = result_decode_cell(&br, v);
+            if (cerr != CORM_OK) {
                 corm_result_release(res);
-                return CORM_ERR_BOUNDS;
-            }
-            v->type = (corm_field_type_t)vt;
-            switch (v->type) {
-            case CORM_INT:
-            case CORM_INT64:
-            case CORM_DATETIME: {
-                uint64_t raw = 0;
-                if (!br_u64(&br, &raw)) {
-                    corm_result_release(res);
-                    return CORM_ERR_BOUNDS;
-                }
-                v->v.i = (int64_t)raw;
-                break;
-            }
-            case CORM_FLOAT:
-            case CORM_DOUBLE: {
-                uint64_t raw = 0;
-                if (!br_u64(&br, &raw)) {
-                    corm_result_release(res);
-                    return CORM_ERR_BOUNDS;
-                }
-                memcpy(&v->v.f, &raw, sizeof(raw));
-                break;
-            }
-            case CORM_BOOL: {
-                uint8_t b = 0;
-                if (!br_u8(&br, &b)) {
-                    corm_result_release(res);
-                    return CORM_ERR_BOUNDS;
-                }
-                v->v.b = b != 0;
-                break;
-            }
-            case CORM_BLOB: {
-                uint32_t blen = 0;
-                if (!br_u32(&br, &blen) || (size_t)blen > br.len - br.pos) {
-                    corm_result_release(res);
-                    return CORM_ERR_BOUNDS;
-                }
-                if (blen > 0) {
-                    v->v.blob.data = (uint8_t*)corm_malloc(blen);
-                    if (!v->v.blob.data) {
-                        corm_result_release(res);
-                        return CORM_ERR_NOMEM;
-                    }
-                    memcpy(v->v.blob.data, br.buf + br.pos, blen);
-                    v->v.blob.len = blen;
-                    br.pos += blen;
-                }
-                break;
-            }
-            case CORM_STRING:
-            case CORM_TEXT:
-            case CORM_JSON:
-            case CORM_JSONB: {
-                uint32_t slen = 0;
-                if (!br_u32(&br, &slen) || (size_t)slen > br.len - br.pos) {
-                    corm_result_release(res);
-                    return CORM_ERR_BOUNDS;
-                }
-                v->v.s = (char*)corm_malloc((size_t)slen + 1);
-                if (!v->v.s) {
-                    corm_result_release(res);
-                    return CORM_ERR_NOMEM;
-                }
-                if (slen > 0) {
-                    memcpy(v->v.s, br.buf + br.pos, slen);
-                }
-                v->v.s[slen] = '\0';
-                br.pos += slen;
-                break;
-            }
-            default:
-                corm_result_release(res);
-                return CORM_ERR_BOUNDS;
+                return cerr;
             }
         }
     }

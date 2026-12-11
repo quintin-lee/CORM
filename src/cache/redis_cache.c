@@ -48,6 +48,118 @@ static pthread_once_t g_redis_ssl_once = PTHREAD_ONCE_INIT;
 #endif
 #endif /* CORM_HAVE_REDIS */
 
+static corm_err_t
+redis_parse_dsn_authority(char* buf, corm_redis_dsn_t* out, char** out_host_part)
+{
+    char* auth_end = corm_find_authority_end(buf);
+    char* at = corm_find_last_at_before(buf, auth_end);
+    if (!at) {
+        *out_host_part = buf;
+        return CORM_OK;
+    }
+    *at = '\0';
+    *out_host_part = at + 1;
+    char* colon = strchr(buf, ':');
+    if (colon) {
+        *colon = '\0';
+        if (buf[0]) {
+            corm_err_t rc = corm_uri_percent_decode(buf, strlen(buf), out->user, sizeof(out->user));
+            if (rc != CORM_OK) {
+                return rc;
+            }
+        }
+        if (colon[1] != '\0') {
+            return corm_uri_percent_decode(
+                colon + 1, strlen(colon + 1), out->pass, sizeof(out->pass));
+        }
+        return CORM_OK;
+    }
+    if (buf[0]) {
+        return corm_uri_percent_decode(buf, strlen(buf), out->pass, sizeof(out->pass));
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+redis_validate_key_prefix(const char* prefix)
+{
+    for (const char* p = prefix; *p; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+              ch == '_' || ch == '-' || ch == '.')) {
+            return CORM_ERR_TYPE;
+        }
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
+redis_parse_dsn_query(char* query_str, corm_redis_dsn_t* out)
+{
+    bool  has_conn_to = false;
+    bool  has_io_to = false;
+    char* qp = query_str;
+
+    while (*qp) {
+        char* amp = strchr(qp, '&');
+        if (amp) {
+            *amp = '\0';
+        }
+        char* eq = strchr(qp, '=');
+        if (eq) {
+            *eq = '\0';
+            const char* k = qp;
+            const char* v = eq + 1;
+            corm_err_t  rc = CORM_OK;
+            if (strcmp(k, "timeout_ms") == 0) {
+                int t = 0;
+                rc = corm_parse_nonneg_int_strict(v, strlen(v), 1, 600000, &t);
+                if (rc == CORM_OK) {
+                    if (!has_conn_to) {
+                        out->connect_timeout_ms = t;
+                    }
+                    if (!has_io_to) {
+                        out->io_timeout_ms = t;
+                    }
+                }
+            } else if (strcmp(k, "connect_timeout_ms") == 0) {
+                rc =
+                    corm_parse_nonneg_int_strict(v, strlen(v), 1, 600000, &out->connect_timeout_ms);
+                has_conn_to = true;
+            } else if (strcmp(k, "io_timeout_ms") == 0) {
+                rc = corm_parse_nonneg_int_strict(v, strlen(v), 1, 600000, &out->io_timeout_ms);
+                has_io_to = true;
+            } else if (strcmp(k, "ssl_ca") == 0) {
+                rc = corm_uri_percent_decode(
+                    v, strlen(v), out->tls_ca_cert, sizeof(out->tls_ca_cert));
+            } else if (strcmp(k, "ssl_cert") == 0) {
+                rc = corm_uri_percent_decode(v, strlen(v), out->tls_cert, sizeof(out->tls_cert));
+            } else if (strcmp(k, "ssl_key") == 0) {
+                rc = corm_uri_percent_decode(v, strlen(v), out->tls_key, sizeof(out->tls_key));
+            } else if (strcmp(k, "ssl_sni") == 0) {
+                rc = corm_uri_percent_decode(v, strlen(v), out->tls_sni, sizeof(out->tls_sni));
+            } else if (strcmp(k, "key_prefix") == 0 || strcmp(k, "prefix") == 0) {
+                if (!v[0]) {
+                    return CORM_ERR_TYPE;
+                }
+                rc =
+                    corm_uri_percent_decode(v, strlen(v), out->key_prefix, sizeof(out->key_prefix));
+                if (rc == CORM_OK) {
+                    rc = redis_validate_key_prefix(out->key_prefix);
+                }
+            }
+            if (rc != CORM_OK) {
+                return rc;
+            }
+        }
+        if (!amp) {
+            break;
+        }
+        qp = amp + 1;
+    }
+    return CORM_OK;
+}
+
 corm_err_t
 corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
 {
@@ -77,129 +189,21 @@ corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
     }
     snprintf(buf, sizeof(buf), "%s", s);
 
-    /* Separate [user:pass@] before authority boundary ('/' or '?') */
-    char* auth_end = corm_find_authority_end(buf);
     char* host_part = buf;
-    char* at = corm_find_last_at_before(buf, auth_end);
-    if (at) {
-        *at = '\0';
-        host_part = at + 1;
-        char* colon = strchr(buf, ':');
-        if (colon) {
-            *colon = '\0';
-            if (buf[0]) {
-                rc = corm_uri_percent_decode(buf, strlen(buf), out->user, sizeof(out->user));
-                if (rc != CORM_OK) {
-                    goto cleanup;
-                }
-            }
-            if (colon[1] != '\0') {
-                rc = corm_uri_percent_decode(
-                    colon + 1, strlen(colon + 1), out->pass, sizeof(out->pass));
-                if (rc != CORM_OK) {
-                    goto cleanup;
-                }
-            }
-        } else if (buf[0]) {
-            rc = corm_uri_percent_decode(buf, strlen(buf), out->pass, sizeof(out->pass));
-            if (rc != CORM_OK) {
-                goto cleanup;
-            }
-        }
+    rc = redis_parse_dsn_authority(buf, out, &host_part);
+    if (rc != CORM_OK) {
+        goto cleanup;
     }
 
-    /* Separate and parse optional ?query parameters before parsing /db */
     char* qmark = strchr(host_part, '?');
     if (qmark) {
         *qmark = '\0';
-        bool  has_conn_to = false;
-        bool  has_io_to = false;
-        char* qp = qmark + 1;
-        while (*qp) {
-            char* amp = strchr(qp, '&');
-            if (amp) {
-                *amp = '\0';
-            }
-            char* eq = strchr(qp, '=');
-            if (eq) {
-                *eq = '\0';
-                const char* k = qp;
-                const char* v = eq + 1;
-                if (strcmp(k, "timeout_ms") == 0) {
-                    int t = 0;
-                    rc = corm_parse_nonneg_int_strict(v, strlen(v), 1, 600000, &t);
-                    if (rc != CORM_OK) {
-                        goto cleanup;
-                    }
-                    if (!has_conn_to) {
-                        out->connect_timeout_ms = t;
-                    }
-                    if (!has_io_to) {
-                        out->io_timeout_ms = t;
-                    }
-                } else if (strcmp(k, "connect_timeout_ms") == 0) {
-                    rc = corm_parse_nonneg_int_strict(
-                        v, strlen(v), 1, 600000, &out->connect_timeout_ms);
-                    if (rc != CORM_OK) {
-                        goto cleanup;
-                    }
-                    has_conn_to = true;
-                } else if (strcmp(k, "io_timeout_ms") == 0) {
-                    rc = corm_parse_nonneg_int_strict(v, strlen(v), 1, 600000, &out->io_timeout_ms);
-                    if (rc != CORM_OK) {
-                        goto cleanup;
-                    }
-                    has_io_to = true;
-                } else if (strcmp(k, "ssl_ca") == 0) {
-                    rc = corm_uri_percent_decode(
-                        v, strlen(v), out->tls_ca_cert, sizeof(out->tls_ca_cert));
-                    if (rc != CORM_OK) {
-                        goto cleanup;
-                    }
-                } else if (strcmp(k, "ssl_cert") == 0) {
-                    rc =
-                        corm_uri_percent_decode(v, strlen(v), out->tls_cert, sizeof(out->tls_cert));
-                    if (rc != CORM_OK) {
-                        goto cleanup;
-                    }
-                } else if (strcmp(k, "ssl_key") == 0) {
-                    rc = corm_uri_percent_decode(v, strlen(v), out->tls_key, sizeof(out->tls_key));
-                    if (rc != CORM_OK) {
-                        goto cleanup;
-                    }
-                } else if (strcmp(k, "ssl_sni") == 0) {
-                    rc = corm_uri_percent_decode(v, strlen(v), out->tls_sni, sizeof(out->tls_sni));
-                    if (rc != CORM_OK) {
-                        goto cleanup;
-                    }
-                } else if (strcmp(k, "key_prefix") == 0 || strcmp(k, "prefix") == 0) {
-                    if (!v[0]) {
-                        rc = CORM_ERR_TYPE;
-                        goto cleanup;
-                    }
-                    rc = corm_uri_percent_decode(
-                        v, strlen(v), out->key_prefix, sizeof(out->key_prefix));
-                    if (rc != CORM_OK) {
-                        goto cleanup;
-                    }
-                    for (const char* p = out->key_prefix; *p; p++) {
-                        unsigned char ch = (unsigned char)*p;
-                        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                              (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.')) {
-                            rc = CORM_ERR_TYPE;
-                            goto cleanup;
-                        }
-                    }
-                }
-            }
-            if (!amp) {
-                break;
-            }
-            qp = amp + 1;
+        rc = redis_parse_dsn_query(qmark + 1, out);
+        if (rc != CORM_OK) {
+            goto cleanup;
         }
     }
 
-    /* Separate /db suffix */
     char* slash = strchr(host_part, '/');
     if (slash) {
         *slash = '\0';
@@ -216,9 +220,6 @@ corm_redis_parse_dsn(const char* dsn, corm_redis_dsn_t* out)
     if (host_part[0]) {
         rc = corm_split_host_port(
             host_part, strlen(host_part), out->host, sizeof(out->host), &out->port);
-        if (rc != CORM_OK) {
-            goto cleanup;
-        }
     }
 
 cleanup:
