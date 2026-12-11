@@ -615,6 +615,55 @@ test_pool_fair_under_contention(void)
     printf("test_pool_fair_under_contention PASSED\n");
 }
 
+static corm_err_t
+mock_failing_ping(corm_t* db)
+{
+    (void)db;
+    return CORM_ERR_BACKEND;
+}
+
+/* Simulate a server-side disconnect on an idle pooled connection:
+ * pool acquire must detect the failed ping, evict & close the dead handle,
+ * transparently open a fresh healthy connection, and keep stats accurate. */
+static void
+test_pool_dead_conn_evict_and_recover(void)
+{
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    cfg.max_open_conns = 2;
+    cfg.max_idle_conns = 2;
+    cfg.timeout_ms = 2000;
+
+    corm_pool_t* pool = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+
+    corm_t* db1 = NULL;
+    assert(corm_pool_acquire(pool, &db1) == CORM_OK && db1 != NULL);
+    assert(corm_ping(db1) == CORM_OK);
+
+    /* Release back into idle pool, then poison its ping op to simulate TCP drop */
+    assert(corm_pool_release(pool, db1) == CORM_OK);
+    db1->backend_ops.ping = mock_failing_ping;
+
+    corm_t* db2 = NULL;
+    assert(corm_pool_acquire(pool, &db2) == CORM_OK && db2 != NULL);
+    /* Must be a newly opened healthy handle, not the poisoned dead one */
+    assert(db2->backend_ops.ping != mock_failing_ping);
+    assert(corm_ping(db2) == CORM_OK);
+
+    corm_result_t* res = NULL;
+    assert(corm_raw(db2, "SELECT 42", &res) == CORM_OK && res != NULL);
+    assert(corm_result_int(res, 0, 0) == 42);
+    corm_result_release(res);
+
+    corm_pool_stats_t st;
+    corm_pool_get_stats(pool, &st);
+    assert(st.active == 1 && st.idle == 0 && st.total == 1);
+
+    assert(corm_pool_release(pool, db2) == CORM_OK);
+    assert(corm_pool_destroy(pool) == CORM_OK);
+    printf("test_pool_dead_conn_evict_and_recover PASSED\n");
+}
+
 int
 main(void)
 {
@@ -632,5 +681,6 @@ main(void)
     test_prod20_pool_monotonic_waiters_tail_evict_and_long_dsn();
     test_pool_fifo_order_no_barging();
     test_pool_fair_under_contention();
+    test_pool_dead_conn_evict_and_recover();
     return 0;
 }

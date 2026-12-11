@@ -222,6 +222,59 @@ test_pool_concurrency(const char* dsn)
     corm_pool_destroy(pool);
 }
 
+static void
+test_pool_disconnect_recovery(const char* dsn)
+{
+    printf("  test_pool_disconnect_recovery...\n");
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    cfg.max_open_conns = 2;
+    cfg.max_idle_conns = 2;
+    cfg.timeout_ms = 10000;
+
+    corm_pool_t* pool = NULL;
+    assert(corm_pool_create(dsn, cfg, &pool) == CORM_OK && pool != NULL);
+
+    corm_t*        c1 = NULL;
+    corm_result_t* r1 = NULL;
+    assert(corm_pool_acquire(pool, &c1) == CORM_OK && c1 != NULL);
+    assert(corm_raw(c1,
+                    "SELECT sid, serial# FROM v$session WHERE sid = SYS_CONTEXT('USERENV', 'SID')",
+                    &r1) == CORM_OK &&
+           r1 && r1->row_count == 1);
+    int64_t sid1 = corm_result_int(r1, 0, 0);
+    int64_t ser1 = corm_result_int(r1, 0, 1);
+    corm_result_release(r1);
+    assert(corm_pool_release(pool, c1) == CORM_OK);
+
+    /* Terminate the idle pooled session from a separate admin connection */
+    corm_t* admin = NULL;
+    assert(corm_open(dsn, &admin) == CORM_OK && admin != NULL);
+    char kill_sql[128];
+    snprintf(kill_sql,
+             sizeof(kill_sql),
+             "ALTER SYSTEM KILL SESSION '%lld,%lld' IMMEDIATE",
+             (long long)sid1,
+             (long long)ser1);
+    assert(corm_exec(admin, kill_sql) == CORM_OK);
+    assert(corm_close(admin) == CORM_OK);
+
+    /* Next acquire must detect the killed session, evict it, and reconnect cleanly */
+    corm_t*        c2 = NULL;
+    corm_result_t* r2 = NULL;
+    assert(corm_pool_acquire(pool, &c2) == CORM_OK && c2 != NULL);
+    assert(corm_raw(c2,
+                    "SELECT sid, serial# FROM v$session WHERE sid = SYS_CONTEXT('USERENV', 'SID')",
+                    &r2) == CORM_OK &&
+           r2 && r2->row_count == 1);
+    int64_t sid2 = corm_result_int(r2, 0, 0);
+    int64_t ser2 = corm_result_int(r2, 0, 1);
+    corm_result_release(r2);
+    assert(sid2 != sid1 || ser2 != ser1);
+
+    assert(corm_pool_release(pool, c2) == CORM_OK);
+    assert(corm_pool_destroy(pool) == CORM_OK);
+}
+
 int
 main(void)
 {
@@ -245,6 +298,7 @@ main(void)
     assert(corm_close(db) == CORM_OK);
 
     test_pool_concurrency(dsn);
+    test_pool_disconnect_recovery(dsn);
 
     printf("Oracle integration tests PASSED\n");
     return 0;
