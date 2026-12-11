@@ -304,11 +304,11 @@ int main(void) {
 
 ### Step-by-Step
 
-1. **Create `src/backend/<name>.c`** implementing `corm_backend_t`:
+1. **Create `src/backend/<name>/<name>.c`** implementing `corm_backend_t`:
 
 ```c
 #include "corm_pub.h"
-#include "../internal/corm_internal.h"
+#include "internal/corm_internal.h"
 
 #ifdef CORM_HAVE_<NAME>
 

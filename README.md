@@ -92,9 +92,10 @@ corm/
 │   │   └── arena_result.c      # Arena-backed corm_result_t wrapper
 │   └── backend/                # Database drivers
 │       ├── backend.c           # Registry
-│       ├── sqlite3.c           # SQLite3 driver
-│       ├── mysql.c             # MySQL driver (prepared statements & advisory locks)
-│       └── postgres.c          # PostgreSQL driver (PQexecParams, PQprepare & advisory locks)
+│       ├── sqlite3/            # SQLite3 driver
+│       ├── mysql/              # MySQL driver (core, DSN, query, DDL)
+│       ├── postgres/           # PostgreSQL driver (core & DSN parser)
+│       └── mongodb/            # MongoDB driver (core, CRUD, admin/locks/indexes)
 ├── tools/corm-gen/             # Code generator CLI (corm-gen)
 │   ├── corm_gen.c              # SQL/SQLite → CORM model file generator
 │   └── CMakeLists.txt
@@ -630,7 +631,7 @@ fprintf(stderr, "code=0x%04X msg=%s sql=%s backend=%d\n",
 | `CORM_JSONB` | TEXT | JSON | JSONB | BSON string (UTF-8) |
 
 > [!NOTE]
-> SQL mappings come from `corm_dialect_type_name_str()` (`src/dialect.c:78`); MongoDB mappings come from the BSON helpers (`src/backend/mongodb.c:485` and `src/backend/mongodb.c:1120`) and do not use SQL DDL. `CORM_INT64` with `CORM_FLAG_AUTOINC` is `BIGSERIAL` on PostgreSQL. On read, the backend infers the value type: `CORM_BOOL` returns as `CORM_INT64` on SQLite/MySQL, and JSON/JSONB returns as `CORM_JSON` (PostgreSQL/MySQL) or `CORM_TEXT` (SQLite). In MongoDB, JSON/JSONB is stored as a UTF-8 string, not a BSON document.
+> SQL mappings come from `corm_dialect_type_name_str()` (`src/dialect.c:78`); MongoDB mappings come from the BSON helpers (`src/backend/mongodb/mongodb.c` and `src/backend/mongodb/mongodb_crud.c`) and do not use SQL DDL. `CORM_INT64` with `CORM_FLAG_AUTOINC` is `BIGSERIAL` on PostgreSQL. On read, the backend infers the value type: `CORM_BOOL` returns as `CORM_INT64` on SQLite/MySQL, and JSON/JSONB returns as `CORM_JSON` (PostgreSQL/MySQL) or `CORM_TEXT` (SQLite). In MongoDB, JSON/JSONB is stored as a UTF-8 string, not a BSON document.
 
 ## Soft Delete
 

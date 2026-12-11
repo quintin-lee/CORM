@@ -214,7 +214,7 @@ Provides backend-specific SQL fragments:
 | `corm_dialect_if_not_exists()` | `IF NOT EXISTS` | `IF NOT EXISTS` | `IF NOT EXISTS` | n/a (no DDL) |
 | `corm_dialect_type_name_str()` | INTEGER/REAL/TEXT/BLOB/DATETIME | INT/BIGINT/FLOAT/DOUBLE/VARCHAR(n)/TEXT/BLOB/TINYINT(1)/DATETIME/JSON | INTEGER/BIGINT/REAL/DOUBLE PRECISION/VARCHAR(n)/TEXT/BYTEA/BOOLEAN/TIMESTAMP/JSONB | n/a (BSON types below) |
 
-The full per-field mapping for all 11 `corm_field_type_t` values (including `CORM_JSONB`) is in README.md §"Supported Types". MongoDB uses structured BSON hooks rather than SQL DDL: values are stored as BSON int64 (`CORM_INT`/`CORM_INT64`/`CORM_DATETIME`), double (`CORM_FLOAT`/`CORM_DOUBLE`), bool, UTF-8 string (`CORM_STRING`/`CORM_TEXT`/`CORM_JSON`/`CORM_JSONB`), or binary (`CORM_BLOB`) — see `src/backend/mongodb.c:485` and `src/backend/mongodb.c:1120`. On read, SQL backends infer `corm_value_t.type`: SQLite/MySQL return `CORM_INT64` for BOOL columns, and JSON/JSONB returns as `CORM_JSON` (PostgreSQL/MySQL) or `CORM_TEXT` (SQLite).
+The full per-field mapping for all 11 `corm_field_type_t` values (including `CORM_JSONB`) is in README.md §"Supported Types". MongoDB uses structured BSON hooks rather than SQL DDL: values are stored as BSON int64 (`CORM_INT`/`CORM_INT64`/`CORM_DATETIME`), double (`CORM_FLOAT`/`CORM_DOUBLE`), bool, UTF-8 string (`CORM_STRING`/`CORM_TEXT`/`CORM_JSON`/`CORM_JSONB`), or binary (`CORM_BLOB`) — see `src/backend/mongodb/mongodb.c` and `src/backend/mongodb/mongodb_crud.c`. On read, SQL backends infer `corm_value_t.type`: SQLite/MySQL return `CORM_INT64` for BOOL columns, and JSON/JSONB returns as `CORM_JSON` (PostgreSQL/MySQL) or `CORM_TEXT` (SQLite).
 
 ### 7. Backend Vtable Pattern
 
@@ -263,7 +263,7 @@ typedef struct corm_backend {
 
 #### Backend-Specific Notes
 
-**SQLite3** (`backend/sqlite3.c`):
+**SQLite3** (`backend/sqlite3/sqlite3.c`):
 - Uses `sqlite3_prepare_v2` + `sqlite3_step` pattern (not `sqlite3_exec` for queries)
 - Query results are materialized in two passes: first counts rows, then fetches all data
 - Column types determined during first row fetch (after `sqlite3_reset`, column type info is lost)
@@ -271,13 +271,13 @@ typedef struct corm_backend {
 - Foreign keys enabled via PRAGMA
 - `describe_indexes` uses `PRAGMA index_list` and `PRAGMA index_info`
 
-**MySQL** (`backend/mysql.c`):
+**MySQL** (`backend/mysql/mysql.c`):
 - Uses `mysql_stmt_prepare` + `mysql_stmt_bind_param`/`mysql_stmt_bind_result` for prepared statements
 - Parameter binding converts `corm_value_t` to MYSQL_BIND structures
 - Result fetching uses `mysql_stmt_fetch` with column buffers
 - `describe_indexes` queries `INFORMATION_SCHEMA.STATISTICS`
 
-**PostgreSQL** (`backend/postgres.c`):
+**PostgreSQL** (`backend/postgres/postgres.c`):
 - Uses `PQprepare` + `PQexecPrepared` / `PQexecParams` for parameterized statements
 - Internal LRU statement cache assigns unique statement names (`stmt_1`, `stmt_2`) to optimize repeated queries
 - Parameters passed as `const char**` array with type OIDs
@@ -503,7 +503,7 @@ Runtime ABI safety for shared-library usage:
 
 ## Adding a New Backend
 
-1. Create `src/backend/<name>.c`
+1. Create `src/backend/<name>/<name>.c`
 2. Implement all `corm_backend_t` function pointers
 3. Define a static `corm_backend_t` instance with `.name` and `.type`
 4. Add `__attribute__((constructor))` registration OR expose `corm_register_<name>_backend()`

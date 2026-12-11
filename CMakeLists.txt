@@ -234,16 +234,16 @@ set(CORM_SOURCES
     src/datetime.c
     src/migrator.c
     src/backend/backend.c
-    src/backend/sqlite3.c
-    src/backend/mysql.c
-    src/backend/mysql_dsn.c
-    src/backend/mysql_query.c
-    src/backend/mysql_ddl.c
-    src/backend/postgres.c
-    src/backend/postgres_dsn.c
-    src/backend/mongodb.c
-    src/backend/mongodb_crud.c
-    src/backend/mongodb_admin.c
+    src/backend/sqlite3/sqlite3.c
+    src/backend/mysql/mysql.c
+    src/backend/mysql/mysql_dsn.c
+    src/backend/mysql/mysql_query.c
+    src/backend/mysql/mysql_ddl.c
+    src/backend/postgres/postgres.c
+    src/backend/postgres/postgres_dsn.c
+    src/backend/mongodb/mongodb.c
+    src/backend/mongodb/mongodb_crud.c
+    src/backend/mongodb/mongodb_admin.c
     src/cache/cache.c
     src/cache/cache_mem.c
     src/cache/cache_codec.c

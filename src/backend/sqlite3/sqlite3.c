@@ -9,7 +9,7 @@
 
 #include "corm/corm_pub.h"
 
-#include "../internal/corm_internal.h"
+#include "internal/corm_internal.h"
 
 /* ── SQLite backend ── */
 
