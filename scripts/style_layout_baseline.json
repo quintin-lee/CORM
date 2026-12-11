@@ -1,6 +1,6 @@
 {
   "large_file": {
-    "src/backend/mongodb.c": 2393,
+    "src/backend/mongodb.c": 2405,
     "src/backend/mysql.c": 2090,
     "src/backend/postgres.c": 1559,
     "src/cache/cache.c": 2348,
@@ -14,14 +14,7 @@
   "late_macro": {},
   "late_type": {},
   "long_function": {
-    "src/async.c:corm_future_worker": 151,
-    "src/async.c:corm_query_async": 211,
-    "src/backend/mongodb.c:mongo_aggregate_query": 187,
-    "src/backend/mongodb.c:mongo_expr_to_bson": 196,
-    "src/backend/mongodb.c:mongo_find_query": 205,
     "src/cache/redis_cache.c:corm_redis_parse_dsn": 178,
-    "src/internal/pool.c:corm_pool_acquire": 185,
-    "src/internal/pool.c:corm_pool_release": 181,
     "src/migration.c:corm_auto_migrate": 207,
     "src/query_batch.c:corm_batch_op_common": 151,
     "src/query_batch.c:corm_create_batch": 200,
