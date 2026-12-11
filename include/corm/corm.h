@@ -225,9 +225,16 @@ extern corm_err_t corm_register_model(corm_t* db, corm_model_t* model);
 extern corm_err_t
 corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_body);
 
-/** Set custom memory allocator for a specific connection.
- *  If NULL, falls back to the global default allocator set via
- * corm_set_allocator(). */
+/** Set custom memory allocator hooks for a specific connection.
+ *
+ *  @note Reserved / currently not applied: this version stores the callbacks
+ *  on the connection, but allocation paths still use the process-wide
+ *  allocator configured by corm_set_allocator(). Do not rely on
+ *  per-connection allocators yet.
+ *
+ *  Passing NULL for a callback falls back to the corresponding global hook.
+ *  The callback fields are updated under backend_lock, so the call itself is
+ *  thread-safe. Current allocation paths do not consult these fields. */
 extern void corm_set_connection_allocator(corm_t*         db,
                                           corm_malloc_fn  malloc_fn,
                                           corm_realloc_fn realloc_fn,

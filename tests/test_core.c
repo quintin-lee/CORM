@@ -215,6 +215,26 @@ test_custom_allocator_backend(void)
 }
 
 static void
+test_connection_allocator_api(void)
+{
+    TEST("per-connection allocator setter is safe and connection stays usable");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_set_connection_allocator(db, my_malloc, my_realloc, my_free, my_strdup);
+
+    assert(corm_exec(db, "CREATE TABLE alloc_conn (id INTEGER)") == CORM_OK);
+
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT 1 AS v", &r) == CORM_OK);
+    assert(r != NULL);
+    corm_result_release(r);
+
+    corm_close(db);
+    PASS();
+}
+
+static void
 test_close_ptr_idempotent(void)
 {
     TEST("corm_close_ptr closes once and nulls the pointer");
@@ -737,6 +757,7 @@ main(void)
     test_transaction_helper();
     test_custom_allocator();
     test_custom_allocator_backend();
+    test_connection_allocator_api();
     test_close_ptr_idempotent();
     test_result_string_dup();
     test_close_reentry_guard();

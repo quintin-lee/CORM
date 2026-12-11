@@ -1068,6 +1068,7 @@ corm_set_connection_allocator(corm_t*         db,
     if (!db) {
         return;
     }
+    pthread_mutex_lock(&db->backend_lock);
     db->malloc_fn =
         malloc_fn ? malloc_fn : atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
     db->realloc_fn =
@@ -1075,6 +1076,7 @@ corm_set_connection_allocator(corm_t*         db,
     db->free_fn = free_fn ? free_fn : atomic_load_explicit(&g_free_fn, memory_order_acquire);
     db->strdup_fn =
         strdup_fn ? strdup_fn : atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
+    pthread_mutex_unlock(&db->backend_lock);
 }
 
 /* ── Backend initialization ── */
