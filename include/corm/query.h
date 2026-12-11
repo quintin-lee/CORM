@@ -224,6 +224,18 @@ extern corm_query_t* corm_query_returning(corm_query_t* q, const char* columns);
  *  Pass NULL for \p constraint_cols to clear the upsert clause. */
 extern corm_query_t*
 corm_query_on_conflict(corm_query_t* q, const char* constraint_cols, const char* action);
+/** Batch callback for corm_find_in_batches().
+ *  Return CORM_OK to continue, CORM_ERR_ABORTED to stop cleanly (corm_find_in_batches
+ *  returns CORM_OK), or any other error code to abort and propagate that error. */
+typedef corm_err_t (*corm_batch_cb)(corm_result_t* batch, int batch_index, void* ctx);
+
+/** Iterate matching rows in fixed-size batches with O(batch_size) peak memory.
+ *  Uses keyset pagination automatically when the model has a single integer PK and
+ *  no custom ORDER BY / GROUP BY / OFFSET / expr_where / SELECT projection is set;
+ *  otherwise falls back to LIMIT/OFFSET pagination. Preserves caller's query state. */
+extern corm_err_t
+corm_find_in_batches(corm_query_t* q, int batch_size, corm_batch_cb cb, void* ctx);
+
 /** Execute a SELECT and return a result set. */
 extern corm_err_t corm_find(corm_query_t* q, corm_result_t** out);
 /** Execute a SELECT and populate a single record (with WHERE LIMIT 1). */

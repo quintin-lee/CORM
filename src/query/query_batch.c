@@ -686,3 +686,205 @@ corm_delete_batch(corm_t* db, corm_model_t* model, void* records, int count, int
                                 true,
                                 soft_delete_idx);
 }
+
+/* ── Streaming batch iteration (corm_find_in_batches) ── */
+
+static const corm_field_t*
+batch_find_single_int_pk(const corm_model_t* m)
+{
+    if (!m) {
+        return NULL;
+    }
+    const corm_field_t* pk = NULL;
+    if (m->primary_key_count == 1) {
+        pk = m->primary_keys[0];
+    } else if (m->primary_key_count == 0 && m->primary_key) {
+        pk = m->primary_key;
+    }
+    if (!pk || (pk->type != CORM_INT && pk->type != CORM_INT64)) {
+        return NULL;
+    }
+    return pk;
+}
+
+static int
+batch_find_pk_col(corm_result_t* res, const char* pk_name)
+{
+    int cols = corm_result_col_count(res);
+    for (int i = 0; i < cols; i++) {
+        const char* cname = corm_result_col_name(res, i);
+        if (cname && corm_ascii_strcasecmp(cname, pk_name) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static corm_err_t
+find_in_batches_keyset(
+    corm_query_t* q, const corm_field_t* pk, int batch_size, corm_batch_cb cb, void* ctx)
+{
+    corm_strbuf_t saved_where;
+    corm_strbuf_init(&saved_where);
+    if (q->where.len > 0 &&
+        corm_strbuf_append(&saved_where, corm_strbuf_cstr(&q->where)) != CORM_OK) {
+        corm_strbuf_free(&saved_where);
+        return CORM_ERR_NOMEM;
+    }
+
+    int        saved_param_count = q->param_count;
+    corm_err_t err = CORM_OK;
+    bool       has_last_pk = false;
+    int64_t    last_pk = 0;
+
+    char order_buf[96];
+    snprintf(order_buf, sizeof(order_buf), "%s ASC", pk->name);
+    if (corm_strbuf_append(&q->order, order_buf) != CORM_OK) {
+        corm_strbuf_free(&saved_where);
+        return CORM_ERR_NOMEM;
+    }
+
+    for (int batch_idx = 0;; batch_idx++) {
+        corm_strbuf_clear(&q->where);
+        if (saved_where.len > 0) {
+            err = corm_strbuf_append(&q->where, corm_strbuf_cstr(&saved_where));
+            if (err != CORM_OK) {
+                break;
+            }
+        }
+        while (q->param_count > saved_param_count) {
+            q->param_count--;
+            corm_param_free(&q->params[q->param_count]);
+        }
+
+        if (has_last_pk) {
+            if (q->where.len > 0) {
+                err = corm_strbuf_appendf(&q->where, " AND %s > ?", pk->name);
+            } else {
+                err = corm_strbuf_appendf(&q->where, "%s > ?", pk->name);
+            }
+            if (err != CORM_OK) {
+                break;
+            }
+            corm_value_t v = {.type = CORM_INT64, .v.i = last_pk};
+            corm_query_bind(q, v);
+            if (q->build_err != CORM_OK) {
+                err = q->build_err;
+                break;
+            }
+        }
+
+        q->limit = batch_size;
+        q->offset = 0;
+        corm_result_t* res = NULL;
+        err = corm_find(q, &res);
+        if (err != CORM_OK) {
+            corm_result_release(res);
+            break;
+        }
+        int rows = res ? corm_result_row_count(res) : 0;
+        if (rows == 0) {
+            corm_result_release(res);
+            break;
+        }
+        int pk_col = batch_find_pk_col(res, pk->name);
+        if (pk_col < 0) {
+            corm_result_release(res);
+            err = CORM_ERR_MISMATCH;
+            break;
+        }
+        last_pk = corm_result_int(res, rows - 1, pk_col);
+        has_last_pk = true;
+
+        corm_err_t cb_err = cb(res, batch_idx, ctx);
+        corm_result_release(res);
+        if (cb_err == CORM_ERR_ABORTED) {
+            err = CORM_OK;
+            break;
+        }
+        if (cb_err != CORM_OK) {
+            err = cb_err;
+            break;
+        }
+        if (rows < batch_size) {
+            break;
+        }
+    }
+
+    while (q->param_count > saved_param_count) {
+        q->param_count--;
+        corm_param_free(&q->params[q->param_count]);
+    }
+    corm_strbuf_clear(&q->where);
+    if (saved_where.len > 0) {
+        (void)corm_strbuf_append(&q->where, corm_strbuf_cstr(&saved_where));
+    }
+    corm_strbuf_clear(&q->order);
+    corm_strbuf_free(&saved_where);
+    return err;
+}
+
+corm_err_t
+corm_find_in_batches(corm_query_t* q, int batch_size, corm_batch_cb cb, void* ctx)
+{
+    if (!q || !q->db || !q->model || !cb) {
+        return CORM_ERR_NULL;
+    }
+    if (batch_size <= 0) {
+        return CORM_ERR_BOUNDS;
+    }
+    if (q->build_err != CORM_OK) {
+        return q->build_err;
+    }
+
+    int  saved_limit = q->limit;
+    int  saved_offset = q->offset;
+    bool saved_no_cache = q->no_cache;
+    q->no_cache = true;
+
+    const corm_field_t* pk = batch_find_single_int_pk(q->model);
+    bool can_keyset = (pk != NULL && q->db->backend && q->db->backend->find_query == NULL &&
+                       q->order.len == 0 && q->group.len == 0 && q->expr_where == NULL &&
+                       saved_offset == 0 && q->select_cols.len == 0);
+
+    corm_err_t err = CORM_OK;
+    if (can_keyset) {
+        err = find_in_batches_keyset(q, pk, batch_size, cb, ctx);
+    } else {
+        int cur_offset = saved_offset;
+        for (int batch_idx = 0;; batch_idx++) {
+            q->limit = batch_size;
+            q->offset = cur_offset;
+            corm_result_t* res = NULL;
+            err = corm_find(q, &res);
+            if (err != CORM_OK) {
+                corm_result_release(res);
+                break;
+            }
+            int rows = res ? corm_result_row_count(res) : 0;
+            if (rows == 0) {
+                corm_result_release(res);
+                break;
+            }
+            corm_err_t cb_err = cb(res, batch_idx, ctx);
+            corm_result_release(res);
+            if (cb_err == CORM_ERR_ABORTED) {
+                err = CORM_OK;
+                break;
+            }
+            if (cb_err != CORM_OK) {
+                err = cb_err;
+                break;
+            }
+            if (rows < batch_size) {
+                break;
+            }
+            cur_offset += rows;
+        }
+    }
+
+    q->limit = saved_limit;
+    q->offset = saved_offset;
+    q->no_cache = saved_no_cache;
+    return err;
+}

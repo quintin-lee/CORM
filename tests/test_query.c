@@ -871,6 +871,95 @@ test_table_override_and_scopes(void)
     PASS();
 }
 
+typedef struct {
+    int        total_rows;
+    int        batches;
+    int64_t    last_id;
+    int        stop_after_batch;
+    corm_err_t fail_err;
+} test_batch_iter_ctx_t;
+
+static corm_err_t
+test_batch_cb(corm_result_t* batch, int batch_index, void* raw_ctx)
+{
+    test_batch_iter_ctx_t* c = (test_batch_iter_ctx_t*)raw_ctx;
+    int                    n = corm_result_row_count(batch);
+    for (int i = 0; i < n; i++) {
+        int64_t id = corm_result_int(batch, i, 0);
+        if (c->last_id >= 0) {
+            assert(id > c->last_id);
+            c->last_id = id;
+        }
+    }
+    c->total_rows += n;
+    c->batches++;
+    if (c->stop_after_batch >= 0 && batch_index >= c->stop_after_batch) {
+        return c->fail_err != CORM_OK ? c->fail_err : CORM_ERR_ABORTED;
+    }
+    return CORM_OK;
+}
+
+static void
+test_find_in_batches(void)
+{
+    TEST("streaming batch iteration (corm_find_in_batches keyset + offset + early-stop)");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_model_t* models[1] = {&test_user_model};
+    assert(corm_auto_migrate(db, models, 1) == CORM_OK);
+
+    /* Insert 250 rows in a single transaction */
+    assert(corm_begin(db) == CORM_OK);
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    for (int i = 1; i <= 250; i++) {
+        test_user_t u = {.age = i};
+        snprintf(u.name, sizeof(u.name), "user_%03d", i);
+        int64_t id = 0;
+        corm_query_reset(q);
+        assert(corm_create(q, &u, &id) == CORM_OK);
+    }
+    assert(corm_commit(db) == CORM_OK);
+
+    /* 1. Keyset path with WHERE filter (age > 50 -> 200 rows, batch_size=30 -> 7 batches) */
+    corm_query_reset(q);
+    corm_query_where(q, "age > ?");
+    corm_value_t v = {.type = CORM_INT, .v.i = 50};
+    corm_query_bind(q, v);
+
+    test_batch_iter_ctx_t ctx = {.last_id = 0, .stop_after_batch = -1, .fail_err = CORM_OK};
+    assert(corm_find_in_batches(q, 30, test_batch_cb, &ctx) == CORM_OK);
+    assert(ctx.total_rows == 200);
+    assert(ctx.batches == 7);
+    /* Caller query state must be preserved */
+    assert(q->limit == 0 && q->offset == 0 && q->order.len == 0 && q->param_count == 1);
+
+    /* 2. Early stop via CORM_ERR_ABORTED returns CORM_OK cleanly */
+    test_batch_iter_ctx_t stop_ctx = {.last_id = 0, .stop_after_batch = 1, .fail_err = CORM_OK};
+    assert(corm_find_in_batches(q, 30, test_batch_cb, &stop_ctx) == CORM_OK);
+    assert(stop_ctx.batches == 2 && stop_ctx.total_rows == 60);
+
+    /* 3. Custom callback error propagates untouched */
+    test_batch_iter_ctx_t err_ctx = {
+        .last_id = 0, .stop_after_batch = 0, .fail_err = CORM_ERR_GENERIC};
+    assert(corm_find_in_batches(q, 30, test_batch_cb, &err_ctx) == CORM_ERR_GENERIC);
+    assert(err_ctx.batches == 1);
+
+    /* 4. Custom ORDER BY triggers LIMIT/OFFSET fallback path */
+    corm_query_reset(q);
+    corm_query_order(q, "age DESC");
+    test_batch_iter_ctx_t off_ctx = {.last_id = -1, .stop_after_batch = -1, .fail_err = CORM_OK};
+    assert(corm_find_in_batches(q, 60, test_batch_cb, &off_ctx) == CORM_OK);
+    assert(off_ctx.total_rows == 250 && off_ctx.batches == 5);
+
+    /* 5. Invalid arguments fail closed */
+    assert(corm_find_in_batches(NULL, 10, test_batch_cb, &off_ctx) == CORM_ERR_NULL);
+    assert(corm_find_in_batches(q, 0, test_batch_cb, &off_ctx) == CORM_ERR_BOUNDS);
+
+    corm_query_free(q);
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -896,6 +985,7 @@ main(void)
     test_prod13_query_builder_and_conversions();
     test_row_level_locking();
     test_table_override_and_scopes();
+    test_find_in_batches();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
