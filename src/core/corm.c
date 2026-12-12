@@ -711,8 +711,8 @@ corm_set_logger(corm_t* db, corm_logger_fn logger, void* user_data)
         return;
     }
     pthread_mutex_lock(&db->backend_lock);
-    db->logger = logger;
-    db->logger_user_data = user_data;
+    atomic_store_explicit(&db->logger, logger, memory_order_release);
+    atomic_store_explicit(&db->logger_user_data, user_data, memory_order_release);
     pthread_mutex_unlock(&db->backend_lock);
 }
 
@@ -761,10 +761,10 @@ corm_record_op_finish_locked(
         db->os_errno = 0;
     }
     if (out_fn) {
-        *out_fn = db->logger;
+        *out_fn = atomic_load_explicit(&db->logger, memory_order_acquire);
     }
     if (out_ud) {
-        *out_ud = db->logger_user_data;
+        *out_ud = atomic_load_explicit(&db->logger_user_data, memory_order_acquire);
     }
 }
 

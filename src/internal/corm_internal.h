@@ -96,12 +96,15 @@ struct corm {
     const char* last_error_sql; /**< Snapshot pointer into err_sql (do not free) */
     int         os_errno;       /**< Underlying OS errno, 0 if N/A */
 
-    int64_t            last_insert_id_val;
-    int                rows_affected_val;
-    corm_logger_fn     logger;
-    void*              logger_user_data;
-    corm_stmt_cache_t* stmt_cache;
-    int64_t            created_at_ms; /**< Monotonic timestamp at open, for
+    int64_t last_insert_id_val;
+    int     rows_affected_val;
+    /* Logger callback + user data. Atomic so backend interrupt paths can
+     * read them without backend_lock: mysql_interrupt() must be callable
+     * while the query it interrupts still holds backend_lock. */
+    _Atomic(corm_logger_fn) logger;
+    _Atomic(void*)          logger_user_data;
+    corm_stmt_cache_t*      stmt_cache;
+    int64_t                 created_at_ms; /**< Monotonic timestamp at open, for
                              conn_max_lifetime_ms */
 
     /* Custom memory allocator per connection. Atomic so the ctx routing

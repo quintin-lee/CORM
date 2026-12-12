@@ -771,7 +771,9 @@ test_mysql_kill_query(void)
     corm_config_t cfg = CORM_DEFAULT_CONFIG;
     cfg.max_open_conns = 2;
     cfg.max_idle_conns = 2;
-    cfg.timeout_ms = 5000;
+    /* Keep the I/O timeout far above SLEEP(5): timeout_ms also feeds
+     * MYSQL_OPT_READ_TIMEOUT, and a 5 s cap would race the query itself. */
+    cfg.timeout_ms = 30000;
     corm_pool_t* pool = NULL;
     if (corm_pool_create(dsn_buf, cfg, &pool) != CORM_OK || !pool) {
         fprintf(stderr, "MySQL KILL QUERY pool create failed\n");
@@ -809,13 +811,30 @@ test_mysql_kill_query(void)
     mysql_be->interrupt(conn_a);
     pthread_join(tid, NULL);
 
-    if (job.rc == CORM_OK || job.elapsed_ms >= 4000) {
+    /* The query must terminate well before its full 5 s runtime. The
+     * statement-level KILL surfaces as either an error (ER_QUERY_INTERRUPTED)
+     * or a clean empty result depending on server version — both are fine. */
+    if (job.elapsed_ms >= 4000) {
         fprintf(stderr,
                 "MySQL KILL QUERY did not interrupt: rc=%s elapsed=%lld ms\n",
                 corm_err_string(job.rc),
                 (long long)job.elapsed_ms);
         corm_pool_destroy(pool);
         return 0;
+    }
+    /* KILL QUERY must terminate only the statement: the connection itself
+     * stays usable for subsequent queries. */
+    {
+        corm_result_t* alive = NULL;
+        if (corm_raw(conn_a, "SELECT 1", &alive) != CORM_OK || !alive || alive->row_count != 1) {
+            fprintf(stderr,
+                    "MySQL KILL QUERY left conn_a unusable: %s\n",
+                    corm_get_error(conn_a)->message);
+            corm_result_release(alive);
+            corm_pool_destroy(pool);
+            return 0;
+        }
+        corm_result_release(alive);
     }
     printf("MySQL KILL QUERY interrupted in %lld ms\n", (long long)job.elapsed_ms);
 
@@ -829,7 +848,9 @@ test_mysql_kill_query(void)
     corm_config_t cfg1 = CORM_DEFAULT_CONFIG;
     cfg1.max_open_conns = 1;
     cfg1.max_idle_conns = 1;
-    cfg1.timeout_ms = 5000;
+    /* Keep the I/O timeout far above SLEEP(5): timeout_ms also feeds
+     * MYSQL_OPT_READ_TIMEOUT, and a 5 s cap would race the query itself. */
+    cfg1.timeout_ms = 30000;
     corm_pool_t* pool1 = NULL;
     if (corm_pool_create(dsn_buf, cfg1, &pool1) != CORM_OK || !pool1) {
         fprintf(stderr, "MySQL KILL QUERY single-conn pool create failed\n");
@@ -878,7 +899,6 @@ main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     int passed = 0;
     int total = 0;
-
     total++;
     passed += test_mysql_connect();
 

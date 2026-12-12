@@ -845,8 +845,8 @@ pool_sanitize_released_conn_locked(corm_t* db)
         db->os_errno = 0;
         db->has_pending_isolation = 0;
         db->tx_poisoned = 0;
-        db->logger = NULL;
-        db->logger_user_data = NULL;
+        atomic_store_explicit(&db->logger, NULL, memory_order_release);
+        atomic_store_explicit(&db->logger_user_data, NULL, memory_order_release);
         corm_detach_cache(db);
     }
     return discard_conn;

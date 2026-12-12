@@ -621,7 +621,12 @@ mysql_exec2(corm_t*       db,
  * control connection borrowed from db's owning pool. The pool connection is
  * already authenticated, so no plaintext credentials are retained. When the
  * pool is exhausted (or db is not pooled) the call degrades to a no-op: the
- * caller's own query stays interruptible only via server-side timeouts. */
+ * caller's own query stays interruptible only via server-side timeouts.
+ *
+ * CRITICAL: this runs while the query it interrupts still holds
+ * db->backend_lock (the caller typically signals from another thread), so
+ * nothing here may take that lock — the logger snapshot is read atomically
+ * (see the _Atomic logger fields in corm_internal.h). */
 static void
 mysql_interrupt(corm_t* db)
 {
@@ -630,12 +635,8 @@ mysql_interrupt(corm_t* db)
     }
     unsigned long tid = mysql_thread_id((MYSQL*)db->conn);
 
-    corm_logger_fn logger = NULL;
-    void*          logger_ud = NULL;
-    pthread_mutex_lock(&db->backend_lock);
-    logger = db->logger;
-    logger_ud = db->logger_user_data;
-    pthread_mutex_unlock(&db->backend_lock);
+    corm_logger_fn logger = atomic_load_explicit(&db->logger, memory_order_acquire);
+    void*          logger_ud = atomic_load_explicit(&db->logger_user_data, memory_order_acquire);
 
     if (!db->owning_pool) {
         if (logger) {
@@ -659,18 +660,6 @@ mysql_interrupt(corm_t* db)
     }
     char stmt[64];
     int  stmt_len = snprintf(stmt, sizeof(stmt), "KILL QUERY %lu", tid);
-    if (stmt_len < 0 || (size_t)stmt_len >= sizeof(stmt)) {
-        if (logger) {
-            logger(CORM_LOG_WARN, "mysql_interrupt: KILL QUERY statement too long", 0, logger_ud);
-        }
-        corm_pool_release(db->owning_pool, ctrl);
-        return;
-    }
-    /* The control connection is borrowed exclusively from the pool's idle
-     * list and no other thread can reach it until release, so the raw-SPI
-     * convention of holding backend_lock across the call is unnecessary here
-     * (taking it would serialize against the interrupted query's own traffic
-     * and defeat the purpose of using a second connection). */
     if (mysql_real_query((MYSQL*)ctrl->conn, stmt, (unsigned long)stmt_len) != 0) {
         if (logger) {
             logger(CORM_LOG_WARN, "mysql_interrupt: KILL QUERY failed", 0, logger_ud);
