@@ -49,6 +49,20 @@ extern corm_err_t corm_pool_create(const char* dsn, corm_config_t config, corm_p
  *         available within timeout_ms; CORM_ERR_GENERIC during shutdown */
 extern corm_err_t corm_pool_acquire(corm_pool_t* pool, struct corm** out_db);
 
+/** Acquire an idle connection WITHOUT opening a new one or blocking.
+ *
+ * Never opens: when no idle connection is available the call returns
+ * CORM_ERR_BUSY immediately instead of waiting (or dialing a new
+ * connection). Safe to call concurrently with corm_pool_destroy(): the
+ * call registers on the pool's drain barrier, so destroy waits for it.
+ *
+ * @param pool   Pool handle from corm_pool_create()
+ * @param out_db Receives a borrowed corm_t pointer (do NOT call corm_close)
+ * @return CORM_OK on success; CORM_ERR_NULL on NULL arguments;
+ *         CORM_ERR_BUSY when no idle connection is available;
+ *         CORM_ERR_GENERIC during shutdown */
+extern corm_err_t corm_pool_try_acquire(corm_pool_t* pool, struct corm** out_db);
+
 /** Return a connection to the pool for reuse.
  *
  * @param pool Pool handle

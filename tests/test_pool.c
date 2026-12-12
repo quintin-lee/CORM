@@ -664,6 +664,51 @@ test_pool_dead_conn_evict_and_recover(void)
     printf("test_pool_dead_conn_evict_and_recover PASSED\n");
 }
 
+/* Non-blocking, idle-only pool acquire: must return CORM_ERR_BUSY instead of
+ * opening a new connection or blocking when no idle connection is available. */
+static void
+test_pool_try_acquire(void)
+{
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    cfg.max_open_conns = 1;
+    cfg.max_idle_conns = 1;
+    cfg.timeout_ms = 5000;
+    corm_pool_t* pool = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+
+    corm_t* owner = NULL;
+    assert(corm_pool_acquire(pool, &owner) == CORM_OK && owner != NULL);
+
+    /* All connections in use -> busy, never opens, never blocks */
+    corm_t* extra = NULL;
+    assert(corm_pool_try_acquire(pool, &extra) == CORM_ERR_BUSY);
+    assert(extra == NULL);
+
+    /* NULL argument guards */
+    corm_t* probe = NULL;
+    assert(corm_pool_try_acquire(NULL, &probe) == CORM_ERR_NULL);
+    assert(corm_pool_try_acquire(pool, NULL) == CORM_ERR_NULL);
+
+    /* Stats untouched by the failed try-acquire */
+    corm_pool_stats_t st;
+    corm_pool_get_stats(pool, &st);
+    assert(st.active == 1 && st.idle == 0 && st.total == 1);
+
+    /* Idle connection available -> reuse without blocking */
+    assert(corm_pool_release(pool, owner) == CORM_OK);
+    corm_t* reused = NULL;
+    assert(corm_pool_try_acquire(pool, &reused) == CORM_OK && reused != NULL);
+    assert(reused == owner); /* same handle reused from the idle list */
+
+    corm_pool_stats_t st2;
+    corm_pool_get_stats(pool, &st2);
+    assert(st2.active == 1 && st2.idle == 0);
+
+    assert(corm_pool_release(pool, reused) == CORM_OK);
+    assert(corm_pool_destroy(pool) == CORM_OK);
+    printf("test_pool_try_acquire PASSED\n");
+}
+
 int
 main(void)
 {
@@ -682,5 +727,6 @@ main(void)
     test_pool_fifo_order_no_barging();
     test_pool_fair_under_contention();
     test_pool_dead_conn_evict_and_recover();
+    test_pool_try_acquire();
     return 0;
 }

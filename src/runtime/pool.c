@@ -760,6 +760,65 @@ retry_acquire_locked:
     return err;
 }
 
+corm_err_t
+corm_pool_try_acquire(corm_pool_t* pool, corm_t** out_db)
+{
+    if (!pool || !out_db) {
+        return CORM_ERR_NULL;
+    }
+
+    pthread_mutex_lock(&pool->lock);
+    if (atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
+        pthread_mutex_unlock(&pool->lock);
+        return CORM_ERR_GENERIC;
+    }
+    pool->acquiring++;
+
+    if (!pool->idle_head) {
+        pool_acquiring_dec_locked(pool);
+        pthread_mutex_unlock(&pool->lock);
+        return CORM_ERR_BUSY;
+    }
+
+    corm_pool_node_t* node = pool->idle_head;
+    pool->idle_head = node->next;
+    pool->idle_count--;
+    corm_t* db = node->db;
+    int64_t last_used_at = node->last_used_at_ms;
+    int64_t created_at = node->created_at_ms;
+    free(node);
+    pool_pass_baton_locked(pool);
+    pthread_mutex_unlock(&pool->lock);
+
+    int64_t now_ms = (pool->config.conn_max_lifetime_ms > 0 || pool->config.idle_timeout_ms > 0)
+                         ? pool_now_ms()
+                         : 0;
+    bool    reusable =
+        !pool_conn_is_stale(pool, created_at, last_used_at, now_ms) && corm_ping(db) == CORM_OK;
+    if (reusable) {
+        pthread_mutex_lock(&pool->lock);
+        if (pool_track_active(pool, db) == CORM_OK) {
+            db->owning_pool = pool;
+            atomic_fetch_add_explicit(&pool->active_count, 1, memory_order_relaxed);
+            pool_acquiring_dec_locked(pool);
+            pthread_mutex_unlock(&pool->lock);
+            *out_db = db;
+            return CORM_OK;
+        }
+        corm_set_error(db, CORM_ERR_GENERIC, "pool_try_acquire: failed to track active connection");
+        pthread_mutex_unlock(&pool->lock);
+    }
+
+    /* Stale / dead / untracked: close it and give up the slot — this
+     * variant never opens a replacement connection. */
+    corm_close(db);
+    pthread_mutex_lock(&pool->lock);
+    pool_release_slot_locked(pool);
+    pool_acquiring_dec_locked(pool);
+    pthread_mutex_unlock(&pool->lock);
+    return CORM_ERR_BUSY;
+}
+
 /* ── Release ── */
 
 static bool

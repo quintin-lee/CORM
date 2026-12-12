@@ -617,6 +617,63 @@ mysql_exec2(corm_t*       db,
     return err;
 }
 
+/* Interrupt a query in flight on db by issuing KILL QUERY <thread id> on a
+ * control connection borrowed from db's owning pool. The pool connection is
+ * already authenticated, so no plaintext credentials are retained. When the
+ * pool is exhausted (or db is not pooled) the call degrades to a no-op: the
+ * caller's own query stays interruptible only via server-side timeouts. */
+static void
+mysql_interrupt(corm_t* db)
+{
+    if (!db || !db->conn) {
+        return;
+    }
+    unsigned long tid = mysql_thread_id((MYSQL*)db->conn);
+
+    corm_logger_fn logger = NULL;
+    void*          logger_ud = NULL;
+    pthread_mutex_lock(&db->backend_lock);
+    logger = db->logger;
+    logger_ud = db->logger_user_data;
+    pthread_mutex_unlock(&db->backend_lock);
+
+    if (!db->owning_pool) {
+        if (logger) {
+            logger(CORM_LOG_WARN,
+                   "mysql_interrupt: no owning pool; degrade to mark-only",
+                   0,
+                   logger_ud);
+        }
+        return;
+    }
+    corm_t*    ctrl = NULL;
+    corm_err_t rc = corm_pool_try_acquire(db->owning_pool, &ctrl);
+    if (rc != CORM_OK || !ctrl) {
+        if (logger) {
+            logger(CORM_LOG_WARN,
+                   "mysql_interrupt: pool exhausted; degrade to mark-only",
+                   0,
+                   logger_ud);
+        }
+        return;
+    }
+    char stmt[64];
+    int  stmt_len = snprintf(stmt, sizeof(stmt), "KILL QUERY %lu", tid);
+    if (stmt_len < 0 || (size_t)stmt_len >= sizeof(stmt)) {
+        if (logger) {
+            logger(CORM_LOG_WARN, "mysql_interrupt: KILL QUERY statement too long", 0, logger_ud);
+        }
+        corm_pool_release(db->owning_pool, ctrl);
+        return;
+    }
+    if (mysql_real_query((MYSQL*)ctrl->conn, stmt, (unsigned long)stmt_len) != 0) {
+        if (logger) {
+            logger(CORM_LOG_WARN, "mysql_interrupt: KILL QUERY failed", 0, logger_ud);
+        }
+    }
+    corm_pool_release(db->owning_pool, ctrl);
+}
+
 static corm_backend_t mysql_backend = {
     .name = "mysql",
     .type = CORM_BACKEND_MYSQL,
@@ -638,10 +695,7 @@ static corm_backend_t mysql_backend = {
     .exec2 = mysql_exec2,
     .create_index = corm_mysql_create_index,
     .drop_index = corm_mysql_drop_index,
-    /* MySQL KILL QUERY requires a secondary control connection, which would force
-     * retaining plaintext credentials instead of scrubbing them via corm_secure_zero().
-     * Long-running queries rely on MYSQL_OPT_READ_TIMEOUT / server MAX_EXECUTION_TIME. */
-    .interrupt = NULL,
+    .interrupt = mysql_interrupt,
 };
 
 __attribute__((constructor)) static void

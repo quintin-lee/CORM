@@ -43,7 +43,7 @@ can abort an executing query:
 | SQLite3   | Yes               | `sqlite3_interrupt()` |
 | PostgreSQL| Yes               | `PQcancel()` |
 | Oracle    | Yes               | `dpiConn_breakExecution()` |
-| MySQL     | No                | Cancel only marks the future; the running statement completes |
+| MySQL     | Yes               | `KILL QUERY <tid>` on a pool-borrowed control conn; degrades to mark-only when the owning pool is exhausted |
 | MongoDB   | No                | Cancel only marks the future |
 
 ## Raw backend (SPI) contract
