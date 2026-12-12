@@ -4,6 +4,15 @@
 
 /* ── SQL builder: builds SQL strings from query state ── */
 
+/* Scan state shared by the corm_find_next_placeholder step helpers. */
+typedef struct {
+    bool in_single;
+    bool single_backslash;
+    bool in_double;
+    bool in_backtick;
+    bool in_bracket;
+} ph_scan_state_t;
+
 #define SQL_TRY(expr)                                                                              \
     do {                                                                                           \
         corm_err_t _sb_err = (expr);                                                               \
@@ -114,109 +123,179 @@ skip_dollar_quote(const char* p, bool* handled)
 /* Find the next unquoted, uncommented '?' placeholder in `text`, skipping
  * dialect-specific string literals, quoted identifiers, dollar-quotes, and
  * line/block comments (including PostgreSQL nested comments and E'...'). */
+
+/* Step helpers return 0 = not handled by this step, 1 = handled (the scan
+ * loop continues from the advanced position), or -1 = no placeholder can
+ * exist in the remaining text. A handled step stores the next scan
+ * position in *pp; the loop's own increment advances past it. */
+
+static int
+ph_step_string_states(ph_scan_state_t* st, const char** pp, corm_backend_type_t bt)
+{
+    const char* p = *pp;
+    if (st->in_single) {
+        if (st->single_backslash && *p == '\\' && *(p + 1) != '\0') {
+            p++;
+        } else if (*p == '\'') {
+            if (*(p + 1) == '\'') {
+                p++;
+            } else {
+                st->in_single = false;
+                st->single_backslash = false;
+            }
+        }
+        *pp = p;
+        return 1;
+    }
+    if (st->in_double) {
+        if (bt == CORM_BACKEND_MYSQL && *p == '\\' && *(p + 1) != '\0') {
+            p++;
+        } else if (*p == '"') {
+            if (*(p + 1) == '"') {
+                p++;
+            } else {
+                st->in_double = false;
+            }
+        }
+        *pp = p;
+        return 1;
+    }
+    if (st->in_backtick) {
+        if (*p == '`') {
+            if (*(p + 1) == '`') {
+                p++;
+            } else {
+                st->in_backtick = false;
+            }
+        }
+        *pp = p;
+        return 1;
+    }
+    if (st->in_bracket) {
+        if (*p == ']') {
+            st->in_bracket = false;
+        }
+        *pp = p;
+        return 1;
+    }
+    return 0;
+}
+
+static int
+ph_step_line_comment(ph_scan_state_t* st, const char** pp, corm_backend_type_t bt)
+{
+    (void)st;
+    const char* p = *pp;
+    if (!((*p == '-' && *(p + 1) == '-') || (bt == CORM_BACKEND_MYSQL && *p == '#'))) {
+        return 0;
+    }
+    p += (*p == '#') ? 1 : 2;
+    while (*p && *p != '\n') {
+        p++;
+    }
+    if (*p == '\0') {
+        return -1;
+    }
+    *pp = p;
+    return 1;
+}
+
+static int
+ph_step_block_comment(ph_scan_state_t* st, const char** pp, corm_backend_type_t bt)
+{
+    (void)st;
+    const char* p = *pp;
+    if (!(*p == '/' && *(p + 1) == '*')) {
+        return 0;
+    }
+    p = skip_block_comment(p, bt);
+    if (!p) {
+        return -1;
+    }
+    *pp = p;
+    return 1;
+}
+
+static int
+ph_step_pg_literal(ph_scan_state_t* st, const char** pp, corm_backend_type_t bt, const char* text)
+{
+    const char* p = *pp;
+    if (bt == CORM_BACKEND_POSTGRES && (*p == 'E' || *p == 'e') && *(p + 1) == '\'' &&
+        (p == text || !is_ident_char_or_digit(p[-1]))) {
+        st->in_single = true;
+        st->single_backslash = true;
+        p++; /* step onto opening quote; loop advances past it */
+        *pp = p;
+        return 1;
+    }
+    if (bt == CORM_BACKEND_POSTGRES && *p == '$') {
+        bool handled = false;
+        p = skip_dollar_quote(p, &handled);
+        if (handled) {
+            if (!p) {
+                return -1;
+            }
+            *pp = p;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int
+ph_step_plain_char(ph_scan_state_t* st, const char** pp, corm_backend_type_t bt)
+{
+    const char* p = *pp;
+    if (*p == '\'') {
+        st->in_single = true;
+        st->single_backslash = (bt == CORM_BACKEND_MYSQL);
+    } else if (*p == '"') {
+        st->in_double = true;
+    } else if (*p == '`' && (bt == CORM_BACKEND_MYSQL || bt == CORM_BACKEND_SQLITE)) {
+        st->in_backtick = true;
+    } else if (*p == '[' && bt == CORM_BACKEND_SQLITE) {
+        st->in_bracket = true;
+    } else if (*p == '?') {
+        return 1;
+    }
+    return 0;
+}
+
 const char*
 corm_find_next_placeholder(const char* text, corm_backend_type_t bt)
 {
     if (!text) {
         return NULL;
     }
-    bool in_single = false;
-    bool single_backslash = false;
-    bool in_double = false;
-    bool in_backtick = false;
-    bool in_bracket = false;
+    ph_scan_state_t st = {false, false, false, false, false};
 
     for (const char* p = text; *p; p++) {
-        if (in_single) {
-            if (single_backslash && *p == '\\' && *(p + 1) != '\0') {
-                p++;
-                continue;
-            }
-            if (*p == '\'') {
-                if (*(p + 1) == '\'') {
-                    p++;
-                    continue;
-                }
-                in_single = false;
-                single_backslash = false;
-            }
+        int rc = ph_step_string_states(&st, &p, bt);
+        if (rc == 1) {
             continue;
         }
-        if (in_double) {
-            if (bt == CORM_BACKEND_MYSQL && *p == '\\' && *(p + 1) != '\0') {
-                p++;
-                continue;
-            }
-            if (*p == '"') {
-                if (*(p + 1) == '"') {
-                    p++;
-                    continue;
-                }
-                in_double = false;
-            }
+        rc = ph_step_line_comment(&st, &p, bt);
+        if (rc == -1) {
+            return NULL;
+        }
+        if (rc == 1) {
             continue;
         }
-        if (in_backtick) {
-            if (*p == '`') {
-                if (*(p + 1) == '`') {
-                    p++;
-                    continue;
-                }
-                in_backtick = false;
-            }
+        rc = ph_step_block_comment(&st, &p, bt);
+        if (rc == -1) {
+            return NULL;
+        }
+        if (rc == 1) {
             continue;
         }
-        if (in_bracket) {
-            if (*p == ']') {
-                in_bracket = false;
-            }
+        rc = ph_step_pg_literal(&st, &p, bt, text);
+        if (rc == -1) {
+            return NULL;
+        }
+        if (rc == 1) {
             continue;
         }
-
-        if ((*p == '-' && *(p + 1) == '-') || (bt == CORM_BACKEND_MYSQL && *p == '#')) {
-            p += (*p == '#') ? 1 : 2;
-            while (*p && *p != '\n') {
-                p++;
-            }
-            if (*p == '\0') {
-                return NULL;
-            }
-            continue;
-        }
-        if (*p == '/' && *(p + 1) == '*') {
-            p = skip_block_comment(p, bt);
-            if (!p) {
-                return NULL;
-            }
-            continue;
-        }
-        if (bt == CORM_BACKEND_POSTGRES && (*p == 'E' || *p == 'e') && *(p + 1) == '\'' &&
-            (p == text || !is_ident_char_or_digit(p[-1]))) {
-            in_single = true;
-            single_backslash = true;
-            p++; /* step onto opening quote; loop advances past it */
-            continue;
-        }
-        if (bt == CORM_BACKEND_POSTGRES && *p == '$') {
-            bool handled = false;
-            p = skip_dollar_quote(p, &handled);
-            if (handled) {
-                if (!p) {
-                    return NULL;
-                }
-                continue;
-            }
-        }
-        if (*p == '\'') {
-            in_single = true;
-            single_backslash = (bt == CORM_BACKEND_MYSQL);
-        } else if (*p == '"') {
-            in_double = true;
-        } else if (*p == '`' && (bt == CORM_BACKEND_MYSQL || bt == CORM_BACKEND_SQLITE)) {
-            in_backtick = true;
-        } else if (*p == '[' && bt == CORM_BACKEND_SQLITE) {
-            in_bracket = true;
-        } else if (*p == '?') {
+        if (ph_step_plain_char(&st, &p, bt) == 1) {
             return p;
         }
     }
@@ -607,17 +686,8 @@ build_oracle_merge_sql(corm_query_t* q, corm_strbuf_t* sql, const char* cols, co
 /* ── INSERT SQL builder ── */
 
 static corm_err_t
-build_insert_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
+build_insert_cols_values(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt, int* val_pi)
 {
-    if (bt == CORM_BACKEND_ORACLE && q->conflict_cols.len > 0 && q->conflict_action.len > 0) {
-        const char* cols = corm_strbuf_cstr(&q->conflict_cols);
-        const char* action = corm_strbuf_cstr(&q->conflict_action);
-        if (!corm_is_valid_conflict_cols(cols) || !corm_is_valid_conflict_action(action)) {
-            return CORM_ERR_TYPE;
-        }
-        return build_oracle_merge_sql(q, sql, cols, action);
-    }
-
     SQL_TRY(corm_strbuf_append(sql, "INSERT INTO "));
     SQL_TRY(qident(sql, bt, corm_query_effective_table(q)));
     SQL_TRY(corm_strbuf_append(sql, " ("));
@@ -635,21 +705,24 @@ build_insert_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
     }
     SQL_TRY(corm_strbuf_append(sql, ") VALUES ("));
     char ph_buf[16];
-    int  val_pi = 0;
     for (int i = 0; i < q->model->field_count; i++) {
         corm_field_t* f = &q->model->fields[i];
         if (f->flags & CORM_FLAG_AUTOINC) {
             continue;
         }
-        if (val_pi > 0) {
+        if (*val_pi > 0) {
             SQL_TRY(corm_strbuf_append(sql, ", "));
         }
-        corm_dialect_placeholder_str(bt, val_pi++, ph_buf, sizeof(ph_buf));
+        corm_dialect_placeholder_str(bt, (*val_pi)++, ph_buf, sizeof(ph_buf));
         SQL_TRY(corm_strbuf_append(sql, ph_buf));
     }
-    SQL_TRY(corm_strbuf_append(sql, ")"));
+    return corm_strbuf_append(sql, ")");
+}
 
-    /* ── Upsert / ON CONFLICT ── */
+/* ── Upsert / ON CONFLICT ── */
+static corm_err_t
+append_insert_upsert(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt, int* val_pi)
+{
     if (q->conflict_cols.len > 0 && q->conflict_action.len > 0) {
         const char* cols = corm_strbuf_cstr(&q->conflict_cols);
         const char* action = corm_strbuf_cstr(&q->conflict_action);
@@ -660,17 +733,22 @@ build_insert_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             /* MySQL uses ON DUPLICATE KEY UPDATE (no conflict cols, no excluded.)
              */
             SQL_TRY(corm_strbuf_append(sql, " ON DUPLICATE KEY UPDATE "));
-            SQL_TRY(append_with_placeholders(sql, bt, action, &val_pi));
+            SQL_TRY(append_with_placeholders(sql, bt, action, val_pi));
         } else {
             /* SQLite / PostgreSQL: ON CONFLICT(cols) action */
             SQL_TRY(corm_strbuf_append(sql, " ON CONFLICT("));
             SQL_TRY(corm_strbuf_append(sql, cols));
             SQL_TRY(corm_strbuf_append(sql, ") "));
-            SQL_TRY(append_with_placeholders(sql, bt, action, &val_pi));
+            SQL_TRY(append_with_placeholders(sql, bt, action, val_pi));
         }
     }
+    return CORM_OK;
+}
 
-    /* RETURNING clause — user-specified takes priority over PG auto */
+/* RETURNING clause — user-specified takes priority over PG/Oracle auto. */
+static corm_err_t
+append_insert_returning(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt, int val_pi)
+{
     if (q->returning.len > 0) {
         const char* ret = corm_strbuf_cstr(&q->returning);
         if (!corm_is_valid_returning_clause(ret)) {
@@ -710,6 +788,25 @@ build_insert_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             SQL_TRY(corm_strbuf_appendf(sql, " INTO %s", out_ph));
         }
     }
+    return CORM_OK;
+}
+
+static corm_err_t
+build_insert_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
+{
+    if (bt == CORM_BACKEND_ORACLE && q->conflict_cols.len > 0 && q->conflict_action.len > 0) {
+        const char* cols = corm_strbuf_cstr(&q->conflict_cols);
+        const char* action = corm_strbuf_cstr(&q->conflict_action);
+        if (!corm_is_valid_conflict_cols(cols) || !corm_is_valid_conflict_action(action)) {
+            return CORM_ERR_TYPE;
+        }
+        return build_oracle_merge_sql(q, sql, cols, action);
+    }
+
+    int val_pi = 0;
+    SQL_TRY(build_insert_cols_values(q, sql, bt, &val_pi));
+    SQL_TRY(append_insert_upsert(q, sql, bt, &val_pi));
+    SQL_TRY(append_insert_returning(q, sql, bt, val_pi));
     return CORM_OK;
 }
 

@@ -96,6 +96,157 @@ err_code_name(corm_err_t err)
  * error messages. Replaces single-quoted, double-quoted, backtick-quoted,
  * and dollar-quoted (PostgreSQL) string contents with [REDACTED].
  * Returns a newly allocated buffer (caller must corm_free) or NULL on OOM. */
+/* Step helpers for corm_sanitize_sql. Each returns 0 = not handled by this
+ * step, 1 = handled (loop continues from the advanced position), 2 = handled
+ * and the loop must stop, or -1 = append failure (goto oom). A handled step
+ * stores the next scan position in *pp. */
+
+static int
+corm_sql_step_line_comment(const char** pp, corm_strbuf_t* sb)
+{
+    const char* p = *pp;
+    if (p[0] != '-' || p[1] != '-') {
+        return 0;
+    }
+    /* Line comment: copy until newline */
+    const char* start = p;
+    while (*p && *p != '\n') {
+        p++;
+    }
+    if (corm_strbuf_appendn(sb, start, (size_t)(p - start)) != CORM_OK) {
+        return -1;
+    }
+    *pp = p;
+    return 1;
+}
+
+static int
+corm_sql_step_block_comment(const char** pp, corm_strbuf_t* sb)
+{
+    const char* p = *pp;
+    if (p[0] != '/' || p[1] != '*') {
+        return 0;
+    }
+    /* Block comment: copy until close */
+    const char* start = p;
+    p += 2;
+    while (*p && !(p[0] == '*' && p[1] == '/')) {
+        p++;
+    }
+    if (*p) {
+        p += 2;
+    }
+    if (corm_strbuf_appendn(sb, start, (size_t)(p - start)) != CORM_OK) {
+        return -1;
+    }
+    *pp = p;
+    return 1;
+}
+
+static int
+corm_sql_step_hash_comment(const char** pp, corm_strbuf_t* sb)
+{
+    const char* p = *pp;
+    if (*p != '#') {
+        return 0;
+    }
+    /* Hash comment (MySQL): copy until newline */
+    const char* start = p;
+    while (*p && *p != '\n') {
+        p++;
+    }
+    if (corm_strbuf_appendn(sb, start, (size_t)(p - start)) != CORM_OK) {
+        return -1;
+    }
+    *pp = p;
+    return 1;
+}
+
+static int
+corm_sql_step_string_literal(const char** pp, corm_strbuf_t* sb)
+{
+    const char* p = *pp;
+    if (*p != '\'' && *p != '"' && *p != '`') {
+        return 0;
+    }
+    /* String literal: replace with [REDACTED] */
+    char quote = *p++;
+    if (corm_strbuf_append(sb, "[REDACTED]") != CORM_OK) {
+        return -1;
+    }
+    while (*p && *p != quote) {
+        if (*p == '\\' && p[1]) {
+            p += 2;
+        } else {
+            p++;
+        }
+    }
+    if (*p) {
+        p++;
+    }
+    *pp = p;
+    return 1;
+}
+
+static int
+corm_sql_step_dollar_quote(const char** pp, corm_strbuf_t* sb)
+{
+    const char* p = *pp;
+    if (*p != '$') {
+        return 0;
+    }
+    /* Dollar-quoted string (PostgreSQL): $tag$ ... $tag$ */
+    const char* tag_start = p;
+    p++;
+    while (*p && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                  (*p >= '0' && *p <= '9') || *p == '_')) {
+        p++;
+    }
+    if (*p != '$') {
+        /* Not a dollar quote (e.g. $1, $2 placeholder), copy scanned span */
+        if (corm_strbuf_appendn(sb, tag_start, (size_t)(p - tag_start)) != CORM_OK) {
+            return -1;
+        }
+        *pp = p;
+        return 1;
+    }
+    /* Found opening tag, find closing tag */
+    size_t      tag_len = (size_t)(p - tag_start);
+    const char* close = p + 1;
+    while (*close) {
+        if (close[0] == '$' && strncmp(close, tag_start, tag_len) == 0 && close[tag_len] == '$') {
+            /* Replace entire dollar-quoted block */
+            if (corm_strbuf_append(sb, "[REDACTED]") != CORM_OK) {
+                return -1;
+            }
+            p = close + tag_len + 1;
+            break;
+        }
+        close++;
+    }
+    if (!*close) {
+        /* Unterminated dollar-quote: preserve remaining text verbatim */
+        if (corm_strbuf_append(sb, tag_start) != CORM_OK) {
+            return -1;
+        }
+        *pp = p;
+        return 2;
+    }
+    *pp = p;
+    return 1;
+}
+
+static int
+corm_sql_step_plain_char(const char** pp, corm_strbuf_t* sb)
+{
+    const char* p = *pp;
+    if (corm_strbuf_appendn(sb, p, 1) != CORM_OK) {
+        return -1;
+    }
+    *pp = p + 1;
+    return 0;
+}
+
 static char*
 corm_sanitize_sql(const char* sql)
 {
@@ -108,104 +259,31 @@ corm_sanitize_sql(const char* sql)
 
     const char* p = sql;
     while (*p) {
-        /* Line comment: copy until newline */
-        if (p[0] == '-' && p[1] == '-') {
-            const char* start = p;
-            while (*p && *p != '\n') {
-                p++;
-            }
-            if (corm_strbuf_appendn(&sb, start, (size_t)(p - start)) != CORM_OK) {
-                goto oom;
-            }
-            continue;
+        int rc = corm_sql_step_line_comment(&p, &sb);
+        if (rc == 0) {
+            rc = corm_sql_step_block_comment(&p, &sb);
         }
-        /* Block comment: copy until close */
-        if (p[0] == '/' && p[1] == '*') {
-            const char* start = p;
-            p += 2;
-            while (*p && !(p[0] == '*' && p[1] == '/')) {
-                p++;
-            }
-            if (*p) {
-                p += 2;
-            }
-            if (corm_strbuf_appendn(&sb, start, (size_t)(p - start)) != CORM_OK) {
-                goto oom;
-            }
-            continue;
+        if (rc == 0) {
+            rc = corm_sql_step_hash_comment(&p, &sb);
         }
-        /* Hash comment (MySQL) */
-        if (*p == '#') {
-            const char* start = p;
-            while (*p && *p != '\n') {
-                p++;
-            }
-            if (corm_strbuf_appendn(&sb, start, (size_t)(p - start)) != CORM_OK) {
-                goto oom;
-            }
-            continue;
+        if (rc == 0) {
+            rc = corm_sql_step_string_literal(&p, &sb);
         }
-        /* String literal: replace with [REDACTED] */
-        if (*p == '\'' || *p == '"' || *p == '`') {
-            char quote = *p++;
-            if (corm_strbuf_append(&sb, "[REDACTED]") != CORM_OK) {
-                goto oom;
-            }
-            while (*p && *p != quote) {
-                if (*p == '\\' && p[1]) {
-                    p += 2;
-                } else {
-                    p++;
-                }
-            }
-            if (*p) {
-                p++;
-            }
-            continue;
+        if (rc == 0) {
+            rc = corm_sql_step_dollar_quote(&p, &sb);
         }
-        /* Dollar-quoted string (PostgreSQL): $tag$ ... $tag$ */
-        if (*p == '$') {
-            const char* tag_start = p;
-            p++;
-            while (*p && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-                          (*p >= '0' && *p <= '9') || *p == '_')) {
-                p++;
-            }
-            if (*p == '$') {
-                /* Found opening tag, find closing tag */
-                size_t      tag_len = (size_t)(p - tag_start);
-                const char* close = p + 1;
-                while (*close) {
-                    if (close[0] == '$' && strncmp(close, tag_start, tag_len) == 0 &&
-                        close[tag_len] == '$') {
-                        /* Replace entire dollar-quoted block */
-                        if (corm_strbuf_append(&sb, "[REDACTED]") != CORM_OK) {
-                            goto oom;
-                        }
-                        p = close + tag_len + 1;
-                        break;
-                    }
-                    close++;
-                }
-                if (!*close) {
-                    /* Unterminated dollar-quote: preserve remaining text verbatim */
-                    if (corm_strbuf_append(&sb, tag_start) != CORM_OK) {
-                        goto oom;
-                    }
-                    break;
-                }
-                continue;
-            }
-            /* Not a dollar quote (e.g. $1, $2 placeholder), copy scanned span */
-            if (corm_strbuf_appendn(&sb, tag_start, (size_t)(p - tag_start)) != CORM_OK) {
-                goto oom;
-            }
-            continue;
-        }
-        if (corm_strbuf_appendn(&sb, p, 1) != CORM_OK) {
+        if (rc == -1) {
             goto oom;
         }
-        p++;
+        if (rc == 2) {
+            break;
+        }
+        if (rc == 1) {
+            continue;
+        }
+        if (corm_sql_step_plain_char(&p, &sb) != 0) {
+            goto oom;
+        }
     }
 
     char* out = corm_strdup(corm_strbuf_cstr(&sb));

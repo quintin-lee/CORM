@@ -76,6 +76,35 @@ expr_free_subq(corm_expr_t* e)
     }
 }
 
+/* Free the per-type payload of a node. Children are pushed by the caller. */
+static void
+expr_free_payload(corm_expr_t* e)
+{
+    switch (e->type) {
+    case CORM_EXPR_COLUMN:
+        corm_free((void*)e->data.col.name);
+        e->data.col.name = NULL;
+        break;
+    case CORM_EXPR_LITERAL:
+        expr_value_free(&e->data.lit.value);
+        break;
+    case CORM_EXPR_LIST:
+        if (e->data.list.items) {
+            for (int i = 0; i < e->data.list.count; i++) {
+                expr_value_free(&e->data.list.items[i]);
+            }
+            corm_free(e->data.list.items);
+        }
+        break;
+    case CORM_EXPR_SUBQUERY:
+    case CORM_EXPR_EXISTS:
+        expr_free_subq(e);
+        break;
+    default:
+        break;
+    }
+}
+
 void
 expr_free_node(corm_expr_t* root)
 {
@@ -94,37 +123,22 @@ expr_free_node(corm_expr_t* root)
             if (!e) {
                 continue;
             }
-            if (e->type == CORM_EXPR_COLUMN) {
-                corm_free((void*)e->data.col.name);
-                e->data.col.name = NULL;
-            } else if (e->type == CORM_EXPR_LITERAL) {
-                expr_value_free(&e->data.lit.value);
-            } else if (e->type == CORM_EXPR_BINOP || e->type == CORM_EXPR_UNOP ||
-                       e->type == CORM_EXPR_NOT) {
+            expr_free_payload(e);
+            if (e->type == CORM_EXPR_BINOP || e->type == CORM_EXPR_UNOP ||
+                e->type == CORM_EXPR_NOT) {
                 corm_expr_t* c1 =
                     (e->type == CORM_EXPR_BINOP) ? e->data.bin.left : e->data.unop.operand;
                 corm_expr_t* c2 = (e->type == CORM_EXPR_BINOP) ? e->data.bin.right : NULL;
-                if (c1) {
-                    if (sp < 16) {
-                        small_buf[sp++] = c1;
-                    } else {
-                        expr_free_node(c1);
-                    }
+                if (c1 && sp < 16) {
+                    small_buf[sp++] = c1;
+                } else if (c1) {
+                    expr_free_node(c1);
                 }
-                if (c2) {
-                    if (sp < 16) {
-                        small_buf[sp++] = c2;
-                    } else {
-                        expr_free_node(c2);
-                    }
+                if (c2 && sp < 16) {
+                    small_buf[sp++] = c2;
+                } else if (c2) {
+                    expr_free_node(c2);
                 }
-            } else if (e->type == CORM_EXPR_LIST && e->data.list.items) {
-                for (int i = 0; i < e->data.list.count; i++) {
-                    expr_value_free(&e->data.list.items[i]);
-                }
-                corm_free(e->data.list.items);
-            } else if (e->type == CORM_EXPR_SUBQUERY || e->type == CORM_EXPR_EXISTS) {
-                expr_free_subq(e);
             }
             corm_free(e);
         }
@@ -137,17 +151,8 @@ expr_free_node(corm_expr_t* root)
         if (!e) {
             continue;
         }
-        switch (e->type) {
-        case CORM_EXPR_COLUMN:
-            corm_free((void*)e->data.col.name);
-            e->data.col.name = NULL;
-            break;
-        case CORM_EXPR_LITERAL:
-            expr_value_free(&e->data.lit.value);
-            break;
-        case CORM_EXPR_BINOP:
-        case CORM_EXPR_UNOP:
-        case CORM_EXPR_NOT: {
+        expr_free_payload(e);
+        if (e->type == CORM_EXPR_BINOP || e->type == CORM_EXPR_UNOP || e->type == CORM_EXPR_NOT) {
             corm_expr_t* kids[2] = {(e->type == CORM_EXPR_BINOP) ? e->data.bin.left
                                                                  : e->data.unop.operand,
                                     (e->type == CORM_EXPR_BINOP) ? e->data.bin.right : NULL};
@@ -170,20 +175,6 @@ expr_free_node(corm_expr_t* root)
                     stack[sp++] = kids[k];
                 }
             }
-            break;
-        }
-        case CORM_EXPR_LIST:
-            if (e->data.list.items) {
-                for (int i = 0; i < e->data.list.count; i++) {
-                    expr_value_free(&e->data.list.items[i]);
-                }
-                corm_free(e->data.list.items);
-            }
-            break;
-        case CORM_EXPR_SUBQUERY:
-        case CORM_EXPR_EXISTS:
-            expr_free_subq(e);
-            break;
         }
         corm_free(e);
     }
@@ -548,6 +539,34 @@ append_subq_placeholders(corm_strbuf_t* sql, corm_backend_type_t bt, const char*
 static corm_err_t expr_render(
     const corm_expr_t* e, corm_strbuf_t* sql, corm_backend_type_t bt, int* param_idx, int depth);
 
+static const char*
+expr_binop_op_str(corm_expr_binop_t op)
+{
+    switch (op) {
+    case CORM_EXPR_OP_EQ:
+        return " = ";
+    case CORM_EXPR_OP_NEQ:
+        return " <> ";
+    case CORM_EXPR_OP_GT:
+        return " > ";
+    case CORM_EXPR_OP_GE:
+        return " >= ";
+    case CORM_EXPR_OP_LT:
+        return " < ";
+    case CORM_EXPR_OP_LE:
+        return " <= ";
+    case CORM_EXPR_OP_AND:
+        return " AND ";
+    case CORM_EXPR_OP_OR:
+        return " OR ";
+    case CORM_EXPR_OP_LIKE:
+        return " LIKE ";
+    case CORM_EXPR_OP_IN:
+        return " IN ";
+    }
+    return NULL;
+}
+
 static corm_err_t
 expr_render_binop(
     const corm_expr_t* e, corm_strbuf_t* sql, corm_backend_type_t bt, int* param_idx, int depth)
@@ -577,39 +596,7 @@ expr_render_binop(
     if (err != CORM_OK) {
         return err;
     }
-    const char* op_str = NULL;
-    switch (e->data.bin.op) {
-    case CORM_EXPR_OP_EQ:
-        op_str = " = ";
-        break;
-    case CORM_EXPR_OP_NEQ:
-        op_str = " <> ";
-        break;
-    case CORM_EXPR_OP_GT:
-        op_str = " > ";
-        break;
-    case CORM_EXPR_OP_GE:
-        op_str = " >= ";
-        break;
-    case CORM_EXPR_OP_LT:
-        op_str = " < ";
-        break;
-    case CORM_EXPR_OP_LE:
-        op_str = " <= ";
-        break;
-    case CORM_EXPR_OP_AND:
-        op_str = " AND ";
-        break;
-    case CORM_EXPR_OP_OR:
-        op_str = " OR ";
-        break;
-    case CORM_EXPR_OP_LIKE:
-        op_str = " LIKE ";
-        break;
-    case CORM_EXPR_OP_IN:
-        op_str = " IN ";
-        break;
-    }
+    const char* op_str = expr_binop_op_str(e->data.bin.op);
     if (!op_str) {
         return CORM_ERR_TYPE;
     }
@@ -618,6 +605,90 @@ expr_render_binop(
         return err;
     }
     err = expr_render(e->data.bin.right, sql, bt, param_idx, depth + 1);
+    if (err != CORM_OK) {
+        return err;
+    }
+    return corm_strbuf_append(sql, ")");
+}
+
+static corm_err_t
+expr_render_list(const corm_expr_t* e, corm_strbuf_t* sql, corm_backend_type_t bt, int* param_idx)
+{
+    corm_err_t err = corm_strbuf_append(sql, "(");
+    if (err != CORM_OK) {
+        return err;
+    }
+    for (int i = 0; i < e->data.list.count; i++) {
+        if (i > 0) {
+            err = corm_strbuf_append(sql, ", ");
+            if (err != CORM_OK) {
+                return err;
+            }
+        }
+        err = expr_render_value(&e->data.list.items[i], sql, bt, param_idx);
+        if (err != CORM_OK) {
+            return err;
+        }
+    }
+    return corm_strbuf_append(sql, ")");
+}
+
+static corm_err_t
+expr_render_not(
+    const corm_expr_t* e, corm_strbuf_t* sql, corm_backend_type_t bt, int* param_idx, int depth)
+{
+    corm_err_t err = corm_strbuf_append(sql, "NOT (");
+    if (err != CORM_OK) {
+        return err;
+    }
+    err = expr_render(e->data.unop.operand, sql, bt, param_idx, depth + 1);
+    if (err != CORM_OK) {
+        return err;
+    }
+    return corm_strbuf_append(sql, ")");
+}
+
+static corm_err_t
+expr_render_unop(
+    const corm_expr_t* e, corm_strbuf_t* sql, corm_backend_type_t bt, int* param_idx, int depth)
+{
+    corm_err_t err = corm_strbuf_append(sql, "(");
+    if (err != CORM_OK) {
+        return err;
+    }
+    err = expr_render(e->data.unop.operand, sql, bt, param_idx, depth + 1);
+    if (err != CORM_OK) {
+        return err;
+    }
+    if (e->data.unop.op == CORM_EXPR_UNOP_IS_NULL) {
+        return corm_strbuf_append(sql, ") IS NULL");
+    }
+    return corm_strbuf_append(sql, ") IS NOT NULL");
+}
+
+static corm_err_t
+expr_render_subq(const corm_expr_t* e, corm_strbuf_t* sql, corm_backend_type_t bt, int* param_idx)
+{
+    corm_err_t err = corm_strbuf_append(sql, "(");
+    if (err != CORM_OK) {
+        return err;
+    }
+    /* Re-render snapshot SQL with this backend's placeholder style, renumbering params */
+    err = append_subq_placeholders(sql, bt, e->data.subq.sql, param_idx);
+    if (err != CORM_OK) {
+        return err;
+    }
+    return corm_strbuf_append(sql, ")");
+}
+
+static corm_err_t
+expr_render_exists(const corm_expr_t* e, corm_strbuf_t* sql, corm_backend_type_t bt, int* param_idx)
+{
+    corm_err_t err = corm_strbuf_append(sql, "EXISTS (");
+    if (err != CORM_OK) {
+        return err;
+    }
+    err = append_subq_placeholders(sql, bt, e->data.subq.sql, param_idx);
     if (err != CORM_OK) {
         return err;
     }
@@ -634,80 +705,23 @@ expr_render(
     if (depth > CORM_EXPR_MAX_DEPTH) {
         return CORM_ERR_BOUNDS;
     }
-
-    corm_err_t err = CORM_OK;
     switch (e->type) {
     case CORM_EXPR_COLUMN:
         return corm_append_quoted_ident(sql, bt, e->data.col.name);
     case CORM_EXPR_LITERAL:
         return expr_render_value(&e->data.lit.value, sql, bt, param_idx);
     case CORM_EXPR_LIST:
-        err = corm_strbuf_append(sql, "(");
-        if (err != CORM_OK) {
-            return err;
-        }
-        for (int i = 0; i < e->data.list.count; i++) {
-            if (i > 0) {
-                err = corm_strbuf_append(sql, ", ");
-                if (err != CORM_OK) {
-                    return err;
-                }
-            }
-            err = expr_render_value(&e->data.list.items[i], sql, bt, param_idx);
-            if (err != CORM_OK) {
-                return err;
-            }
-        }
-        return corm_strbuf_append(sql, ")");
+        return expr_render_list(e, sql, bt, param_idx);
     case CORM_EXPR_BINOP:
         return expr_render_binop(e, sql, bt, param_idx, depth);
     case CORM_EXPR_NOT:
-        err = corm_strbuf_append(sql, "NOT (");
-        if (err != CORM_OK) {
-            return err;
-        }
-        err = expr_render(e->data.unop.operand, sql, bt, param_idx, depth + 1);
-        if (err != CORM_OK) {
-            return err;
-        }
-        return corm_strbuf_append(sql, ")");
-    case CORM_EXPR_UNOP: {
-        err = corm_strbuf_append(sql, "(");
-        if (err != CORM_OK) {
-            return err;
-        }
-        err = expr_render(e->data.unop.operand, sql, bt, param_idx, depth + 1);
-        if (err != CORM_OK) {
-            return err;
-        }
-        if (e->data.unop.op == CORM_EXPR_UNOP_IS_NULL) {
-            return corm_strbuf_append(sql, ") IS NULL");
-        }
-        return corm_strbuf_append(sql, ") IS NOT NULL");
-    }
-    case CORM_EXPR_SUBQUERY: {
-        err = corm_strbuf_append(sql, "(");
-        if (err != CORM_OK) {
-            return err;
-        }
-        /* Re-render snapshot SQL with this backend's placeholder style, renumbering params */
-        err = append_subq_placeholders(sql, bt, e->data.subq.sql, param_idx);
-        if (err != CORM_OK) {
-            return err;
-        }
-        return corm_strbuf_append(sql, ")");
-    }
-    case CORM_EXPR_EXISTS: {
-        err = corm_strbuf_append(sql, "EXISTS (");
-        if (err != CORM_OK) {
-            return err;
-        }
-        err = append_subq_placeholders(sql, bt, e->data.subq.sql, param_idx);
-        if (err != CORM_OK) {
-            return err;
-        }
-        return corm_strbuf_append(sql, ")");
-    }
+        return expr_render_not(e, sql, bt, param_idx, depth);
+    case CORM_EXPR_UNOP:
+        return expr_render_unop(e, sql, bt, param_idx, depth);
+    case CORM_EXPR_SUBQUERY:
+        return expr_render_subq(e, sql, bt, param_idx);
+    case CORM_EXPR_EXISTS:
+        return expr_render_exists(e, sql, bt, param_idx);
     }
     return CORM_OK;
 }
@@ -848,6 +862,130 @@ corm_expr_free(corm_expr_t* expr)
 
 /* ── Deep clone ── */
 
+static corm_expr_t* expr_clone_depth(const corm_expr_t* src, int depth);
+
+/* Per-variant deep-clone helpers. Each owns its failure cleanup and returns
+ * false (with dst already released) on OOM or copy failure. */
+
+static bool
+expr_clone_col(corm_expr_t* dst, const corm_expr_t* src)
+{
+    dst->data.col.type = CORM_EXPR_COLUMN;
+    dst->data.col.name = src->data.col.name ? corm_strdup(src->data.col.name) : NULL;
+    if (src->data.col.name && !dst->data.col.name) {
+        corm_free(dst);
+        return false;
+    }
+    return true;
+}
+
+static bool
+expr_clone_lit(corm_expr_t* dst, const corm_expr_t* src)
+{
+    dst->data.lit.type = src->data.lit.type;
+    if (!expr_value_deep_copy(&dst->data.lit.value, &src->data.lit.value)) {
+        corm_free(dst);
+        return false;
+    }
+    return true;
+}
+
+static bool
+expr_clone_list(corm_expr_t* dst, const corm_expr_t* src)
+{
+    dst->data.list.type = CORM_EXPR_LIST;
+    dst->data.list.count = src->data.list.count;
+    dst->data.list.items = NULL;
+    if (src->data.list.count > 0 && src->data.list.items) {
+        dst->data.list.items =
+            (corm_value_t*)corm_calloc((size_t)src->data.list.count, sizeof(corm_value_t));
+        if (!dst->data.list.items) {
+            corm_free(dst);
+            return false;
+        }
+        for (int i = 0; i < src->data.list.count; i++) {
+            if (!expr_value_deep_copy(&dst->data.list.items[i], &src->data.list.items[i])) {
+                dst->data.list.count = i;
+                expr_free_node(dst);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool
+expr_clone_binop(corm_expr_t* dst, const corm_expr_t* src, int depth)
+{
+    dst->data.bin.type = CORM_EXPR_BINOP;
+    dst->data.bin.op = src->data.bin.op;
+    dst->data.bin.left = NULL;
+    dst->data.bin.right = NULL;
+    if (src->data.bin.left) {
+        dst->data.bin.left = expr_clone_depth(src->data.bin.left, depth + 1);
+        if (!dst->data.bin.left) {
+            corm_free(dst);
+            return false;
+        }
+    }
+    if (src->data.bin.right) {
+        dst->data.bin.right = expr_clone_depth(src->data.bin.right, depth + 1);
+        if (!dst->data.bin.right) {
+            corm_expr_free(dst->data.bin.left);
+            corm_free(dst);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool
+expr_clone_unop(corm_expr_t* dst, const corm_expr_t* src, int depth)
+{
+    dst->data.unop.type = src->type;
+    dst->data.unop.op = src->data.unop.op;
+    dst->data.unop.operand = NULL;
+    if (src->data.unop.operand) {
+        dst->data.unop.operand = expr_clone_depth(src->data.unop.operand, depth + 1);
+        if (!dst->data.unop.operand) {
+            corm_free(dst);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool
+expr_clone_subq(corm_expr_t* dst, const corm_expr_t* src, int depth)
+{
+    dst->data.subq.type = src->type;
+    dst->data.subq.recursive = src->data.subq.recursive;
+    dst->data.subq.sql = src->data.subq.sql ? corm_strdup(src->data.subq.sql) : NULL;
+    if (src->data.subq.sql && !dst->data.subq.sql) {
+        corm_free(dst);
+        return false;
+    }
+    dst->data.subq.param_count = src->data.subq.param_count;
+    dst->data.subq.params = NULL;
+    if (src->data.subq.param_count > 0 && src->data.subq.params) {
+        dst->data.subq.params =
+            (corm_value_t*)corm_calloc((size_t)src->data.subq.param_count, sizeof(corm_value_t));
+        if (!dst->data.subq.params) {
+            corm_free((void*)dst->data.subq.sql);
+            corm_free(dst);
+            return false;
+        }
+        for (int i = 0; i < src->data.subq.param_count; i++) {
+            if (!expr_value_deep_copy(&dst->data.subq.params[i], &src->data.subq.params[i])) {
+                dst->data.subq.param_count = i;
+                expr_free_node(dst);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static corm_expr_t*
 expr_clone_depth(const corm_expr_t* src, int depth)
 {
@@ -861,100 +999,35 @@ expr_clone_depth(const corm_expr_t* src, int depth)
     dst->type = src->type;
     switch (src->type) {
     case CORM_EXPR_COLUMN:
-        dst->data.col.type = CORM_EXPR_COLUMN;
-        dst->data.col.name = src->data.col.name ? corm_strdup(src->data.col.name) : NULL;
-        if (src->data.col.name && !dst->data.col.name) {
-            corm_free(dst);
+        if (!expr_clone_col(dst, src)) {
             return NULL;
         }
         break;
     case CORM_EXPR_LITERAL:
-        dst->data.lit.type = src->data.lit.type;
-        if (!expr_value_deep_copy(&dst->data.lit.value, &src->data.lit.value)) {
-            corm_free(dst);
+        if (!expr_clone_lit(dst, src)) {
             return NULL;
         }
         break;
     case CORM_EXPR_LIST:
-        dst->data.list.type = CORM_EXPR_LIST;
-        dst->data.list.count = src->data.list.count;
-        dst->data.list.items = NULL;
-        if (src->data.list.count > 0 && src->data.list.items) {
-            dst->data.list.items =
-                (corm_value_t*)corm_calloc((size_t)src->data.list.count, sizeof(corm_value_t));
-            if (!dst->data.list.items) {
-                corm_free(dst);
-                return NULL;
-            }
-            for (int i = 0; i < src->data.list.count; i++) {
-                if (!expr_value_deep_copy(&dst->data.list.items[i], &src->data.list.items[i])) {
-                    dst->data.list.count = i;
-                    expr_free_node(dst);
-                    return NULL;
-                }
-            }
+        if (!expr_clone_list(dst, src)) {
+            return NULL;
         }
         break;
     case CORM_EXPR_BINOP:
-        dst->data.bin.type = CORM_EXPR_BINOP;
-        dst->data.bin.op = src->data.bin.op;
-        dst->data.bin.left = NULL;
-        dst->data.bin.right = NULL;
-        if (src->data.bin.left) {
-            dst->data.bin.left = expr_clone_depth(src->data.bin.left, depth + 1);
-            if (!dst->data.bin.left) {
-                corm_free(dst);
-                return NULL;
-            }
-        }
-        if (src->data.bin.right) {
-            dst->data.bin.right = expr_clone_depth(src->data.bin.right, depth + 1);
-            if (!dst->data.bin.right) {
-                corm_expr_free(dst->data.bin.left);
-                corm_free(dst);
-                return NULL;
-            }
+        if (!expr_clone_binop(dst, src, depth)) {
+            return NULL;
         }
         break;
     case CORM_EXPR_UNOP:
     case CORM_EXPR_NOT:
-        dst->data.unop.type = src->type;
-        dst->data.unop.op = src->data.unop.op;
-        dst->data.unop.operand = NULL;
-        if (src->data.unop.operand) {
-            dst->data.unop.operand = expr_clone_depth(src->data.unop.operand, depth + 1);
-            if (!dst->data.unop.operand) {
-                corm_free(dst);
-                return NULL;
-            }
+        if (!expr_clone_unop(dst, src, depth)) {
+            return NULL;
         }
         break;
     case CORM_EXPR_SUBQUERY:
     case CORM_EXPR_EXISTS:
-        dst->data.subq.type = src->type;
-        dst->data.subq.recursive = src->data.subq.recursive;
-        dst->data.subq.sql = src->data.subq.sql ? corm_strdup(src->data.subq.sql) : NULL;
-        if (src->data.subq.sql && !dst->data.subq.sql) {
-            corm_free(dst);
+        if (!expr_clone_subq(dst, src, depth)) {
             return NULL;
-        }
-        dst->data.subq.param_count = src->data.subq.param_count;
-        dst->data.subq.params = NULL;
-        if (src->data.subq.param_count > 0 && src->data.subq.params) {
-            dst->data.subq.params = (corm_value_t*)corm_calloc((size_t)src->data.subq.param_count,
-                                                               sizeof(corm_value_t));
-            if (!dst->data.subq.params) {
-                corm_free((void*)dst->data.subq.sql);
-                corm_free(dst);
-                return NULL;
-            }
-            for (int i = 0; i < src->data.subq.param_count; i++) {
-                if (!expr_value_deep_copy(&dst->data.subq.params[i], &src->data.subq.params[i])) {
-                    dst->data.subq.param_count = i;
-                    expr_free_node(dst);
-                    return NULL;
-                }
-            }
         }
         break;
     default:
