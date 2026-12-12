@@ -274,6 +274,8 @@ set(CORM_SOURCES
     src/runtime/async.c
     src/backend/backend.c
     src/backend/sqlite3/sqlite3.c
+    src/backend/sqlite3/sqlite3_rows.c
+    src/backend/sqlite3/sqlite3_schema.c
     src/backend/mysql/mysql.c
     src/backend/mysql/mysql_dsn.c
     src/backend/mysql/mysql_query.c
