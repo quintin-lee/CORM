@@ -758,8 +758,8 @@ expr_collect_value(const corm_value_t* v, corm_query_t* q)
     }
     if (q->param_count >= q->param_cap) {
         int           new_cap = q->param_cap == 0 ? 8 : q->param_cap * 2;
-        corm_value_t* np =
-            (corm_value_t*)corm_realloc(q->params, (size_t)new_cap * sizeof(corm_value_t));
+        corm_value_t* np = (corm_value_t*)corm_ctx_realloc(
+            q->db, q->params, (size_t)new_cap * sizeof(corm_value_t));
         if (!np) {
             expr_value_free(&param);
             return -1;
@@ -828,8 +828,8 @@ expr_collect_params(const corm_expr_t* e, corm_query_t* q, int depth)
                 }
                 if (q->param_count >= q->param_cap) {
                     int           new_cap = q->param_cap == 0 ? 8 : q->param_cap * 2;
-                    corm_value_t* np = (corm_value_t*)corm_realloc(
-                        q->params, (size_t)new_cap * sizeof(corm_value_t));
+                    corm_value_t* np = (corm_value_t*)corm_ctx_realloc(
+                        q->db, q->params, (size_t)new_cap * sizeof(corm_value_t));
                     if (!np) {
                         expr_value_free(&param);
                         return -1;

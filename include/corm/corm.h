@@ -227,14 +227,17 @@ corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_
 
 /** Set custom memory allocator hooks for a specific connection.
  *
- *  @note Reserved / currently not applied: this version stores the callbacks
- *  on the connection, but allocation paths still use the process-wide
- *  allocator configured by corm_set_allocator(). Do not rely on
- *  per-connection allocators yet.
+ *  CORM-layer allocations that belong to this connection (query builders,
+ *  result-set payloads, error strings) are routed through these hooks.
+ *  Driver-internal allocations made by the backend's own library are not
+ *  affected. Call before running queries so the hooks apply from the start;
+ *  memory already allocated with a previous hook is released through that
+ *  hook, so switching allocators mid-flight requires the old allocator to
+ *  stay callable until the connection is closed.
  *
- *  Passing NULL for a callback falls back to the corresponding global hook.
- *  The callback fields are updated under backend_lock, so the call itself is
- *  thread-safe. Current allocation paths do not consult these fields. */
+ *  Passing NULL for a callback falls back to the corresponding global hook
+ *  (corm_set_allocator()). The callback fields are read and written under
+ *  backend_lock, so the call itself is thread-safe. */
 extern void corm_set_connection_allocator(corm_t*         db,
                                           corm_malloc_fn  malloc_fn,
                                           corm_realloc_fn realloc_fn,

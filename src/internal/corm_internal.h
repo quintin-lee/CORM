@@ -15,6 +15,25 @@ void  corm_free(void* ptr);
 char* corm_strdup(const char* s);
 void* corm_calloc(size_t num, size_t size);
 
+/* Per-connection (ctx) allocator routing: use the connection's hooks when
+ * set, else the global atomic hooks. NULL ctx = global behavior. */
+void* corm_ctx_alloc(corm_t* ctx, size_t size);
+void* corm_ctx_realloc(corm_t* ctx, void* ptr, size_t size);
+void  corm_ctx_free(corm_t* ctx, void* ptr);
+char* corm_ctx_strdup(corm_t* ctx, const char* s);
+void* corm_ctx_calloc(corm_t* ctx, size_t num, size_t size);
+
+/* Snapshot the four process-wide atomic hooks (alloc.c). Used when a
+ * connection inherits the global allocator (open-time defaults, NULL setter
+ * arguments). Callers must hold db->backend_lock. */
+void corm_snapshot_global_allocators(corm_malloc_fn*  malloc_fn,
+                                     corm_realloc_fn* realloc_fn,
+                                     corm_free_fn*    free_fn,
+                                     corm_strdup_fn*  strdup_fn);
+
+/* Attach the allocator context owning a result's payload (result.c). */
+void corm_result_set_owner(corm_result_t* r, corm_t* owner);
+
 #include "hash.h"
 #include "stmt_cache.h"
 #include "pool.h"

@@ -40,11 +40,11 @@ corm_result_free_dt_cache(corm_result_t* r)
         struct corm_dt_str_node* cur = r->_dt_cache->buckets[b];
         while (cur) {
             struct corm_dt_str_node* next = cur->next;
-            corm_free(cur);
+            corm_ctx_free(r->_alloc_ctx, cur);
             cur = next;
         }
     }
-    corm_free(r->_dt_cache);
+    corm_ctx_free(r->_alloc_ctx, r->_dt_cache);
     r->_dt_cache = NULL;
 }
 
@@ -77,26 +77,28 @@ corm_result_new(int column_count, int row_count)
     }
 
     if (column_count > 0) {
-        r->column_names = (char**)corm_calloc((size_t)column_count, sizeof(char*));
+        r->column_names =
+            (char**)corm_ctx_calloc(r->_alloc_ctx, (size_t)column_count, sizeof(char*));
         if (!r->column_names) {
             goto fail;
         }
 
-        r->column_types =
-            (corm_field_type_t*)corm_calloc((size_t)column_count, sizeof(corm_field_type_t));
+        r->column_types = (corm_field_type_t*)corm_ctx_calloc(
+            r->_alloc_ctx, (size_t)column_count, sizeof(corm_field_type_t));
         if (!r->column_types) {
             goto fail;
         }
     }
 
     if (row_count > 0 && column_count > 0) {
-        r->rows = (corm_value_t**)corm_calloc((size_t)row_count, sizeof(corm_value_t*));
+        r->rows = (corm_value_t**)corm_ctx_calloc(
+            r->_alloc_ctx, (size_t)row_count, sizeof(corm_value_t*));
         if (!r->rows) {
             goto fail;
         }
         /* Single contiguous block for all row data — reduces N allocations to 1 */
-        r->_data_block = (corm_value_t*)corm_calloc((size_t)row_count * (size_t)column_count,
-                                                    sizeof(corm_value_t));
+        r->_data_block = (corm_value_t*)corm_ctx_calloc(
+            r->_alloc_ctx, (size_t)row_count * (size_t)column_count, sizeof(corm_value_t));
         if (!r->_data_block) {
             goto fail;
         }
@@ -108,13 +110,24 @@ corm_result_new(int column_count, int row_count)
     return r;
 
 fail:
-    corm_free(r->_data_block);
-    corm_free(r->rows);
-    corm_free(r->column_types);
-    corm_free(r->column_names);
+    corm_ctx_free(r->_alloc_ctx, r->_data_block);
+    corm_ctx_free(r->_alloc_ctx, r->rows);
+    corm_ctx_free(r->_alloc_ctx, r->column_types);
+    corm_ctx_free(r->_alloc_ctx, r->column_names);
     pthread_mutex_destroy(&r->refcount_lock);
     corm_free(r);
     return NULL;
+}
+
+/* Attach the allocator context that owns this result's payload. Must be
+ * called right after corm_result_new, before any row payload is written.
+ * NULL owner = global allocator (backend-created results never set one). */
+void
+corm_result_set_owner(corm_result_t* r, corm_t* owner)
+{
+    if (r) {
+        r->_alloc_ctx = owner;
+    }
 }
 
 /* Atomically increment reference count for shared ownership across threads. */
@@ -161,10 +174,10 @@ corm_result_release(corm_result_t* r)
                 if ((v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
                      v->type == CORM_JSONB) &&
                     v->v.s) {
-                    corm_free(v->v.s);
+                    corm_ctx_free(r->_alloc_ctx, v->v.s);
                 }
                 if (v->type == CORM_BLOB && v->v.blob.data) {
-                    corm_free(v->v.blob.data);
+                    corm_ctx_free(r->_alloc_ctx, v->v.blob.data);
                 }
             }
         }
@@ -183,29 +196,29 @@ corm_result_release(corm_result_t* r)
             if (block_start == 0 || r->column_count == 0 || row_addr < block_start ||
                 row_addr >= block_end) {
                 /* Individually allocated row — free it */
-                corm_free(r->rows[i]);
+                corm_ctx_free(r->_alloc_ctx, r->rows[i]);
             }
         }
     }
-    corm_free(r->_data_block);
-    corm_free(r->rows);
+    corm_ctx_free(r->_alloc_ctx, r->_data_block);
+    corm_ctx_free(r->_alloc_ctx, r->rows);
     for (int j = 0; j < r->column_count; j++) {
-        corm_free(r->column_names[j]);
+        corm_ctx_free(r->_alloc_ctx, r->column_names[j]);
     }
-    corm_free(r->column_names);
+    corm_ctx_free(r->_alloc_ctx, r->column_names);
     if (r->preloaded_slots) {
         for (int s = 0; s < r->preloaded_slot_count; s++) {
-            corm_free(r->preloaded_slots[s].name);
+            corm_ctx_free(r->_alloc_ctx, r->preloaded_slots[s].name);
             if (r->preloaded_slots[s].rows) {
                 for (int i = 0; i < r->row_count; i++) {
                     if (r->preloaded_slots[s].rows[i]) {
                         corm_result_release(r->preloaded_slots[s].rows[i]);
                     }
                 }
-                corm_free(r->preloaded_slots[s].rows);
+                corm_ctx_free(r->_alloc_ctx, r->preloaded_slots[s].rows);
             }
         }
-        corm_free(r->preloaded_slots);
+        corm_ctx_free(r->_alloc_ctx, r->preloaded_slots);
         r->preloaded = NULL;
     } else if (r->preloaded) {
         for (int i = 0; i < r->row_count; i++) {
@@ -213,9 +226,9 @@ corm_result_release(corm_result_t* r)
                 corm_result_release(r->preloaded[i]);
             }
         }
-        corm_free(r->preloaded);
+        corm_ctx_free(r->_alloc_ctx, r->preloaded);
     }
-    corm_free(r->column_types);
+    corm_ctx_free(r->_alloc_ctx, r->column_types);
     corm_result_free_dt_cache(r);
     pthread_mutex_destroy(&r->refcount_lock);
     corm_free(r);
@@ -342,7 +355,8 @@ corm_result_string(corm_result_t* r, int row, int col)
         }
         pthread_mutex_lock(&r->refcount_lock);
         if (!r->_dt_cache) {
-            r->_dt_cache = (struct corm_dt_cache*)corm_calloc(1, sizeof(struct corm_dt_cache));
+            r->_dt_cache = (struct corm_dt_cache*)corm_ctx_calloc(
+                r->_alloc_ctx, 1, sizeof(struct corm_dt_cache));
             if (!r->_dt_cache) {
                 pthread_mutex_unlock(&r->refcount_lock);
                 return NULL;
@@ -357,8 +371,8 @@ corm_result_string(corm_result_t* r, int row, int col)
             }
             cur = cur->next;
         }
-        struct corm_dt_str_node* node =
-            (struct corm_dt_str_node*)corm_malloc(sizeof(struct corm_dt_str_node));
+        struct corm_dt_str_node* node = (struct corm_dt_str_node*)corm_ctx_alloc(
+            r->_alloc_ctx, sizeof(struct corm_dt_str_node));
         if (!node) {
             pthread_mutex_unlock(&r->refcount_lock);
             return NULL;
@@ -387,7 +401,7 @@ corm_result_string_dup(corm_result_t* r, int row, int col)
         return NULL;
     }
     size_t len = strlen(s) + 1;
-    char*  out = (char*)corm_malloc(len);
+    char*  out = (char*)corm_ctx_alloc(r->_alloc_ctx, len);
     if (out) {
         memcpy(out, s, len);
     }

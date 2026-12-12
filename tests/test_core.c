@@ -215,23 +215,58 @@ test_custom_allocator_backend(void)
     PASS();
 }
 
+typedef struct {
+    int64_t id;
+    char*   title;
+} alloc_conn_row_t;
+
+static corm_field_t alloc_conn_fields[] = {
+    CORM_FIELD(alloc_conn_row_t, id, CORM_INT64, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+    CORM_FIELD(alloc_conn_row_t, title, CORM_STRING, 0, NULL),
+};
+
+static corm_model_t alloc_conn_model = {
+    .table_name = "alloc_conn",
+    .struct_size = sizeof(alloc_conn_row_t),
+    .fields = alloc_conn_fields,
+    .field_count = 2,
+    .primary_key = &alloc_conn_fields[0],
+};
+
 static void
 test_connection_allocator_api(void)
 {
-    TEST("per-connection allocator setter is safe and connection stays usable");
+    TEST("per-connection allocator routes CORM-layer allocations");
     corm_t* db = NULL;
     assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
 
+    g_alloc_count = 0;
     corm_set_connection_allocator(db, my_malloc, my_realloc, my_free, my_strdup);
 
-    assert(corm_exec(db, "CREATE TABLE alloc_conn (id INTEGER)") == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE alloc_conn (id INTEGER PRIMARY KEY, title TEXT)") ==
+           CORM_OK);
 
-    corm_result_t* r = NULL;
-    assert(corm_raw(db, "SELECT 1 AS v", &r) == CORM_OK);
-    assert(r != NULL);
-    corm_result_release(r);
+    /* The failing-statement path allocates err_sql/err_msg through the
+     * per-connection hooks (corm_set_err_sql / corm_set_err_msg). */
+    assert(corm_exec(db, "SELECT * FROM no_such_table") != CORM_OK);
+    assert(db->err_sql != NULL);
+    assert(g_alloc_count > 0);
 
+    /* Query-builder state (struct + where params + bound string copy) also
+     * routes through the hooks and stays outstanding while q is alive. */
+    corm_query_t* q = corm_query_new(db, &alloc_conn_model);
+    assert(q != NULL);
+    assert(corm_query_where(q, "title = ?") != NULL);
+    corm_value_t wp = {.type = CORM_STRING, .is_null = false, .v.s = "built"};
+    assert(corm_query_bind(q, wp) != NULL);
+    assert(g_alloc_count > 0);
+
+    corm_query_free(q);
     corm_close(db);
+
+    /* Every routed allocation must have been released through the same
+     * hooks: net-zero leftovers. */
+    assert(g_alloc_count == 0);
     PASS();
 }
 

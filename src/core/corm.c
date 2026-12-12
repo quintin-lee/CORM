@@ -70,74 +70,6 @@ static const corm_dsn_scheme_t k_dsn_schemes[] = {
     CORM_DSN_SCHEME("oci://", CORM_BACKEND_ORACLE, false),
 };
 
-/* Lock-free atomic allocator hooks: corm_set_allocator may run concurrently
- * with allocation calls from pool/async worker threads without lock contention.
- */
-static _Atomic(corm_malloc_fn)  g_malloc_fn = malloc;
-static _Atomic(corm_realloc_fn) g_realloc_fn = realloc;
-static _Atomic(corm_free_fn)    g_free_fn = free;
-static _Atomic(corm_strdup_fn)  g_strdup_fn = strdup;
-
-void
-corm_set_allocator(corm_malloc_fn  malloc_fn,
-                   corm_realloc_fn realloc_fn,
-                   corm_free_fn    free_fn,
-                   corm_strdup_fn  strdup_fn)
-{
-    atomic_store_explicit(&g_malloc_fn, malloc_fn ? malloc_fn : malloc, memory_order_release);
-    atomic_store_explicit(&g_realloc_fn, realloc_fn ? realloc_fn : realloc, memory_order_release);
-    atomic_store_explicit(&g_free_fn, free_fn ? free_fn : free, memory_order_release);
-    atomic_store_explicit(&g_strdup_fn, strdup_fn ? strdup_fn : strdup, memory_order_release);
-}
-
-void*
-corm_malloc(size_t size)
-{
-    corm_malloc_fn fn = atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
-    return fn(size);
-}
-
-void*
-corm_realloc(void* ptr, size_t size)
-{
-    corm_realloc_fn fn = atomic_load_explicit(&g_realloc_fn, memory_order_acquire);
-    return fn(ptr, size);
-}
-
-void
-corm_free(void* ptr)
-{
-    if (ptr) {
-        corm_free_fn fn = atomic_load_explicit(&g_free_fn, memory_order_acquire);
-        fn(ptr);
-    }
-}
-
-char*
-corm_strdup(const char* s)
-{
-    if (!s) {
-        return NULL;
-    }
-    corm_strdup_fn fn = atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
-    return fn(s);
-}
-
-void*
-corm_calloc(size_t num, size_t size)
-{
-    if (size != 0 && num > SIZE_MAX / size) {
-        return NULL;
-    }
-    size_t         total = num * size;
-    corm_malloc_fn fn = atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
-    void*          ptr = fn(total);
-    if (ptr) {
-        memset(ptr, 0, total);
-    }
-    return ptr;
-}
-
 /* ASCII case-insensitive prefix test (RFC 3986: schemes are case-insensitive).
  * @p prefix must be lowercase. Stops safely at the end of @p s. */
 static bool
@@ -568,10 +500,7 @@ corm_open_init_fields(corm_t* db, const char* dsn, corm_config_t config)
     db->config = config;
     db->abi_version = CORM_ABI_VERSION;
     db->last_err = CORM_OK;
-    db->malloc_fn = atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
-    db->realloc_fn = atomic_load_explicit(&g_realloc_fn, memory_order_acquire);
-    db->free_fn = atomic_load_explicit(&g_free_fn, memory_order_acquire);
-    db->strdup_fn = atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
+    corm_snapshot_global_allocators(&db->malloc_fn, &db->realloc_fn, &db->free_fn, &db->strdup_fn);
     corm_sha256_bytes(dsn, strlen(dsn), db->dsn_hash);
 }
 
@@ -672,8 +601,8 @@ cleanup:
     /* No handle survives a failed open: hand the reason to thread-local
      * storage, then release every buffer the error helpers allocated. */
     corm_error_set_open_msg(db->err_msg ? db->err_msg : corm_err_string(err));
-    corm_free(db->err_msg);
-    corm_free(db->err_sql);
+    corm_ctx_free(db, db->err_msg);
+    corm_ctx_free(db, db->err_sql);
     if (cache_created && db->stmt_cache) {
         corm_stmt_cache_destroy(db->stmt_cache);
     }
@@ -725,8 +654,8 @@ corm_close(corm_t* db)
     corm_free(db->cache_dirty_tables);
     db->cache_dirty_tables = NULL;
     corm_model_registry_free(&db->registry);
-    corm_free(db->err_msg);
-    corm_free(db->err_sql);
+    corm_ctx_free(db, db->err_msg);
+    corm_ctx_free(db, db->err_sql);
     /* Scrub config (may contain sensitive data in future extensions) */
     corm_secure_zero(&db->config, sizeof(db->config));
     pthread_mutex_destroy(&db->backend_lock);
@@ -797,7 +726,7 @@ corm_record_op_begin_locked(corm_t* db)
         return;
     }
     db->last_err = CORM_OK;
-    corm_free(db->err_msg);
+    corm_ctx_free(db, db->err_msg);
     db->err_msg = NULL;
     db->last_error_sql = NULL;
     db->os_errno = 0;
@@ -826,7 +755,7 @@ corm_record_op_finish_locked(
         }
     } else {
         db->last_err = CORM_OK;
-        corm_free(db->err_msg);
+        corm_ctx_free(db, db->err_msg);
         db->err_msg = NULL;
         db->last_error_sql = NULL;
         db->os_errno = 0;
@@ -1069,13 +998,11 @@ corm_set_connection_allocator(corm_t*         db,
         return;
     }
     pthread_mutex_lock(&db->backend_lock);
-    db->malloc_fn =
-        malloc_fn ? malloc_fn : atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
-    db->realloc_fn =
-        realloc_fn ? realloc_fn : atomic_load_explicit(&g_realloc_fn, memory_order_acquire);
-    db->free_fn = free_fn ? free_fn : atomic_load_explicit(&g_free_fn, memory_order_acquire);
-    db->strdup_fn =
-        strdup_fn ? strdup_fn : atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
+    corm_snapshot_global_allocators(&db->malloc_fn, &db->realloc_fn, &db->free_fn, &db->strdup_fn);
+    db->malloc_fn = malloc_fn ? malloc_fn : db->malloc_fn;
+    db->realloc_fn = realloc_fn ? realloc_fn : db->realloc_fn;
+    db->free_fn = free_fn ? free_fn : db->free_fn;
+    db->strdup_fn = strdup_fn ? strdup_fn : db->strdup_fn;
     pthread_mutex_unlock(&db->backend_lock);
 }
 

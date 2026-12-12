@@ -12,6 +12,7 @@ extern "C" {
 #include "types.h"
 #include <pthread.h>
 
+struct corm;
 struct corm_dt_str_node;
 struct corm_dt_cache;
 
@@ -40,7 +41,8 @@ struct corm_result {
     corm_value_t*          _data_block; /**< Single block allocation for all row data (internal) */
     bool                   is_arena_backed; /**< Owned by corm_arena_result_t; skip heap frees */
     struct corm_dt_cache*
-        _dt_cache; /**< Internal formatted CORM_DATETIME string cache (hash buckets) */
+                 _dt_cache;  /**< Internal formatted CORM_DATETIME string cache (hash buckets) */
+    struct corm* _alloc_ctx; /**< Allocator context (NULL = global allocator; internal) */
 };
 typedef struct corm_result corm_result_t;
 

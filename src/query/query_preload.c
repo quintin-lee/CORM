@@ -417,19 +417,21 @@ preload_find_or_add_slot(corm_result_t*   result,
         }
     }
     int                    next_cnt = result->preloaded_slot_count + 1;
-    corm_preloaded_slot_t* ns = (corm_preloaded_slot_t*)corm_realloc(
-        result->preloaded_slots, (size_t)next_cnt * sizeof(corm_preloaded_slot_t));
+    corm_preloaded_slot_t* ns =
+        (corm_preloaded_slot_t*)corm_ctx_realloc(result->_alloc_ctx,
+                                                 result->preloaded_slots,
+                                                 (size_t)next_cnt * sizeof(corm_preloaded_slot_t));
     if (!ns) {
         return CORM_ERR_NOMEM;
     }
     result->preloaded_slots = ns;
 
-    char*           dup_name = corm_strdup(rel_name);
-    corm_result_t** rows =
-        (corm_result_t**)corm_calloc((size_t)result->row_count, sizeof(corm_result_t*));
+    char*           dup_name = corm_ctx_strdup(result->_alloc_ctx, rel_name);
+    corm_result_t** rows = (corm_result_t**)corm_ctx_calloc(
+        result->_alloc_ctx, (size_t)result->row_count, sizeof(corm_result_t*));
     if (!dup_name || !rows) {
-        corm_free(dup_name);
-        corm_free(rows);
+        corm_ctx_free(result->_alloc_ctx, dup_name);
+        corm_ctx_free(result->_alloc_ctx, rows);
         return CORM_ERR_NOMEM;
     }
     corm_preloaded_slot_t* slot = &result->preloaded_slots[result->preloaded_slot_count];
@@ -446,7 +448,8 @@ preload_find_or_add_slot(corm_result_t*   result,
 
 /* Distribute fetched child-chunk rows into target slot `slot_rows[r]`. */
 static corm_err_t
-preload_distribute_rows(corm_result_t*    result,
+preload_distribute_rows(corm_t*           db,
+                        corm_result_t*    result,
                         corm_result_t**   slot_rows,
                         int               src_key_col,
                         corm_field_type_t target_type,
@@ -478,9 +481,10 @@ preload_distribute_rows(corm_result_t*    result,
         if (!sub) {
             return CORM_ERR_NOMEM;
         }
+        corm_result_set_owner(sub, db);
         for (int j = 0; j < chunks[0]->column_count; j++) {
             const char* cname = chunks[0]->column_names[j] ? chunks[0]->column_names[j] : "";
-            sub->column_names[j] = corm_strdup(cname);
+            sub->column_names[j] = corm_ctx_strdup(sub->_alloc_ctx, cname);
             if (!sub->column_names[j]) {
                 corm_result_release(sub);
                 return CORM_ERR_NOMEM;
@@ -557,6 +561,11 @@ preload_resolve_relation(corm_t*           db,
     return true;
 }
 
+/* Fetch one relation's rows and merge them into the parent result.
+ *
+ * Backend-driver parents arrive with no allocator owner; attaching the query's
+ * connection here keeps preloaded-slot allocations (and their frees in
+ * corm_result_release) on the same per-connection allocator as the rows. */
 static corm_err_t
 preload_execute_single(corm_t*          db,
                        corm_model_t*    parent_model,
@@ -592,7 +601,10 @@ preload_execute_single(corm_t*          db,
 
     corm_result_t** slot_rows = NULL;
     bool            existed = false;
-    corm_err_t      slot_err = preload_find_or_add_slot(result, rel_name, &slot_rows, &existed);
+    if (result->_alloc_ctx == NULL && db) {
+        corm_result_set_owner(result, db);
+    }
+    corm_err_t slot_err = preload_find_or_add_slot(result, rel_name, &slot_rows, &existed);
     if (slot_err != CORM_OK) {
         return slot_err;
     }
@@ -623,11 +635,11 @@ preload_execute_single(corm_t*          db,
 
     int             num_chunks = (pk_count + PRELOAD_IN_CHUNK - 1) / PRELOAD_IN_CHUNK;
     corm_result_t** chunks =
-        (corm_result_t**)corm_calloc((size_t)num_chunks, sizeof(corm_result_t*));
-    int* match_cols = (int*)corm_calloc((size_t)num_chunks, sizeof(int));
+        (corm_result_t**)corm_ctx_calloc(db, (size_t)num_chunks, sizeof(corm_result_t*));
+    int* match_cols = (int*)corm_ctx_calloc(db, (size_t)num_chunks, sizeof(int));
     if (!chunks || !match_cols) {
-        corm_free(chunks);
-        corm_free(match_cols);
+        corm_ctx_free(db, chunks);
+        corm_ctx_free(db, match_cols);
         ret = CORM_ERR_NOMEM;
         goto cleanup_pks;
     }
@@ -659,7 +671,8 @@ preload_execute_single(corm_t*          db,
                                    match_cols);
     }
     if (ret == CORM_OK && chunks[0] && match_cols[0] >= 0) {
-        ret = preload_distribute_rows(result,
+        ret = preload_distribute_rows(db,
+                                      result,
                                       slot_rows,
                                       src_key_col,
                                       target_match_field->type,
@@ -671,8 +684,8 @@ preload_execute_single(corm_t*          db,
     for (int c = 0; c < num_chunks; c++) {
         corm_result_release(chunks[c]);
     }
-    corm_free(chunks);
-    corm_free(match_cols);
+    corm_ctx_free(db, chunks);
+    corm_ctx_free(db, match_cols);
 
 cleanup_pks:
     for (int k = 0; k < pk_count; k++) {
@@ -787,8 +800,8 @@ corm_query_preload_scoped(corm_query_t* q,
     }
     if (q->preload_count >= q->preload_cap) {
         int                  next_cap = q->preload_cap == 0 ? 4 : q->preload_cap * 2;
-        corm_preload_spec_t* np = (corm_preload_spec_t*)corm_realloc(
-            q->preloads, (size_t)next_cap * sizeof(corm_preload_spec_t));
+        corm_preload_spec_t* np = (corm_preload_spec_t*)corm_ctx_realloc(
+            q->db, q->preloads, (size_t)next_cap * sizeof(corm_preload_spec_t));
         if (!np) {
             if (q->build_err == CORM_OK) {
                 q->build_err = CORM_ERR_NOMEM;
@@ -798,7 +811,7 @@ corm_query_preload_scoped(corm_query_t* q,
         q->preloads = np;
         q->preload_cap = next_cap;
     }
-    char* dup = corm_strdup(relation_path);
+    char* dup = corm_ctx_strdup(q->db, relation_path);
     if (!dup) {
         if (q->build_err == CORM_OK) {
             q->build_err = CORM_ERR_NOMEM;

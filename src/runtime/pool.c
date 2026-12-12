@@ -837,9 +837,9 @@ pool_sanitize_released_conn_locked(corm_t* db)
     }
     if (!discard_conn) {
         db->last_err = CORM_OK;
-        corm_free(db->err_msg);
+        corm_ctx_free(db, db->err_msg);
         db->err_msg = NULL;
-        corm_free(db->err_sql);
+        corm_ctx_free(db, db->err_sql);
         db->err_sql = NULL;
         db->last_error_sql = NULL;
         db->os_errno = 0;

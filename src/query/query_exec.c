@@ -154,8 +154,8 @@ corm_find(corm_query_t* q, corm_result_t** out)
             for (int i = 0; i < q->cte_count; i++) {
                 cte_total += q->ctes[i].param_count;
             }
-            merged = (corm_value_t*)corm_malloc((size_t)(cte_total + q->param_count) *
-                                                sizeof(corm_value_t));
+            merged = (corm_value_t*)corm_ctx_alloc(
+                q->db, (size_t)(cte_total + q->param_count) * sizeof(corm_value_t));
             if (!merged) {
                 corm_strbuf_free(&sql);
                 corm_record_op_result(q->db, CORM_ERR_NOMEM, NULL, 0);
@@ -175,7 +175,7 @@ corm_find(corm_query_t* q, corm_result_t** out)
         }
 
         err = corm_query_sql_recorded(q->db, corm_strbuf_cstr(&sql), all_params, all_count, out);
-        corm_free(merged);
+        corm_ctx_free(q->db, merged);
         corm_strbuf_free(&sql);
     }
     if (err != CORM_OK) {
