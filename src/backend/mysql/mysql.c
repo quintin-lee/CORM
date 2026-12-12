@@ -69,6 +69,7 @@ corm_mysql_stmt_entry_destroy(void* ptr)
     free(entry);
 }
 
+/* Referenced only by address via pthread_once — keep. */
 static void
 mysql_lib_init_once(void)
 {

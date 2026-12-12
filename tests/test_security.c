@@ -1409,12 +1409,14 @@ sec45_realloc(void* p, size_t sz)
     return realloc(p, sz);
 }
 
+/* Allocator callbacks (passed by address to corm_set_allocator) — keep. */
 static void
 sec45_free(void* p)
 {
     free(p);
 }
 
+/* Allocator callbacks (passed by address to corm_set_allocator) — keep. */
 static char*
 sec45_strdup(const char* s)
 {
@@ -2562,6 +2564,7 @@ test_sec75_core_edge_cases(void)
     printf("PASS\n");
 }
 
+/* Allocator callbacks (passed by address to corm_set_allocator) — keep. */
 static void*
 sec76_fail_malloc(size_t sz)
 {
@@ -2569,6 +2572,7 @@ sec76_fail_malloc(size_t sz)
     return NULL;
 }
 
+/* Allocator callbacks (passed by address to corm_set_allocator) — keep. */
 static void*
 sec76_fail_realloc(void* p, size_t sz)
 {

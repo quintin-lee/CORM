@@ -318,6 +318,7 @@ corm_mongo_create_index(
     return CORM_OK;
 }
 
+/* qsort comparator (passed by address) — keep. */
 static int
 mongo_cmp_index_info(const void* a, const void* b)
 {

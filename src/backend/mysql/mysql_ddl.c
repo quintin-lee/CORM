@@ -36,6 +36,7 @@ mysql_idx_rows_free(mysql_idx_row_t* rows, int count)
     corm_free(rows);
 }
 
+/* qsort comparator (passed by address) — keep. */
 static int
 mysql_cmp_idx_row(const void* a, const void* b)
 {

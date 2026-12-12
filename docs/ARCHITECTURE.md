@@ -65,7 +65,7 @@ corm/
 │   ├── bench_transaction.c     # Transaction benchmark
 │   └── bench_pool.c            # Connection pool throughput
 ├── fuzzers/                    # LLVM fuzzer targets (fuzz_builder, fuzz_dialect)
-├── tests/                      # 29 CTest suites + benchmarks & integration binaries
+├── tests/                      # 30 CTest suites + benchmarks & integration binaries
 ├── examples/                   # Usage examples
 └── docs/                       # Architecture & design specifications
 ```

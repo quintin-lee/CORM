@@ -45,8 +45,8 @@ corm_map_sqlite_err(int extended_rc)
 }
 
 #ifdef CORM_HAVE_SQLITE3
-
 /* Statement cache helpers */
+/* stmt-cache destroy callback (passed by address) — keep. */
 static void
 sqlite_finalize_stmt(void* s)
 {

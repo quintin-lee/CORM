@@ -230,6 +230,7 @@ corm_error_tls_destroy(void* ptr)
     corm_free(tls);
 }
 
+/* Referenced only by address via pthread_once — keep. */
 static void
 corm_error_tls_key_init(void)
 {

@@ -94,7 +94,7 @@ corm/
 │   ├── bench_transaction.c     # Transactions: BEGIN/COMMIT loop
 │   └── bench_pool.c            # Connection pool throughput
 ├── fuzzers/                    # LLVM fuzzer targets (fuzz_builder, fuzz_dialect)
-├── tests/                      # 29 CTest suites + live-DB integration test binaries
+├── tests/                      # 30 CTest suites + live-DB integration test binaries
 ├── examples/                   # Usage examples (basic.c, sqlite_full.c, mysql_example.c, postgres_example.c)
 └── docs/                       # Architecture, Driver Guide, RFCs & design specifications
     ├── ARCHITECTURE.md         # Internal architecture & design details
@@ -705,7 +705,7 @@ cd build
 ctest --output-on-failure
 ```
 
-29 CTest suites (plus 6 integration test binaries that are built when their backend libraries are available but are not registered with `ctest`):
+30 CTest suites (plus 6 integration test binaries that are built when their backend libraries are available but are not registered with `ctest`):
 
 | Suite | Type | Purpose |
 |---|---|---|

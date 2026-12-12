@@ -90,7 +90,7 @@
 
 ## 6. 测试
 
-- 测试框架: CTest (29 个测试套件)
+- 测试框架: CTest (30 个测试套件)
 - 运行: `ctest --output-on-failure` (在 `build/` 目录下)
 - 集成测试需要 MySQL/PostgreSQL/MongoDB/Redis 服务（CI 中通过服务容器提供）
 - Fuzzer: `fuzzers/fuzz_builder.c`, `fuzzers/fuzz_dialect.c`
