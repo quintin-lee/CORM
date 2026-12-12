@@ -281,6 +281,8 @@ set(CORM_SOURCES
     src/backend/mysql/mysql_query.c
     src/backend/mysql/mysql_ddl.c
     src/backend/postgres/postgres.c
+    src/backend/postgres/postgres_params.c
+    src/backend/postgres/postgres_schema.c
     src/backend/postgres/postgres_dsn.c
     src/backend/mongodb/mongodb.c
     src/backend/mongodb/mongodb_crud.c
