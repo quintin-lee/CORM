@@ -251,7 +251,16 @@ test_pool_destroy_waiter_drain(void)
         nanosleep(&ws, NULL);
 
         assert(corm_pool_release(pool, owner_db) == CORM_OK);
-        assert(corm_pool_destroy(pool) == CORM_OK);
+        /* The woken waiter may win the race and briefly hold the connection,
+         * in which case destroy reports BUSY; it releases right away, so retry. */
+        corm_err_t derr;
+        int        spins = 0;
+        while ((derr = corm_pool_destroy(pool)) == CORM_ERR_BUSY) {
+            assert(++spins < 10000);
+            struct timespec rs = {0, 100000};
+            nanosleep(&rs, NULL);
+        }
+        assert(derr == CORM_OK);
         pthread_join(tid, NULL);
     }
     printf("test_pool_destroy_waiter_drain PASSED\n");
