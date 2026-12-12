@@ -55,6 +55,9 @@ extern corm_err_t corm_pool_acquire(corm_pool_t* pool, struct corm** out_db);
  * CORM_ERR_BUSY immediately instead of waiting (or dialing a new
  * connection). Safe to call concurrently with corm_pool_destroy(): the
  * call registers on the pool's drain barrier, so destroy waits for it.
+ * An idle connection may be handed to a try_acquire caller ahead of
+ * threads already queued in corm_pool_acquire(); releasing (or the next
+ * acquire cycle) wakes those waiters, so the unfairness is transient.
  *
  * @param pool   Pool handle from corm_pool_create()
  * @param out_db Receives a borrowed corm_t pointer (do NOT call corm_close)

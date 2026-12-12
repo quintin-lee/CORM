@@ -7,7 +7,12 @@
 
 #include "sqlite3_internal.h"
 
-typedef int corm_sqlite3_rows_tu_guard_t;
+/* Every declaration below is behind #ifdef CORM_HAVE_SQLITE3, so this TU is empty
+ * when the driver is disabled; the assertion keeps it a valid C11
+ * translation unit without emitting a symbol. */
+#if !defined(CORM_HAVE_SQLITE3)
+_Static_assert(1, "sqlite3_rows has no symbols without CORM_HAVE_SQLITE3");
+#endif
 
 #ifdef CORM_HAVE_SQLITE3
 

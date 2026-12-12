@@ -23,21 +23,23 @@ void  corm_ctx_free(corm_t* ctx, void* ptr);
 char* corm_ctx_strdup(corm_t* ctx, const char* s);
 void* corm_ctx_calloc(corm_t* ctx, size_t num, size_t size);
 
-/* Snapshot the four process-wide atomic hooks (alloc.c). Used when a
- * connection inherits the global allocator (open-time defaults, NULL setter
- * arguments). Callers must hold db->backend_lock. */
-void corm_snapshot_global_allocators(corm_malloc_fn*  malloc_fn,
-                                     corm_realloc_fn* realloc_fn,
-                                     corm_free_fn*    free_fn,
-                                     corm_strdup_fn*  strdup_fn);
+/* Store the four process-wide atomic hooks into a connection's per-connection
+ * fields (alloc.c). Lock-free: both sides are _Atomic, so it may run with or
+ * without db->backend_lock. Used at open time and when a setter argument is
+ * NULL. */
+void corm_db_snapshot_allocators(corm_t* db);
 
-/* Attach the allocator context owning a result's payload (result.c). */
-void corm_result_set_owner(corm_result_t* r, corm_t* owner);
+/* Create a result whose payload allocations (and their frees at release) run
+ * through @p owner's per-connection hooks; NULL owner = global allocator,
+ * which is what backend drivers that fill results in themselves must use
+ * (they hand memory to the global allocator on both sides). */
+corm_result_t* corm_result_new_ctx(corm_t* owner, int column_count, int row_count);
 
 #include "hash.h"
 #include "stmt_cache.h"
 #include "pool.h"
 #include <errno.h>
+#include <stdatomic.h>
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
@@ -102,11 +104,13 @@ struct corm {
     int64_t            created_at_ms; /**< Monotonic timestamp at open, for
                              conn_max_lifetime_ms */
 
-    /* Custom memory allocator per connection (NULL = use global default) */
-    corm_malloc_fn  malloc_fn;
-    corm_realloc_fn realloc_fn;
-    corm_free_fn    free_fn;
-    corm_strdup_fn  strdup_fn;
+    /* Custom memory allocator per connection. Atomic so the ctx routing
+     * helpers (alloc.c) read them without taking backend_lock on the
+     * allocation hot path; NULL falls back to the global default. */
+    _Atomic(corm_malloc_fn)  malloc_fn;
+    _Atomic(corm_realloc_fn) realloc_fn;
+    _Atomic(corm_free_fn)    free_fn;
+    _Atomic(corm_strdup_fn)  strdup_fn;
 
     /* Track which pool owns this connection (for deadlock detection) */
     corm_pool_t* owning_pool;
@@ -183,10 +187,13 @@ bool   corm_datetime_to_parts(int64_t       ts,
                               unsigned int* min,
                               unsigned int* sec);
 
-/** Deep-copy string/blob ownership into val. On OOM, clears borrowed pointers
- *  and marks val->is_null = true so cleanup never frees caller-owned memory. */
+/** Deep-copy string/blob ownership into val, allocating through @p ctx's
+ *  per-connection hooks (NULL = global). The copy must later be released
+ *  through the same ctx (corm_result_release routes by the owner recorded
+ *  at result creation). On OOM, clears borrowed pointers and marks
+ *  val->is_null = true so cleanup never frees caller-owned memory. */
 static inline bool
-corm_param_deep_copy(corm_value_t* val)
+corm_param_deep_copy_ctx(corm_t* ctx, corm_value_t* val)
 {
     if (!val) {
         return true;
@@ -198,7 +205,7 @@ corm_param_deep_copy(corm_value_t* val)
     if (val->type == CORM_TEXT || val->type == CORM_STRING || val->type == CORM_JSON ||
         val->type == CORM_JSONB) {
         if (val->v.s) {
-            char* copy = corm_strdup(val->v.s);
+            char* copy = corm_ctx_strdup(ctx, val->v.s);
             if (!copy) {
                 val->v.s = NULL;
                 val->is_null = true;
@@ -208,7 +215,7 @@ corm_param_deep_copy(corm_value_t* val)
         }
     } else if (val->type == CORM_BLOB) {
         if (val->v.blob.data && val->v.blob.len > 0) {
-            void* copy = corm_malloc(val->v.blob.len);
+            void* copy = corm_ctx_alloc(ctx, val->v.blob.len);
             if (!copy) {
                 val->v.blob.data = NULL;
                 val->v.blob.len = 0;
@@ -223,6 +230,13 @@ corm_param_deep_copy(corm_value_t* val)
         }
     }
     return true;
+}
+
+/** Global-allocator variant for call sites with no owning connection. */
+static inline bool
+corm_param_deep_copy(corm_value_t* val)
+{
+    return corm_param_deep_copy_ctx(NULL, val);
 }
 
 static inline void

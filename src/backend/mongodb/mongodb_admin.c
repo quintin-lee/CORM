@@ -10,7 +10,12 @@
 
 #include "mongodb_internal.h"
 
-typedef int corm_mongodb_admin_tu_guard_t;
+/* Every declaration below is behind #ifdef CORM_HAVE_MONGODB, so this TU is empty
+ * when the driver is disabled; the assertion keeps it a valid C11
+ * translation unit without emitting a symbol. */
+#if !defined(CORM_HAVE_MONGODB)
+_Static_assert(1, "mongodb_admin has no symbols without CORM_HAVE_MONGODB");
+#endif
 
 #ifdef CORM_HAVE_MONGODB
 

@@ -53,7 +53,7 @@ corm_result_free_dt_cache(corm_result_t* r)
 /* Allocate a result set with refcount=1; when row_count>0 uses one contiguous block
  * (`rows_block`) so release frees in O(1) without per-row allocations. */
 corm_result_t*
-corm_result_new(int column_count, int row_count)
+corm_result_new_ctx(corm_t* owner, int column_count, int row_count)
 {
     if (column_count < 0 || row_count < 0) {
         return NULL;
@@ -66,6 +66,11 @@ corm_result_new(int column_count, int row_count)
     if (!r) {
         return NULL;
     }
+    /* Bind the owner BEFORE any payload allocation: every array and string
+     * below is allocated through _alloc_ctx and freed through it at release,
+     * so the two must never disagree. Backend drivers call the owner-less
+     * variant (NULL = global allocator for both sides). */
+    r->_alloc_ctx = owner;
 
     r->column_count = column_count;
     r->row_count = row_count;
@@ -119,15 +124,10 @@ fail:
     return NULL;
 }
 
-/* Attach the allocator context that owns this result's payload. Must be
- * called right after corm_result_new, before any row payload is written.
- * NULL owner = global allocator (backend-created results never set one). */
-void
-corm_result_set_owner(corm_result_t* r, corm_t* owner)
+corm_result_t*
+corm_result_new(int column_count, int row_count)
 {
-    if (r) {
-        r->_alloc_ctx = owner;
-    }
+    return corm_result_new_ctx(NULL, column_count, row_count);
 }
 
 /* Atomically increment reference count for shared ownership across threads. */

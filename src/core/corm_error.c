@@ -92,10 +92,6 @@ err_code_name(corm_err_t err)
     }
 }
 
-/* Redact string literals in SQL to prevent leaking sensitive data through
- * error messages. Replaces single-quoted, double-quoted, backtick-quoted,
- * and dollar-quoted (PostgreSQL) string contents with [REDACTED].
- * Returns a newly allocated buffer (caller must corm_free) or NULL on OOM. */
 /* Step helpers for corm_sanitize_sql. Each returns 0 = not handled by this
  * step, 1 = handled (loop continues from the advanced position), 2 = handled
  * and the loop must stop, or -1 = append failure (goto oom). A handled step
@@ -247,6 +243,10 @@ corm_sql_step_plain_char(const char** pp, corm_strbuf_t* sb)
     return 0;
 }
 
+/* Redact string literals in SQL to prevent leaking sensitive data through
+ * error messages. Replaces single-quoted, double-quoted, backtick-quoted,
+ * and dollar-quoted (PostgreSQL) string contents with [REDACTED].
+ * Returns a newly allocated buffer (caller must corm_free) or NULL on OOM. */
 static char*
 corm_sanitize_sql(const char* sql)
 {

@@ -315,7 +315,7 @@ Model hooks provide lifecycle callbacks for CRUD operations. Hooks are defined a
 
 The connection pool manages reuse of database connections with high-performance concurrent locking:
 
-- **Public API**: `corm_pool_create()`, `corm_pool_acquire()`, `corm_pool_release()`, `corm_pool_destroy()`
+- **Public API**: `corm_pool_create()`, `corm_pool_acquire()`, `corm_pool_try_acquire()`, `corm_pool_release()`, `corm_pool_destroy()`
 - **Max connections**: Guarded by `max_open_conns` in `corm_config_t`. Reaching the limit causes `acquire` to wait or timed-wait on a condition variable.
 - **Idle management**: `max_idle_conns` controls how many connections remain open after release. Excess idle connections are closed.
   A value of `0` means "unlimited idle connections"; use a positive value to cap

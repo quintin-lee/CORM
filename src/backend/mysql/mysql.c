@@ -666,6 +666,11 @@ mysql_interrupt(corm_t* db)
         corm_pool_release(db->owning_pool, ctrl);
         return;
     }
+    /* The control connection is borrowed exclusively from the pool's idle
+     * list and no other thread can reach it until release, so the raw-SPI
+     * convention of holding backend_lock across the call is unnecessary here
+     * (taking it would serialize against the interrupted query's own traffic
+     * and defeat the purpose of using a second connection). */
     if (mysql_real_query((MYSQL*)ctrl->conn, stmt, (unsigned long)stmt_len) != 0) {
         if (logger) {
             logger(CORM_LOG_WARN, "mysql_interrupt: KILL QUERY failed", 0, logger_ud);

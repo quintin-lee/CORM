@@ -3,7 +3,6 @@
  * @brief Allocator hooks: process-wide atomics and per-connection (ctx) routing.
  */
 #include "corm/corm_pub.h"
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -20,23 +19,22 @@ static _Atomic(corm_free_fn)    g_free_fn = free;
 static _Atomic(corm_strdup_fn)  g_strdup_fn = strdup;
 
 void
-corm_snapshot_global_allocators(corm_malloc_fn*  malloc_fn,
-                                corm_realloc_fn* realloc_fn,
-                                corm_free_fn*    free_fn,
-                                corm_strdup_fn*  strdup_fn)
+corm_db_snapshot_allocators(corm_t* db)
 {
-    if (malloc_fn) {
-        *malloc_fn = atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
+    if (!db) {
+        return;
     }
-    if (realloc_fn) {
-        *realloc_fn = atomic_load_explicit(&g_realloc_fn, memory_order_acquire);
-    }
-    if (free_fn) {
-        *free_fn = atomic_load_explicit(&g_free_fn, memory_order_acquire);
-    }
-    if (strdup_fn) {
-        *strdup_fn = atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
-    }
+    atomic_store_explicit(&db->malloc_fn,
+                          atomic_load_explicit(&g_malloc_fn, memory_order_acquire),
+                          memory_order_release);
+    atomic_store_explicit(&db->realloc_fn,
+                          atomic_load_explicit(&g_realloc_fn, memory_order_acquire),
+                          memory_order_release);
+    atomic_store_explicit(
+        &db->free_fn, atomic_load_explicit(&g_free_fn, memory_order_acquire), memory_order_release);
+    atomic_store_explicit(&db->strdup_fn,
+                          atomic_load_explicit(&g_strdup_fn, memory_order_acquire),
+                          memory_order_release);
 }
 
 void
@@ -101,42 +99,35 @@ corm_calloc(size_t num, size_t size)
 
 /* ── Per-connection (ctx) allocator routing ──
  *
- * The four per-connection hooks are written under backend_lock by
- * corm_set_connection_allocator (and snapshotted at open time), so they are
- * read back under the same lock — the same pattern as corm_record_op_result.
- * A NULL ctx (or NULL hook, which cannot happen after open) falls back to the
- * global atomic hook, so a NULL ctx is byte-for-byte today's behavior. */
+ * The four per-connection hooks are _Atomic fields on struct corm, written
+ * lock-free by corm_set_connection_allocator (after a global-atomic snapshot)
+ * and corm_db_snapshot_allocators (at open time). Reading them is therefore
+ * lock-free too — the allocation hot path must not pay a mutex per call.
+ * A NULL ctx, or a NULL hook (impossible after open), falls back to the
+ * global atomic hook, so NULL ctx is byte-for-byte the pre-T3 behavior. */
 
 void*
 corm_ctx_alloc(corm_t* ctx, size_t size)
 {
-    corm_malloc_fn fn = NULL;
     if (ctx) {
-        pthread_mutex_lock(&ctx->backend_lock);
-        fn = ctx->malloc_fn;
-        pthread_mutex_unlock(&ctx->backend_lock);
+        corm_malloc_fn fn = atomic_load_explicit(&ctx->malloc_fn, memory_order_acquire);
+        if (fn) {
+            return fn(size);
+        }
     }
-    if (fn) {
-        return fn(size);
-    }
-    corm_malloc_fn g = atomic_load_explicit(&g_malloc_fn, memory_order_acquire);
-    return g(size);
+    return corm_malloc(size);
 }
 
 void*
 corm_ctx_realloc(corm_t* ctx, void* ptr, size_t size)
 {
-    corm_realloc_fn fn = NULL;
     if (ctx) {
-        pthread_mutex_lock(&ctx->backend_lock);
-        fn = ctx->realloc_fn;
-        pthread_mutex_unlock(&ctx->backend_lock);
+        corm_realloc_fn fn = atomic_load_explicit(&ctx->realloc_fn, memory_order_acquire);
+        if (fn) {
+            return fn(ptr, size);
+        }
     }
-    if (fn) {
-        return fn(ptr, size);
-    }
-    corm_realloc_fn g = atomic_load_explicit(&g_realloc_fn, memory_order_acquire);
-    return g(ptr, size);
+    return corm_realloc(ptr, size);
 }
 
 void
@@ -145,18 +136,14 @@ corm_ctx_free(corm_t* ctx, void* ptr)
     if (!ptr) {
         return;
     }
-    corm_free_fn fn = NULL;
     if (ctx) {
-        pthread_mutex_lock(&ctx->backend_lock);
-        fn = ctx->free_fn;
-        pthread_mutex_unlock(&ctx->backend_lock);
+        corm_free_fn fn = atomic_load_explicit(&ctx->free_fn, memory_order_acquire);
+        if (fn) {
+            fn(ptr);
+            return;
+        }
     }
-    if (fn) {
-        fn(ptr);
-        return;
-    }
-    corm_free_fn g = atomic_load_explicit(&g_free_fn, memory_order_acquire);
-    g(ptr);
+    corm_free(ptr);
 }
 
 char*
@@ -165,17 +152,13 @@ corm_ctx_strdup(corm_t* ctx, const char* s)
     if (!s) {
         return NULL;
     }
-    corm_strdup_fn fn = NULL;
     if (ctx) {
-        pthread_mutex_lock(&ctx->backend_lock);
-        fn = ctx->strdup_fn;
-        pthread_mutex_unlock(&ctx->backend_lock);
+        corm_strdup_fn fn = atomic_load_explicit(&ctx->strdup_fn, memory_order_acquire);
+        if (fn) {
+            return fn(s);
+        }
     }
-    if (fn) {
-        return fn(s);
-    }
-    corm_strdup_fn g = atomic_load_explicit(&g_strdup_fn, memory_order_acquire);
-    return g(s);
+    return corm_strdup(s);
 }
 
 void*

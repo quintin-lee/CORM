@@ -227,17 +227,24 @@ corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_
 
 /** Set custom memory allocator hooks for a specific connection.
  *
- *  CORM-layer allocations that belong to this connection (query builders,
- *  result-set payloads, error strings) are routed through these hooks.
- *  Driver-internal allocations made by the backend's own library are not
- *  affected. Call before running queries so the hooks apply from the start;
- *  memory already allocated with a previous hook is released through that
- *  hook, so switching allocators mid-flight requires the old allocator to
- *  stay callable until the connection is closed.
+ *  CORM-layer allocations owned by this connection are routed through these
+ *  hooks: the error strings (err_msg/err_sql), query-builder state (bound
+ *  params, CTE snapshots, select/order/set item arrays), batch parameter
+ *  arrays, and the payload of result sets created by CORM itself (preloaded
+ *  relation sub-results). Everything else stays on the process-wide
+ *  allocator: SQL text buffers (corm_strbuf_*), the expression tree, the
+ *  model registry, pool/cache bookkeeping, and driver-internal allocations
+ *  — including result containers, column names and row values filled in by
+ *  the backend's own query implementation.
  *
- *  Passing NULL for a callback falls back to the corresponding global hook
- *  (corm_set_allocator()). The callback fields are read and written under
- *  backend_lock, so the call itself is thread-safe. */
+ *  Each block is freed through the connection's current hooks, so switching
+ *  allocators while allocations are outstanding requires both allocators to
+ *  stay callable until the connection is closed (a realloc through the new
+ *  hook may move memory the old hook allocated).
+ *
+ *  Passing NULL for a callback keeps the corresponding global hook
+ *  (corm_set_allocator()). Hook updates are atomic, so reads on the
+ *  allocation path stay lock-free; the call itself is thread-safe. */
 extern void corm_set_connection_allocator(corm_t*         db,
                                           corm_malloc_fn  malloc_fn,
                                           corm_realloc_fn realloc_fn,

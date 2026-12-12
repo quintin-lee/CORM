@@ -366,9 +366,7 @@ static corm_err_t
 format_ver_key_prefix(const char* prefix, const char* table_name, char* buf, size_t bufsz)
 {
     char tbl_hex[65];
-    if (!corm_cache_hash_table_sha256(table_name, tbl_hex)) {
-        return CORM_ERR_BOUNDS;
-    }
+    corm_cache_hash_table_sha256(table_name, tbl_hex);
     int n = snprintf(buf, bufsz, "%s:ver:%s", prefix, tbl_hex);
     if (n < 0 || (size_t)n >= bufsz) {
         return CORM_ERR_BOUNDS;
@@ -422,9 +420,7 @@ build_query_cache_key_with(const corm_t*       db,
 {
     const char* eff_table = corm_query_effective_table(q);
     char        tbl_hex[65];
-    if (!corm_cache_hash_table_sha256(eff_table, tbl_hex)) {
-        return CORM_ERR_BOUNDS;
-    }
+    corm_cache_hash_table_sha256(eff_table, tbl_hex);
 
     char ver_str[32] = "0";
     if (ver_override && ver_override[0]) {

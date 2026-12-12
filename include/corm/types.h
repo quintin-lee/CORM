@@ -18,7 +18,7 @@ extern "C" {
 
 /** ABI version number. Increment when struct layouts or vtable signatures
  * change in a way that breaks binary compatibility. */
-#define CORM_ABI_VERSION 2
+#define CORM_ABI_VERSION 3
 
 /* ── Error codes ──
  *

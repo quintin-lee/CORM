@@ -283,7 +283,9 @@ static corm_backend_t mock_structured_backend = {
 static void
 test_dsn_and_abi(void)
 {
-    assert(CORM_ABI_VERSION == 2);
+    /* ABI 3: struct corm_result gained the internal _alloc_ctx owner field
+     * (per-connection allocator routing) — see CHANGELOG.md [Unreleased]. */
+    assert(CORM_ABI_VERSION == 3);
 
     corm_backend_type_t bt;
     const char*         body = NULL;

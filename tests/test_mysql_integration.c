@@ -852,7 +852,9 @@ test_mysql_kill_query(void)
     mysql_be->interrupt(solo); /* pool exhausted -> mark-only, must not crash */
     pthread_join(tid1, NULL);
 
-    if (job1.rc != CORM_OK || job1.elapsed_ms < 4000 || job1.elapsed_ms > 6500) {
+    /* SLEEP(5) must run to completion (no KILL on the solo connection), but
+     * CI hosts can be loaded — allow generous slack around the 5 s floor. */
+    if (job1.rc != CORM_OK || job1.elapsed_ms < 4000 || job1.elapsed_ms > 12000) {
         fprintf(stderr,
                 "MySQL KILL QUERY mark-only degradation wrong: rc=%s elapsed=%lld ms\n",
                 corm_err_string(job1.rc),

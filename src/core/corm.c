@@ -500,7 +500,7 @@ corm_open_init_fields(corm_t* db, const char* dsn, corm_config_t config)
     db->config = config;
     db->abi_version = CORM_ABI_VERSION;
     db->last_err = CORM_OK;
-    corm_snapshot_global_allocators(&db->malloc_fn, &db->realloc_fn, &db->free_fn, &db->strdup_fn);
+    corm_db_snapshot_allocators(db);
     corm_sha256_bytes(dsn, strlen(dsn), db->dsn_hash);
 }
 
@@ -997,12 +997,23 @@ corm_set_connection_allocator(corm_t*         db,
     if (!db) {
         return;
     }
+    /* Snapshot first so NULL arguments keep the current global defaults,
+     * then override per-hook. Stores are atomic; the lock only keeps the
+     * four updates grouped against concurrent readers. */
     pthread_mutex_lock(&db->backend_lock);
-    corm_snapshot_global_allocators(&db->malloc_fn, &db->realloc_fn, &db->free_fn, &db->strdup_fn);
-    db->malloc_fn = malloc_fn ? malloc_fn : db->malloc_fn;
-    db->realloc_fn = realloc_fn ? realloc_fn : db->realloc_fn;
-    db->free_fn = free_fn ? free_fn : db->free_fn;
-    db->strdup_fn = strdup_fn ? strdup_fn : db->strdup_fn;
+    corm_db_snapshot_allocators(db);
+    if (malloc_fn) {
+        atomic_store_explicit(&db->malloc_fn, malloc_fn, memory_order_release);
+    }
+    if (realloc_fn) {
+        atomic_store_explicit(&db->realloc_fn, realloc_fn, memory_order_release);
+    }
+    if (free_fn) {
+        atomic_store_explicit(&db->free_fn, free_fn, memory_order_release);
+    }
+    if (strdup_fn) {
+        atomic_store_explicit(&db->strdup_fn, strdup_fn, memory_order_release);
+    }
     pthread_mutex_unlock(&db->backend_lock);
 }
 

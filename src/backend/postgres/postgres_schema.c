@@ -8,7 +8,12 @@
 
 #include "postgres_internal.h"
 
-typedef int corm_postgres_schema_tu_guard_t;
+/* Every declaration below is behind #ifdef CORM_HAVE_POSTGRES, so this TU is empty
+ * when the driver is disabled; the assertion keeps it a valid C11
+ * translation unit without emitting a symbol. */
+#if !defined(CORM_HAVE_POSTGRES)
+_Static_assert(1, "postgres_schema has no symbols without CORM_HAVE_POSTGRES");
+#endif
 
 #ifdef CORM_HAVE_POSTGRES
 

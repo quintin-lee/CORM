@@ -116,6 +116,7 @@ preload_coerce_key(const corm_value_t* src, corm_field_type_t target_type, corm_
 /* Copy matching child rows into parent row's `sub` result set using key coercion. */
 static bool
 preload_copy_sub_rows(corm_result_t*        sub,
+                      corm_t*               ctx,
                       corm_result_t* const* chunks,
                       int                   num_chunks,
                       const int*            match_cols,
@@ -144,7 +145,7 @@ preload_copy_sub_rows(corm_result_t*        sub,
             }
             for (int j = 0; j < batch->column_count; j++) {
                 sub->rows[dst][j] = batch->rows[b][j];
-                if (!corm_param_deep_copy(&sub->rows[dst][j])) {
+                if (!corm_param_deep_copy_ctx(ctx, &sub->rows[dst][j])) {
                     *out_err = CORM_ERR_NOMEM;
                     return false;
                 }
@@ -477,11 +478,10 @@ preload_distribute_rows(corm_t*           db,
             continue;
         }
 
-        corm_result_t* sub = corm_result_new(chunks[0]->column_count, match_count);
+        corm_result_t* sub = corm_result_new_ctx(db, chunks[0]->column_count, match_count);
         if (!sub) {
             return CORM_ERR_NOMEM;
         }
-        corm_result_set_owner(sub, db);
         for (int j = 0; j < chunks[0]->column_count; j++) {
             const char* cname = chunks[0]->column_names[j] ? chunks[0]->column_names[j] : "";
             sub->column_names[j] = corm_ctx_strdup(sub->_alloc_ctx, cname);
@@ -494,7 +494,7 @@ preload_distribute_rows(corm_t*           db,
 
         corm_err_t copy_err = CORM_OK;
         if (!preload_copy_sub_rows(
-                sub, chunks, num_chunks, match_cols, target_type, &src_coerced, &copy_err)) {
+                sub, db, chunks, num_chunks, match_cols, target_type, &src_coerced, &copy_err)) {
             corm_result_release(sub);
             return copy_err;
         }
@@ -599,12 +599,13 @@ preload_execute_single(corm_t*          db,
         *out_target = target;
     }
 
+    /* The parent result keeps whatever _alloc_ctx it was created with
+     * (NULL for backend-created results): its slot arrays are allocated and
+     * released through that same field, so attaching an owner after the fact
+     * would pair custom-hook frees with global allocations. */
     corm_result_t** slot_rows = NULL;
     bool            existed = false;
-    if (result->_alloc_ctx == NULL && db) {
-        corm_result_set_owner(result, db);
-    }
-    corm_err_t slot_err = preload_find_or_add_slot(result, rel_name, &slot_rows, &existed);
+    corm_err_t      slot_err = preload_find_or_add_slot(result, rel_name, &slot_rows, &existed);
     if (slot_err != CORM_OK) {
         return slot_err;
     }

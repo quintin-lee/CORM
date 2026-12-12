@@ -10,7 +10,12 @@
 
 #include "mysql_internal.h"
 
-typedef int corm_mysql_ddl_tu_guard_t;
+/* Every declaration below is behind #ifdef CORM_HAVE_MYSQL, so this TU is empty
+ * when the driver is disabled; the assertion keeps it a valid C11
+ * translation unit without emitting a symbol. */
+#if !defined(CORM_HAVE_MYSQL)
+_Static_assert(1, "mysql_ddl has no symbols without CORM_HAVE_MYSQL");
+#endif
 
 #ifdef CORM_HAVE_MYSQL
 

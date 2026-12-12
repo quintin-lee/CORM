@@ -811,7 +811,7 @@ test_prod15_isolation_lru_ver_and_fail_closed(void)
     char p15_ver_key[128];
     {
         char tbl_hex[65];
-        assert(corm_cache_hash_table_sha256("p15_u", tbl_hex));
+        corm_cache_hash_table_sha256("p15_u", tbl_hex);
         assert(snprintf(p15_ver_key, sizeof(p15_ver_key), "p15:ver:%s", tbl_hex) > 0);
     }
     void*  vdata = NULL;
