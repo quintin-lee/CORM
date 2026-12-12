@@ -435,6 +435,50 @@ test_async_prod25_clone_fields_and_structured(void)
     printf("  PASS\n");
 }
 
+static void
+test_async_cte_with_params(void)
+{
+    printf("test_async_cte_with_params\n");
+    corm_t* db = NULL;
+    setup_test_db(&db);
+
+    corm_query_t* sub1 = corm_query_new(db, &test_user_model);
+    corm_query_where(sub1, "age >= ? AND name != ?");
+    corm_query_bind(sub1, (corm_value_t){.type = CORM_INT, .v.i = 25});
+    corm_query_bind(sub1, (corm_value_t){.type = CORM_STRING, .v.s = "Nobody"});
+
+    corm_query_t* sub2 = corm_query_new(db, &test_user_model);
+    corm_query_table(sub2, "cte1");
+    corm_query_where(sub2, "age <= ?");
+    corm_query_bind(sub2, (corm_value_t){.type = CORM_INT, .v.i = 30});
+
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_query_with(q, "cte1", sub1);
+    corm_query_with(q, "cte2", sub2);
+    corm_query_free(sub1);
+    corm_query_free(sub2);
+    corm_query_table(q, "cte2");
+    corm_query_where_expr(q, corm_expr_eq(corm_expr_column("name"), corm_expr_text("Alice")));
+
+    corm_future_t* f = NULL;
+    assert(corm_query_async(q, &f) == CORM_OK);
+    corm_query_free(q);
+
+    corm_future_wait(f);
+    assert(corm_future_get_error(f) == CORM_OK);
+
+    const corm_result_t* r = corm_future_get_result(f);
+    assert(r != NULL);
+    assert(r->row_count == 1);
+    assert(strcmp(corm_result_string((corm_result_t*)r, 0, 1), "Alice") == 0);
+
+    corm_result_release((corm_result_t*)r);
+    corm_future_free(f);
+    corm_close(db);
+    printf("  PASS\n");
+}
+
 int
 main(void)
 {
@@ -451,7 +495,8 @@ main(void)
     test_async_sec23_hardening();
     test_async_sec38_build_fail_params_sync();
     test_async_prod25_clone_fields_and_structured();
+    test_async_cte_with_params();
 
-    printf("\n=== Results: 10 passed, 0 failed ===\n");
+    printf("\n=== Results: 11 passed, 0 failed ===\n");
     return 0;
 }

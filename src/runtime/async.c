@@ -139,6 +139,45 @@ async_exec_structured(corm_query_t*   q,
 }
 
 static corm_err_t
+async_merge_cte_params(const corm_query_t* q,
+                       corm_value_t**      out_merged,
+                       corm_value_t**      out_params,
+                       int*                out_count)
+{
+    *out_merged = NULL;
+    *out_params = q->params;
+    *out_count = q->param_count;
+    if (q->cte_count <= 0) {
+        return CORM_OK;
+    }
+    int cte_total = 0;
+    for (int i = 0; i < q->cte_count; i++) {
+        cte_total += q->ctes[i].param_count;
+    }
+    if (cte_total <= 0) {
+        return CORM_OK;
+    }
+    corm_value_t* merged =
+        (corm_value_t*)corm_malloc((size_t)(cte_total + q->param_count) * sizeof(corm_value_t));
+    if (!merged) {
+        return CORM_ERR_NOMEM;
+    }
+    int pos = 0;
+    for (int i = 0; i < q->cte_count; i++) {
+        for (int j = 0; j < q->ctes[i].param_count; j++) {
+            merged[pos++] = q->ctes[i].params[j];
+        }
+    }
+    for (int i = 0; i < q->param_count; i++) {
+        merged[pos++] = q->params[i];
+    }
+    *out_merged = merged;
+    *out_params = merged;
+    *out_count = pos;
+    return CORM_OK;
+}
+
+static corm_err_t
 async_exec_sql(corm_future_t*  f,
                corm_query_t*   q,
                corm_backend_t* bt,
@@ -166,9 +205,18 @@ async_exec_sql(corm_future_t*  f,
             corm_strbuf_free(&sql);
             return CORM_ERR_UNSUPPORTED;
         }
+        corm_value_t* all_params = q->params;
+        int           all_count = q->param_count;
+        corm_value_t* merged = NULL;
+        err = async_merge_cte_params(q, &merged, &all_params, &all_count);
+        if (err != CORM_OK) {
+            corm_strbuf_free(&sql);
+            return err;
+        }
         pthread_mutex_lock(&q->db->backend_lock);
-        err = bt->query(q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, out_res);
+        err = bt->query(q->db, corm_strbuf_cstr(&sql), all_params, all_count, out_res);
         pthread_mutex_unlock(&q->db->backend_lock);
+        corm_free(merged);
     } else {
         pthread_mutex_lock(&q->db->backend_lock);
         int got_affected = 0;
@@ -276,7 +324,7 @@ async_free_query_copy(corm_query_t* qc)
     }
     corm_free(qc->select_fields);
 
-    corm_strbuf_t* sbs[10] = {
+    corm_strbuf_t* sbs[12] = {
         &qc->select_cols,
         &qc->where,
         &qc->order,
@@ -287,8 +335,10 @@ async_free_query_copy(corm_query_t* qc)
         &qc->conflict_cols,
         &qc->conflict_action,
         &qc->returning,
+        &qc->last_build_sql,
+        &qc->last_exec_sql,
     };
-    strbuf_free_all(sbs, 10);
+    strbuf_free_all(sbs, 12);
     corm_expr_free(qc->expr_where);
     free_params(qc->params, qc->param_count);
     for (int i = 0; i < qc->cte_count; i++) {
@@ -361,6 +411,46 @@ async_clone_structured_fields(corm_query_t* dst, const corm_query_t* src)
 }
 
 static corm_err_t
+async_clone_ctes(corm_query_t* dst, const corm_query_t* src)
+{
+    if (src->cte_count <= 0 || !src->ctes) {
+        return CORM_OK;
+    }
+    dst->ctes = (corm_cte_entry_t*)corm_calloc((size_t)src->cte_count, sizeof(corm_cte_entry_t));
+    if (!dst->ctes) {
+        return CORM_ERR_NOMEM;
+    }
+    dst->cte_cap = src->cte_count;
+    for (int i = 0; i < src->cte_count; i++) {
+        char* name = src->ctes[i].name ? corm_strdup(src->ctes[i].name) : NULL;
+        if (src->ctes[i].name && !name) {
+            return CORM_ERR_NOMEM;
+        }
+        char* sql = src->ctes[i].sql ? corm_strdup(src->ctes[i].sql) : NULL;
+        if (src->ctes[i].sql && !sql) {
+            corm_free(name);
+            return CORM_ERR_NOMEM;
+        }
+        corm_value_t* params = NULL;
+        int           pcount = 0;
+        corm_err_t    perr =
+            clone_params(src->ctes[i].params, src->ctes[i].param_count, &params, &pcount);
+        if (perr != CORM_OK) {
+            corm_free(sql);
+            corm_free(name);
+            return perr;
+        }
+        dst->ctes[i].name = name;
+        dst->ctes[i].sql = sql;
+        dst->ctes[i].params = params;
+        dst->ctes[i].param_count = pcount;
+        dst->ctes[i].recursive = src->ctes[i].recursive;
+        dst->cte_count++;
+    }
+    return CORM_OK;
+}
+
+static corm_err_t
 async_clone_query(corm_future_t* f, const corm_query_t* src)
 {
     corm_query_t* qc = (struct corm_query*)corm_malloc(sizeof(struct corm_query));
@@ -383,42 +473,15 @@ async_clone_query(corm_future_t* f, const corm_query_t* src)
     memcpy(qc->preload_rel, src->preload_rel, sizeof(qc->preload_rel));
 
     /* Deep-copy CTE entries */
-    if (src->cte_count > 0) {
-        qc->ctes = (corm_cte_entry_t*)corm_calloc((size_t)src->cte_count, sizeof(corm_cte_entry_t));
-        if (!qc->ctes) {
-            corm_free(qc);
-            return CORM_ERR_NOMEM;
-        }
-        qc->cte_cap = src->cte_count;
-        for (int i = 0; i < src->cte_count; i++) {
-            qc->ctes[i].name = corm_strdup(src->ctes[i].name);
-            qc->ctes[i].sql = corm_strdup(src->ctes[i].sql);
-            qc->ctes[i].recursive = src->ctes[i].recursive;
-            qc->ctes[i].param_count = src->ctes[i].param_count;
-            qc->ctes[i].params = NULL;
-            if (src->ctes[i].param_count > 0) {
-                qc->ctes[i].params = (corm_value_t*)corm_calloc((size_t)src->ctes[i].param_count,
-                                                                sizeof(corm_value_t));
-            }
-            if (!qc->ctes[i].name || !qc->ctes[i].sql ||
-                (src->ctes[i].param_count > 0 && !qc->ctes[i].params)) {
-                async_free_query_copy(qc);
-                return CORM_ERR_NOMEM;
-            }
-            for (int j = 0; j < src->ctes[i].param_count; j++) {
-                qc->ctes[i].params[j] = src->ctes[i].params[j];
-                if (!corm_param_deep_copy(&qc->ctes[i].params[j])) {
-                    async_free_query_copy(qc);
-                    return CORM_ERR_NOMEM;
-                }
-            }
-            qc->cte_count++;
-        }
+    corm_err_t cte_err = async_clone_ctes(qc, src);
+    if (cte_err != CORM_OK) {
+        async_free_query_copy(qc);
+        return cte_err;
     }
 
     qc->expr_where = corm_expr_clone(src->expr_where);
     if (src->expr_where && !qc->expr_where) {
-        corm_free(qc);
+        async_free_query_copy(qc);
         return CORM_ERR_NOMEM;
     }
 
@@ -682,37 +745,17 @@ corm_future_free(corm_future_t* future)
         corm_result_release(future->result);
         future->result = NULL;
     }
-    free_params(future->params_copy, future->param_count);
-    corm_strbuf_t* sbs[] = {
-        &future->query_copy->select_cols,
-        &future->query_copy->where,
-        &future->query_copy->order,
-        &future->query_copy->group,
-        &future->query_copy->having,
-        &future->query_copy->joins,
-        &future->query_copy->set_clause,
-        &future->query_copy->conflict_cols,
-        &future->query_copy->conflict_action,
-        &future->query_copy->returning,
-        &future->query_copy->last_build_sql,
-    };
-    strbuf_free_all(sbs, 11);
-    for (int i = 0; i < future->query_copy->set_count; i++) {
-        corm_free(future->query_copy->set_items[i].field);
-        corm_param_free(&future->query_copy->set_items[i].value);
+    if (future->query_copy) {
+        async_free_query_copy(future->query_copy);
+        future->query_copy = NULL;
+        future->params_copy = NULL;
+        future->param_count = 0;
+    } else {
+        free_params(future->params_copy, future->param_count);
+        future->params_copy = NULL;
+        future->param_count = 0;
     }
-    corm_free(future->query_copy->set_items);
-    for (int i = 0; i < future->query_copy->order_count; i++) {
-        corm_free(future->query_copy->order_items[i].field);
-    }
-    corm_free(future->query_copy->order_items);
-    for (int i = 0; i < future->query_copy->select_field_count; i++) {
-        corm_free(future->query_copy->select_fields[i]);
-    }
-    corm_free(future->query_copy->select_fields);
-    corm_expr_free(future->query_copy->expr_where);
     pthread_mutex_destroy(&future->lock);
     pthread_cond_destroy(&future->cond);
-    corm_free(future->query_copy);
     corm_free(future);
 }

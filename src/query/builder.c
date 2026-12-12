@@ -389,8 +389,11 @@ build_select_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
                 corm_strbuf_free(&cte_sql);
                 return cerr;
             }
-            SQL_TRY(corm_strbuf_append(sql, corm_strbuf_cstr(&cte_sql)));
+            cerr = corm_strbuf_append(sql, corm_strbuf_cstr(&cte_sql));
             corm_strbuf_free(&cte_sql);
+            if (cerr != CORM_OK) {
+                return cerr;
+            }
             SQL_TRY(corm_strbuf_append(sql, ")"));
         }
         SQL_TRY(corm_strbuf_append(sql, " "));

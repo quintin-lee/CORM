@@ -13,9 +13,11 @@
 #include "corm/cache.h"
 #include "corm/corm_pub.h"
 #include "corm/expr.h"
+#include "corm/future.h"
 #include "corm/pool.h"
 
 #include <assert.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -24,26 +26,30 @@
 
 /* ── Deterministic failing allocator ── */
 
-static int     g_fail_countdown = -1; /* -1 = disabled, >0 = fail when hitting 0 */
-static bool    g_oom_triggered = false;
-static int64_t g_live_allocs = 0;
+static pthread_mutex_t g_oom_mu = PTHREAD_MUTEX_INITIALIZER;
+static int             g_fail_countdown = -1; /* -1 = disabled, >0 = fail when hitting 0 */
+static bool            g_oom_triggered = false;
+static int64_t         g_live_allocs = 0;
 
 static bool
 oom_should_fail(void)
 {
-    if (g_fail_countdown < 0) {
-        return false;
+    pthread_mutex_lock(&g_oom_mu);
+    bool fail = false;
+    if (g_fail_countdown >= 0) {
+        if (g_fail_countdown == 0) {
+            g_oom_triggered = true;
+            fail = true;
+        } else {
+            g_fail_countdown--;
+            if (g_fail_countdown == 0) {
+                g_oom_triggered = true;
+                fail = true;
+            }
+        }
     }
-    if (g_fail_countdown == 0) {
-        g_oom_triggered = true;
-        return true;
-    }
-    g_fail_countdown--;
-    if (g_fail_countdown == 0) {
-        g_oom_triggered = true;
-        return true;
-    }
-    return false;
+    pthread_mutex_unlock(&g_oom_mu);
+    return fail;
 }
 
 static void*
@@ -54,7 +60,9 @@ oom_malloc(size_t sz)
     }
     void* p = malloc(sz);
     if (p) {
+        pthread_mutex_lock(&g_oom_mu);
         g_live_allocs++;
+        pthread_mutex_unlock(&g_oom_mu);
     }
     return p;
 }
@@ -70,7 +78,9 @@ oom_realloc(void* ptr, size_t sz)
     }
     if (sz == 0) {
         free(ptr);
+        pthread_mutex_lock(&g_oom_mu);
         g_live_allocs--;
+        pthread_mutex_unlock(&g_oom_mu);
         return NULL;
     }
     return realloc(ptr, sz);
@@ -80,7 +90,9 @@ static void
 oom_free(void* ptr)
 {
     if (ptr) {
+        pthread_mutex_lock(&g_oom_mu);
         g_live_allocs--;
+        pthread_mutex_unlock(&g_oom_mu);
         free(ptr);
     }
 }
@@ -98,7 +110,9 @@ oom_strdup(const char* s)
     char*  dup = (char*)malloc(len);
     if (dup) {
         memcpy(dup, s, len);
+        pthread_mutex_lock(&g_oom_mu);
         g_live_allocs++;
+        pthread_mutex_unlock(&g_oom_mu);
     }
     return dup;
 }
@@ -106,14 +120,18 @@ oom_strdup(const char* s)
 static void
 oom_arm(int fail_at)
 {
+    pthread_mutex_lock(&g_oom_mu);
     g_fail_countdown = fail_at;
     g_oom_triggered = false;
+    pthread_mutex_unlock(&g_oom_mu);
 }
 
 static void
 oom_disarm(void)
 {
+    pthread_mutex_lock(&g_oom_mu);
     g_fail_countdown = -1;
+    pthread_mutex_unlock(&g_oom_mu);
 }
 
 /* ── Test model ── */
@@ -147,20 +165,26 @@ run_oom_sweep(const char* name, oom_scenario_fn fn, void* ctx, int max_points)
 {
     int tested = 0;
     for (int fail_at = 1; fail_at <= max_points; fail_at++) {
+        pthread_mutex_lock(&g_oom_mu);
         int64_t before = g_live_allocs;
+        pthread_mutex_unlock(&g_oom_mu);
         oom_arm(fail_at);
         fn(ctx);
         oom_disarm();
-        if (g_live_allocs != before) {
+        pthread_mutex_lock(&g_oom_mu);
+        int64_t after = g_live_allocs;
+        bool    triggered = g_oom_triggered;
+        pthread_mutex_unlock(&g_oom_mu);
+        if (after != before) {
             fprintf(stderr,
                     "  FAIL [%s] fail_at=%d leaked %lld alloc(s)!\n",
                     name,
                     fail_at,
-                    (long long)(g_live_allocs - before));
-            assert(g_live_allocs == before);
+                    (long long)(after - before));
+            assert(after == before);
         }
         tested++;
-        if (!g_oom_triggered) {
+        if (!triggered) {
             break;
         }
     }
@@ -348,6 +372,18 @@ scenario_migrator(void* ctx)
     corm_migrator_free(m);
 }
 
+/* ── Scenario 8: Async query + CTE clone/exec ── */
+
+static void
+scenario_async_cte_oom(void* ctx)
+{
+    corm_query_t*  q = (corm_query_t*)ctx;
+    corm_future_t* f = NULL;
+    if (corm_query_async(q, &f) == CORM_OK && f) {
+        corm_future_free(f);
+    }
+}
+
 int
 main(void)
 {
@@ -410,6 +446,34 @@ main(void)
 
     /* 7. Migrator */
     run_oom_sweep("migrator create/add/up/down", scenario_migrator, db, 256);
+
+    /* 8. Async query + CTE */
+    corm_query_t* cte1 = corm_query_new(db, &g_user_model);
+    assert(cte1 != NULL);
+    corm_query_where(cte1, "age >= ? AND name != ?");
+    corm_query_bind(cte1, (corm_value_t){.type = CORM_INT, .v.i = 18});
+    corm_query_bind(cte1, (corm_value_t){.type = CORM_STRING, .v.s = "nobody"});
+
+    corm_query_t* cte2 = corm_query_new(db, &g_user_model);
+    assert(cte2 != NULL);
+    corm_query_table(cte2, "c1");
+    corm_query_where(cte2, "age <= ?");
+    corm_query_bind(cte2, (corm_value_t){.type = CORM_INT, .v.i = 99});
+
+    corm_query_t* async_q = corm_query_new(db, &g_user_model);
+    assert(async_q != NULL);
+    corm_query_with(async_q, "c1", cte1);
+    corm_query_with(async_q, "c2", cte2);
+    corm_query_free(cte1);
+    corm_query_free(cte2);
+    corm_query_table(async_q, "c2");
+    corm_query_select(async_q, "id, name");
+    corm_query_order(async_q, "id ASC");
+    corm_query_where_expr(async_q,
+                          corm_expr_eq(corm_expr_column("name"), corm_expr_text("oom_alice")));
+
+    run_oom_sweep("async query + CTE clone/exec", scenario_async_cte_oom, async_q, 256);
+    corm_query_free(async_q);
 
     corm_free(wire);
     corm_result_release(sample);
