@@ -808,16 +808,22 @@ test_prod15_isolation_lru_ver_and_fail_closed(void)
 
     /* 3. Memory cache LRU eviction must NOT evict table version counter */
     assert(corm_cache_invalidate_table(db1, "p15_u") == CORM_OK);
+    char p15_ver_key[128];
+    {
+        char tbl_hex[65];
+        assert(corm_cache_hash_table_sha256("p15_u", tbl_hex));
+        assert(snprintf(p15_ver_key, sizeof(p15_ver_key), "p15:ver:%s", tbl_hex) > 0);
+    }
     void*  vdata = NULL;
     size_t vlen = 0;
-    assert(corm_cache_get(cache, "p15:ver:p15_u", &vdata, &vlen) == CORM_OK);
+    assert(corm_cache_get(cache, p15_ver_key, &vdata, &vlen) == CORM_OK);
     corm_free(vdata);
     for (int i = 0; i < 16; i++) {
         char k[32];
         snprintf(k, sizeof(k), "lru_flood_%d", i);
         assert(corm_cache_set(cache, k, "payload", 7, 0) == CORM_OK);
     }
-    assert(corm_cache_get(cache, "p15:ver:p15_u", &vdata, &vlen) == CORM_OK);
+    assert(corm_cache_get(cache, p15_ver_key, &vdata, &vlen) == CORM_OK);
     assert(vlen == 1 && ((char*)vdata)[0] == '1');
     corm_free(vdata);
 

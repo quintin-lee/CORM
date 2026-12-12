@@ -437,17 +437,17 @@ test_sec15_sha256_cache_key_and_bounds(void)
     corm_result_release(r);
     corm_query_free(q);
 
-    /* Expected format: sec15:q:sec15_tbl:v0:<64-char sha256 hex> */
+    /* Expected format: sec15:q:<64-hex table sha256>:v0:<64-char query sha256> */
     const char* last_colon = strrchr(cap.last_key, ':');
     assert(last_colon != NULL);
     assert(strlen(last_colon + 1) == 64);
 
-    /* Overlong table name must fail closed with CORM_ERR_BOUNDS instead of
-   * truncating hash */
+    /* Overlong table names now invalidate fine: cache keys carry the SHA-256
+     * of the table name, so the key stays fixed-length regardless of name length */
     char long_tbl[300];
     memset(long_tbl, 't', sizeof(long_tbl) - 1);
     long_tbl[sizeof(long_tbl) - 1] = '\0';
-    assert(corm_cache_invalidate_table(db, long_tbl) == CORM_ERR_BOUNDS);
+    assert(corm_cache_invalidate_table(db, long_tbl) == CORM_OK);
 
     corm_detach_cache(db);
     corm_close(db);

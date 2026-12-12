@@ -734,3 +734,18 @@ corm_cache_hash_query_sha256(const corm_t* db, const corm_query_t* q, char out_h
     out_hex[64] = '\0';
     return true;
 }
+
+/* SHA-256 of a (possibly unbounded) table name, as 64 lowercase hex chars.
+ * NULL and empty names both hash the empty string; the function cannot fail. */
+bool
+corm_cache_hash_table_sha256(const char* table, char out_hex[65])
+{
+    uint8_t digest[32];
+    corm_sha256_bytes(table ? table : "", table ? strlen(table) : 0, digest);
+    for (int i = 0; i < 32; i++) {
+        out_hex[i * 2] = k_hex_digits[(digest[i] >> 4) & 0xF];
+        out_hex[i * 2 + 1] = k_hex_digits[digest[i] & 0xF];
+    }
+    out_hex[64] = '\0';
+    return true;
+}

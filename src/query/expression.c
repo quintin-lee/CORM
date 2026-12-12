@@ -956,7 +956,7 @@ expr_clone_unop(corm_expr_t* dst, const corm_expr_t* src, int depth)
 }
 
 static bool
-expr_clone_subq(corm_expr_t* dst, const corm_expr_t* src, int depth)
+expr_clone_subq(corm_expr_t* dst, const corm_expr_t* src)
 {
     dst->data.subq.type = src->type;
     dst->data.subq.recursive = src->data.subq.recursive;
@@ -1026,7 +1026,7 @@ expr_clone_depth(const corm_expr_t* src, int depth)
         break;
     case CORM_EXPR_SUBQUERY:
     case CORM_EXPR_EXISTS:
-        if (!expr_clone_subq(dst, src, depth)) {
+        if (!expr_clone_subq(dst, src)) {
             return NULL;
         }
         break;

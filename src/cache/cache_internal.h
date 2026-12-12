@@ -18,5 +18,6 @@ bool    corm_cache_consttime_str_eq(const char* a, const char* b);
 bool       corm_cache_result_encode(const corm_result_t* res, uint8_t** out_buf, size_t* out_len);
 corm_err_t corm_cache_result_decode(const uint8_t* data, size_t len, corm_result_t** out);
 bool       corm_cache_hash_query_sha256(const corm_t* db, const corm_query_t* q, char out_hex[65]);
+bool       corm_cache_hash_table_sha256(const char* table, char out_hex[65]);
 
 #endif

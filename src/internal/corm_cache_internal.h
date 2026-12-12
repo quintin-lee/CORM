@@ -18,6 +18,7 @@ typedef struct {
 } corm_cache_dirty_snap_t;
 
 void       corm_sha256_bytes(const void* data, size_t len, uint8_t out[32]);
+bool       corm_cache_hash_table_sha256(const char* table, char out_hex[65]);
 bool       corm_contains_subquery_ci(const char* s);
 corm_err_t corm_cache_query_get(
     corm_t* db, const corm_query_t* q, corm_result_t** out, char* ver_snapshot, size_t ver_sz);

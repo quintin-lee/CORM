@@ -365,7 +365,11 @@ corm_lock_remaining_ms(const corm_lock_token_t* token)
 static corm_err_t
 format_ver_key_prefix(const char* prefix, const char* table_name, char* buf, size_t bufsz)
 {
-    int n = snprintf(buf, bufsz, "%s:ver:%s", prefix, table_name);
+    char tbl_hex[65];
+    if (!corm_cache_hash_table_sha256(table_name, tbl_hex)) {
+        return CORM_ERR_BOUNDS;
+    }
+    int n = snprintf(buf, bufsz, "%s:ver:%s", prefix, tbl_hex);
     if (n < 0 || (size_t)n >= bufsz) {
         return CORM_ERR_BOUNDS;
     }
@@ -416,6 +420,12 @@ build_query_cache_key_with(const corm_t*       db,
                            char*               key_buf,
                            size_t              key_bufsz)
 {
+    const char* eff_table = corm_query_effective_table(q);
+    char        tbl_hex[65];
+    if (!corm_cache_hash_table_sha256(eff_table, tbl_hex)) {
+        return CORM_ERR_BOUNDS;
+    }
+
     char ver_str[32] = "0";
     if (ver_override && ver_override[0]) {
         int vn = snprintf(ver_str, sizeof(ver_str), "%s", ver_override);
@@ -423,8 +433,7 @@ build_query_cache_key_with(const corm_t*       db,
             return CORM_ERR_BOUNDS;
         }
     } else {
-        corm_err_t verr =
-            read_table_version(c, prefix, corm_query_effective_table(q), ver_str, sizeof(ver_str));
+        corm_err_t verr = read_table_version(c, prefix, eff_table, ver_str, sizeof(ver_str));
         if (verr != CORM_OK) {
             return verr;
         }
@@ -441,8 +450,7 @@ build_query_cache_key_with(const corm_t*       db,
     if (!corm_cache_hash_query_sha256(db, q, qhex)) {
         return CORM_ERR_BOUNDS;
     }
-    int n = snprintf(
-        key_buf, key_bufsz, "%s:q:%s:v%s:%s", prefix, corm_query_effective_table(q), ver_str, qhex);
+    int n = snprintf(key_buf, key_bufsz, "%s:q:%s:v%s:%s", prefix, tbl_hex, ver_str, qhex);
     if (n < 0 || (size_t)n >= key_bufsz) {
         return CORM_ERR_BOUNDS;
     }
