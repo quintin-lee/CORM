@@ -222,7 +222,11 @@ test_connection_allocator_api(void)
     corm_t* db = NULL;
     assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
 
+    /* Deprecated no-op API: still exercised to guard ABI/thread-safety. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
     corm_set_connection_allocator(db, my_malloc, my_realloc, my_free, my_strdup);
+#pragma GCC diagnostic pop
 
     assert(corm_exec(db, "CREATE TABLE alloc_conn (id INTEGER)") == CORM_OK);
 

@@ -255,9 +255,9 @@ void corm_result_free_dt_cache(corm_result_t* r);
 /** Append a column name to an index descriptor, setting leading `column` if NULL. */
 corm_err_t corm_index_info_add_column(corm_index_info_t* info, const char* col);
 
-#endif
-
 /* expression.c internals shared with expression_subq.c */
 corm_expr_t* expr_alloc(void);
 void         expr_free_node(struct corm_expr* root);
 bool         expr_value_deep_copy(corm_value_t* dst, const corm_value_t* src);
+
+#endif

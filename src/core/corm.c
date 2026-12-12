@@ -1057,7 +1057,9 @@ corm_check_abi(const corm_t* db)
 }
 
 /** Set custom memory allocator for a specific connection.
- *  If any function is NULL, the corresponding global default is used. */
+ *  Deprecated and not applied: values are stored but never read by any
+ *  allocation path (see corm.h). If any function is NULL, the corresponding
+ *  global default is stored. */
 void
 corm_set_connection_allocator(corm_t*         db,
                               corm_malloc_fn  malloc_fn,

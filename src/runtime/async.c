@@ -105,9 +105,6 @@ async_exec_structured(corm_query_t*   q,
     corm_err_t err = CORM_OK;
     if (bt->find_query && q->op == CORM_OP_SELECT) {
         *handled = true;
-        if (q->preload_rel[0] != '\0' || q->preload_count > 0) {
-            return CORM_ERR_UNSUPPORTED;
-        }
         pthread_mutex_lock(&q->db->backend_lock);
         err = bt->find_query(q->db, q, out_res);
         pthread_mutex_unlock(&q->db->backend_lock);
@@ -543,6 +540,11 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
 {
     if (!query || !out_future || !query->db) {
         return CORM_ERR_NULL;
+    }
+    /* The worker does not run relation preloads. Refuse at submit time on every
+     * backend instead of silently returning rows without their relations. */
+    if (query->preload_rel[0] != '\0' || query->preload_count > 0) {
+        return CORM_ERR_UNSUPPORTED;
     }
 
     /* Refuse overlap with an open transaction before cloning anything:

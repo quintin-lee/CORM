@@ -30,6 +30,13 @@ typedef struct corm_tx corm_tx_t;
 
 /* ── Connection & Transaction API ── */
 
+/** Mark a public API as deprecated (compile-time warning on GCC/Clang). */
+#if defined(__GNUC__) || defined(__clang__)
+#define CORM_DEPRECATED(msg) __attribute__((deprecated(msg)))
+#else
+#define CORM_DEPRECATED(msg)
+#endif
+
 /** Open a database connection.
  *  DSN format: "sqlite3:///path/to/db" or "sqlite3://:memory:". */
 extern corm_err_t corm_open(const char* dsn, corm_t** out);
@@ -227,14 +234,16 @@ corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_
 
 /** Set custom memory allocator hooks for a specific connection.
  *
- *  @note Reserved / currently not applied: this version stores the callbacks
- *  on the connection, but allocation paths still use the process-wide
- *  allocator configured by corm_set_allocator(). Do not rely on
- *  per-connection allocators yet.
+ *  @deprecated Reserved and NOT applied. This version stores the callbacks
+ *  on the connection, but every allocation path still uses the process-wide
+ *  allocator configured by corm_set_allocator(). Use corm_set_allocator()
+ *  instead. The symbol is kept only for ABI compatibility and may be removed
+ *  in a future ABI bump.
  *
  *  Passing NULL for a callback falls back to the corresponding global hook.
  *  The callback fields are updated under backend_lock, so the call itself is
- *  thread-safe. Current allocation paths do not consult these fields. */
+ *  thread-safe. */
+CORM_DEPRECATED("not applied: allocations use corm_set_allocator()")
 extern void corm_set_connection_allocator(corm_t*         db,
                                           corm_malloc_fn  malloc_fn,
                                           corm_realloc_fn realloc_fn,

@@ -479,6 +479,36 @@ test_async_cte_with_params(void)
     printf("  PASS\n");
 }
 
+static void
+test_async_preload_unsupported(void)
+{
+    printf("test_async_preload_unsupported\n");
+    corm_t* db = NULL;
+    setup_test_db(&db);
+
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_query_preload(q, "orders");
+
+    corm_future_t* f = NULL;
+    assert(corm_query_async(q, &f) == CORM_ERR_UNSUPPORTED);
+    assert(f == NULL);
+    pthread_mutex_lock(&db->backend_lock);
+    assert(db->async_inflight == 0);
+    pthread_mutex_unlock(&db->backend_lock);
+    corm_query_free(q);
+
+    q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_query_preload_scoped(q, "orders.items", NULL, NULL);
+    assert(corm_query_async(q, &f) == CORM_ERR_UNSUPPORTED);
+    assert(f == NULL);
+    corm_query_free(q);
+
+    corm_close(db);
+    printf("  PASS\n");
+}
+
 int
 main(void)
 {
@@ -496,7 +526,8 @@ main(void)
     test_async_sec38_build_fail_params_sync();
     test_async_prod25_clone_fields_and_structured();
     test_async_cte_with_params();
+    test_async_preload_unsupported();
 
-    printf("\n=== Results: 11 passed, 0 failed ===\n");
+    printf("\n=== Results: 12 passed, 0 failed ===\n");
     return 0;
 }
