@@ -306,7 +306,8 @@ jobs:
             mysql-client \
             postgresql-client \
             pgbouncer \
-            redis-tools
+            redis-tools \
+            gcovr
 
       - name: Wait for databases
         run: |
@@ -559,6 +560,94 @@ jobs:
           # below while this step verifies LSan (detect_leaks=1) cleanly.
           ./build-san/test_arena
           CORM_SOAK_DURATION_SEC=5 CORM_SOAK_OPS=0 ./build-san/test_soak
+
+      - name: Configure & build integration tests (GCC, per-backend coverage instrumentation)
+        run: >
+          cmake -B build-cov
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_C_FLAGS="--coverage -O0 -g"
+          -DCMAKE_EXE_LINKER_FLAGS="--coverage"
+          -DCORM_WITH_SQLITE3=ON
+          -DCORM_WITH_MYSQL=ON
+          -DCORM_WITH_POSTGRES=ON
+          -DCORM_WITH_MONGODB=ON
+          -DCORM_WITH_REDIS=ON
+          -DCORM_BUILD_TESTS=ON &&
+          cmake --build build-cov --parallel $(nproc)
+          --target test_mysql_integration test_postgres_integration test_pgbouncer_integration
+          test_mongodb_integration test_redis_integration test_redis_fencing
+          test_mongodb_tls_txn test_soak
+
+      - name: Run coverage-profiled integration tests & soaks (gcc)
+        env:
+          MYSQL_ROOT_PASSWORD: testpassword
+          POSTGRES_PASSWORD: testpassword
+          MONGODB_URI: mongodb://127.0.0.1:27017/corm_test
+          MONGODB_TLS_URI: mongodb://cormuser:cormpass@127.0.0.1:27018/corm_test?authSource=admin&replicaSet=rs0&tls=true&tlsCAFile=/tmp/corm-tls/ca.crt
+          MONGODB_TLS_BAD_CA_URI: mongodb://cormuser:cormpass@127.0.0.1:27018/corm_test?authSource=admin&replicaSet=rs0&tls=true&tlsCAFile=/tmp/corm-tls/wrong-ca.crt
+          MONGODB_REPLICA_SET: rs0
+          CORM_REQUIRE_MONGO_TLS_TXN: "1"
+          PGBOUNCER_TXN_DSN: postgres://postgres:testpassword@127.0.0.1:6432/postgres
+          PGBOUNCER_NOPREP_DSN: postgres://postgres:testpassword@127.0.0.1:6433/postgres
+          CORM_REQUIRE_PGBOUNCER: "1"
+          REDIS_URI: redis://127.0.0.1:6379/0
+          MYSQL_TLS_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/ca.crt
+          MYSQL_TLS_BAD_CA_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=verify_identity&ssl-ca=/tmp/corm-tls/wrong-ca.crt
+          MYSQL_TLS_PLAINTEXT_DSN: mysql://root:testpassword@127.0.0.1:3307/corm_test?ssl-mode=disabled
+          POSTGRES_TLS_DSN: postgres://postgres:testpassword@127.0.0.1:5433/postgres?sslmode=verify-full&sslrootcert=/tmp/corm-tls/ca.crt
+          POSTGRES_TLS_BAD_CA_DSN: postgres://postgres:testpassword@127.0.0.1:5433/postgres?sslmode=verify-full&sslrootcert=/tmp/corm-tls/wrong-ca.crt
+          REDIS_TLS_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/ca.crt
+          REDIS_TLS_BAD_CA_URI: rediss://127.0.0.1:6380/0?ssl_ca=/tmp/corm-tls/wrong-ca.crt
+        run: |
+          for bin in test_mysql_integration test_postgres_integration test_pgbouncer_integration test_mongodb_integration test_redis_integration test_redis_fencing test_mongodb_tls_txn; do
+            if [ ! -f "./build-cov/$bin" ]; then
+              echo "$bin binary not built"
+              exit 1
+            fi
+            "./build-cov/$bin"
+          done
+          for dsn in \
+            "mysql://root:testpassword@127.0.0.1:3306/corm_test" \
+            "postgres://postgres:testpassword@127.0.0.1:5432/postgres" \
+            "mongodb://127.0.0.1:27017/corm_test"; do
+            CORM_SOAK_DSN="$dsn" CORM_SOAK_DURATION_SEC=5 CORM_SOAK_OPS=0 ./build-cov/test_soak
+          done
+
+      - name: Enforce per-backend coverage gates (gcovr, gcc build-cov)
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if grep -q -- '--gcov-ignore-parse-errors' <<<"$(gcovr --help 2>&1)"; then
+            EXTRA_ARGS+=(--gcov-ignore-parse-errors=negative_hits.warn_once_per_file)
+          fi
+          # Ratchet-up policy: the mysql/postgres/cache thresholds were
+          # measured on 2026-12-13 with gcc --coverage over the integration
+          # tests + 5s multi-backend soaks (measured line/func:
+          # mysql 55.9/82.1, postgres 59.3/75.0, cache 47.1/65.5) and set
+          # with margin. This lane additionally runs TLS / PgBouncer /
+          # Mongo TLS+replica paths the local measurement lacked, so real
+          # numbers sit above the local ones. The mongodb gate is an
+          # initial baseline (40/60) until the first CI measurement lands;
+          # raise any gate after real coverage improvement lands.
+          gate() {
+            local filter="$1" label="$2" line="$3" func="$4"
+            local out="/tmp/corm-cov-${label}.txt"
+            {
+              echo "### Per-backend coverage gate: ${label}"
+              echo '```text'
+              gcovr -r . build-cov --filter "${filter}" -j 1 "${EXTRA_ARGS[@]}" \
+                --txt-summary \
+                --fail-under-line "${line}" \
+                --fail-under-function "${func}" | tee "${out}"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "${out}"
+          }
+          gate 'src/backend/mysql' mysql 50 80
+          gate 'src/backend/postgres' postgres 55 70
+          gate 'src/backend/mongodb' mongodb 40 60
+          gate 'src/cache' cache 45 60
 
       - name: Configure CMake (with MySQL, PostgreSQL, MongoDB & Redis)
         run: >

@@ -19,6 +19,7 @@ All notable changes to CORM will be documented in this file.
 - **Async cancel**: Implemented PostgreSQL `PQcancel` query interrupt hook (`pg_interrupt()`); documented MySQL `interrupt` omission (`corm_secure_zero()` credential scrubbing rationale)
 - **Error context**: Direct backend failure paths in `sqlite3.c`, `mysql.c`, and `postgres.c` now populate `corm_error_t.sql` via `corm_set_err_sql()`
 - **Packaging**: Added `corm::corm` CMake alias, `cormConfigVersion.cmake`, `find_dependency(Threads)` / conditional `OpenSSL` in `cormConfig.cmake.in`, and relocatable `${pcfiledir}` prefix + `Libs.private` in `corm.pc.in`
+- **Per-backend coverage gates (gcovr)**: the `integration-tests` CI job now builds the integration binaries + `test_soak` with gcc `--coverage` (`build-cov`) and enforces per-TU line/function gates — `src/backend/mysql` 50/80, `src/backend/postgres` 55/70, `src/backend/mongodb` 40/60 (initial baseline), `src/cache` 45/60 — on top of the existing SQLite/core coverage job; the nightly Oracle soak lane enforces `src/backend/oracle` 50/70. Thresholds were measured 2026-12-13 and only ratchet up
 - **CI**: Added blocking `check-tidy-src` gate, `scripts/check_style_layout.py` file layout/size check, `cmake --install` external consumer smoke test (`find_package` + `pkg-config --static`), `test_redis_fencing` & `test_mongodb_tls_txn` integration runs, and `macos-build` job
 
 ### Changed
