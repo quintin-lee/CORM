@@ -124,6 +124,8 @@ test_types_and_error_mapping(corm_t* db)
     /* Duplicate unique key maps ORA-00001 to CORM_ERR_DUP */
     ora_user_t u_dup = {.name = "alice", .age = 40, .score = 10.0};
     assert(corm_create_one(db, &ora_user_model, &u_dup, NULL) == CORM_ERR_DUP);
+    const corm_error_t* dup_err = corm_get_error(db);
+    assert(dup_err != NULL && dup_err->os_errno == 1);
 
     /* CORM_BLOB (with embedded NULs), CORM_DATETIME, and CORM_JSON round-trip */
     (void)corm_exec(db, "DROP TABLE \"corm_ora_it_types\"");
@@ -131,7 +133,7 @@ test_types_and_error_mapping(corm_t* db)
                      "CREATE TABLE \"corm_ora_it_types\" "
                      "(\"id\" NUMBER(19) PRIMARY KEY, "
                      "\"payload\" BLOB, "
-                     "\"ts\" TIMESTAMP WITH TIME ZONE, "
+                     "\"ts\" TIMESTAMP, "
                      "\"meta\" CLOB)") == CORM_OK);
 
     const unsigned char raw_bytes[6] = {0x00, 0x01, 0xDE, 0xAD, 0xBE, 0xEF};

@@ -33,13 +33,13 @@ corm_oracle_set_dpi_error(corm_t* db, dpiContext* ctx, const char* fallback_msg)
         dpiContext_getError(ctx, &ei);
         if (ei.message && ei.messageLength > 0) {
             corm_err_t mapped = corm_map_oracle_error(ei.code);
-            db->os_errno = ei.code;
             corm_set_error(db,
                            mapped,
                            "Oracle error (ORA-%05d): %.*s",
                            ei.code,
                            (int)ei.messageLength,
                            ei.message);
+            db->os_errno = ei.code;
             return mapped;
         }
     }

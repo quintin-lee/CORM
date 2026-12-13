@@ -542,7 +542,10 @@ oracle_create_index(
         return CORM_ERR_BOUNDS;
     }
     corm_err_t err = corm_oracle_exec(db, sql, NULL, 0);
-    if (err != CORM_OK && db->os_errno == 955) {
+    if (err != CORM_OK && (db->os_errno == 955 || db->os_errno == 1408)) {
+        corm_ctx_free(db, db->err_msg);
+        db->err_msg = NULL;
+        db->last_error_sql = NULL;
         db->last_err = CORM_OK;
         db->os_errno = 0;
         return CORM_OK;
