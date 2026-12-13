@@ -237,7 +237,7 @@ static void
 test_abi_and_1_0_contracts(void)
 {
     TEST("1.0 version, ABI check, struct_size validation, and result SPI setters");
-    assert(strcmp(corm_version(), "1.0.0") == 0);
+    assert(strcmp(corm_version(), CORM_VERSION_STRING) == 0);
     assert(corm_library_abi_version() == CORM_ABI_VERSION);
 
     corm_config_t cfg;

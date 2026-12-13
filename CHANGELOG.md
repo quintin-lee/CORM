@@ -2,6 +2,11 @@
 
 All notable changes to CORM will be documented in this file.
 
+## [1.0.1] - 2026-12-14
+
+### Fixed
+- **Oracle error code & idempotent index DDL (`src/backend/oracle/`)**: Preserved the native `ORA-*` error code in `db->os_errno` after `corm_set_error()` in `corm_oracle_set_dpi_error()`, handled `ORA-01408` ("such column list already indexed") alongside `ORA-00955` in `oracle_create_index()` while clearing error state (`err_msg`, `last_error_sql`, `last_err`, `os_errno`), and verified `ORA-00001` `os_errno` propagation and `TIMESTAMP` round-trip in `test_oracle_integration`.
+
 ## [1.0.0] - 2026-12-13
 
 First stable 1.0.0 release with a frozen ABI (`CORM_ABI_VERSION 4`), opaque public handles, hidden internal symbols, CMake/pkg-config packaging, and full five-backend production hardening. Post-1.0 versioning follows SemVer 2.0.0 (breaking changes → major, new features → minor, bug fixes → patch); frozen ABI version: `CORM_ABI_VERSION 4` (`SOVERSION 1`).
