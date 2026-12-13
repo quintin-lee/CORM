@@ -347,6 +347,10 @@ mongo_open(corm_t* db, const char* dsn)
         corm_set_err_msg(db, "MongoDB ping failed: %s", berr.message);
         mongoc_client_destroy(client);
         corm_free(mc);
+        if (berr.code == 18 ||
+            (berr.domain == MONGOC_ERROR_CLIENT && berr.code == MONGOC_ERROR_CLIENT_AUTHENTICATE)) {
+            return CORM_ERR_AUTH;
+        }
         return CORM_ERR_CONN;
     }
 
@@ -461,6 +465,9 @@ mongo_begin(corm_t* db)
     mongo_conn_t* mc = db ? (mongo_conn_t*)db->conn : NULL;
     if (!mc || !mc->client) {
         return CORM_ERR_CLOSED;
+    }
+    if (mc->in_tx) {
+        return CORM_ERR_TX;
     }
     bson_error_t berr;
     if (!mc->session) {

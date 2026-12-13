@@ -474,7 +474,7 @@ corm_mongo_drop_index(corm_t* db, const char* table, const char* name)
         return CORM_ERR_TYPE;
     }
 
-    char        found_tbl[128] = "";
+    char        found_tbl[256] = "";
     const char* target_tbl = table;
     if (!target_tbl) {
         mongoc_database_t* mdb = mongoc_client_get_database(mc->client, mc->db_name);
@@ -500,7 +500,14 @@ corm_mongo_drop_index(corm_t* db, const char* table, const char* name)
                 bson_iter_t it;
                 if (bson_iter_init_find(&it, doc, "name") && BSON_ITER_HOLDS_UTF8(&it) &&
                     strcmp(bson_iter_utf8(&it, NULL), name) == 0) {
-                    snprintf(found_tbl, sizeof(found_tbl), "%s", colls[i]);
+                    int n = snprintf(found_tbl, sizeof(found_tbl), "%s", colls[i]);
+                    if (n < 0 || (size_t)n >= sizeof(found_tbl)) {
+                        found_tbl[0] = '\0';
+                        mongoc_cursor_destroy(cur);
+                        mongoc_collection_destroy(coll);
+                        bson_strfreev(colls);
+                        return CORM_ERR_BOUNDS;
+                    }
                     break;
                 }
             }

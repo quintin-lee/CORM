@@ -235,12 +235,15 @@ corm_mysql_wire_type_to_corm(int field_type, unsigned int charsetnr)
     case 5:   /* MYSQL_TYPE_DOUBLE */
     case 246: /* MYSQL_TYPE_NEWDECIMAL */
         return CORM_DOUBLE;
+    case 15:  /* MYSQL_TYPE_VARCHAR */
     case 249: /* MYSQL_TYPE_TINY_BLOB */
     case 250: /* MYSQL_TYPE_MEDIUM_BLOB */
     case 251: /* MYSQL_TYPE_LONG_BLOB */
     case 252: /* MYSQL_TYPE_BLOB */
-        /* MySQL/MariaDB send TEXT/TINYTEXT/MEDIUMTEXT/LONGTEXT as *BLOB wire
-         * types with non-binary charsetnr; binary charsetnr is always 63. */
+    case 253: /* MYSQL_TYPE_VAR_STRING (VARBINARY when charsetnr == 63) */
+    case 254: /* MYSQL_TYPE_STRING (BINARY when charsetnr == 63) */
+        /* MySQL/MariaDB send TEXT types and VARCHAR/CHAR/BINARY/VARBINARY using
+         * string or BLOB wire types; binary collation always has charsetnr 63. */
         return charsetnr == 63 ? CORM_BLOB : CORM_TEXT;
     case 7:   /* MYSQL_TYPE_TIMESTAMP */
     case 12:  /* MYSQL_TYPE_DATETIME */

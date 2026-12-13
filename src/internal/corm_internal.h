@@ -88,8 +88,10 @@ struct corm {
      * while the query it interrupts still holds backend_lock. */
     _Atomic(corm_logger_fn) logger;
     _Atomic(void*)          logger_user_data;
+    _Atomic uint64_t        backend_conn_tid; /**< Cached backend connection/thread ID for
+                                                 lock-free interrupt */
     corm_stmt_cache_t*      stmt_cache;
-    int64_t                 created_at_ms; /**< Monotonic timestamp at open, for
+    int64_t                 created_at_ms;    /**< Monotonic timestamp at open, for
                              conn_max_lifetime_ms */
 
     /* Track which pool owns this connection (for deadlock detection) */

@@ -622,6 +622,31 @@ corm_mysql_query(
             return corm_map_mysql_err(myerr);
         }
         corm_err_t qerr = mysql_simple_query(db, handle, out);
+        if (qerr == CORM_OK) {
+            while (mysql_more_results(handle)) {
+                int nrc = mysql_next_result(handle);
+                if (nrc > 0) {
+                    unsigned int myerr = mysql_errno(handle);
+                    db->os_errno = (int)myerr;
+                    corm_set_err_msg(db, "%s", mysql_error(handle));
+                    qerr = corm_map_mysql_err(myerr);
+                    break;
+                }
+                if (nrc < 0) {
+                    break;
+                }
+                MYSQL_RES* extra = mysql_store_result(handle);
+                if (extra) {
+                    mysql_free_result(extra);
+                } else if (mysql_field_count(handle) != 0 || mysql_errno(handle) != 0) {
+                    unsigned int myerr = mysql_errno(handle);
+                    db->os_errno = (int)myerr;
+                    corm_set_err_msg(db, "%s", mysql_error(handle));
+                    qerr = corm_map_mysql_err(myerr);
+                    break;
+                }
+            }
+        }
         if (qerr != CORM_OK) {
             corm_set_err_sql(db, sql);
         }

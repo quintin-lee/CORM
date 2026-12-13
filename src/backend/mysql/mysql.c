@@ -196,6 +196,8 @@ mysql_open(corm_t* db, const char* dsn)
     }
 
     db->conn = handle;
+    atomic_store_explicit(
+        &db->backend_conn_tid, (uint64_t)mysql_thread_id(handle), memory_order_release);
 
     /* Set up statement cache destroy function */
     if (db->stmt_cache) {
@@ -213,6 +215,7 @@ corm_mysql_close(corm_t* db)
     if (!db) {
         return CORM_ERR_NULL;
     }
+    atomic_store_explicit(&db->backend_conn_tid, 0, memory_order_release);
     MYSQL* handle = (MYSQL*)db->conn;
     if (handle) {
         mysql_close(handle);
@@ -630,10 +633,13 @@ mysql_exec2(corm_t*       db,
 static void
 mysql_interrupt(corm_t* db)
 {
-    if (!db || !db->conn) {
+    if (!db) {
         return;
     }
-    unsigned long tid = mysql_thread_id((MYSQL*)db->conn);
+    uint64_t tid = atomic_load_explicit(&db->backend_conn_tid, memory_order_acquire);
+    if (tid == 0) {
+        return;
+    }
 
     corm_logger_fn logger = atomic_load_explicit(&db->logger, memory_order_acquire);
     void*          logger_ud = atomic_load_explicit(&db->logger_user_data, memory_order_acquire);
@@ -659,8 +665,9 @@ mysql_interrupt(corm_t* db)
         return;
     }
     char stmt[64];
-    int  stmt_len = snprintf(stmt, sizeof(stmt), "KILL QUERY %lu", tid);
-    if (mysql_real_query((MYSQL*)ctrl->conn, stmt, (unsigned long)stmt_len) != 0) {
+    int  stmt_len = snprintf(stmt, sizeof(stmt), "KILL QUERY %" PRIu64, tid);
+    if (stmt_len <= 0 || (size_t)stmt_len >= sizeof(stmt) || !ctrl->conn ||
+        mysql_real_query((MYSQL*)ctrl->conn, stmt, (unsigned long)stmt_len) != 0) {
         if (logger) {
             logger(CORM_LOG_WARN, "mysql_interrupt: KILL QUERY failed", 0, logger_ud);
         }

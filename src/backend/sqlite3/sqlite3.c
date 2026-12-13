@@ -457,10 +457,11 @@ sqlite_query(
     int                row_count = 0;
     int                rows_to_free = 0;
     corm_value_t**     rows = NULL;
-    corm_field_type_t* col_types = calloc((size_t)col_count, sizeof(corm_field_type_t));
-    bool*              col_resolved = calloc((size_t)col_count, sizeof(bool));
-    corm_result_t*     res = NULL;
-    if (!col_types || !col_resolved) {
+    corm_field_type_t* col_types =
+        col_count > 0 ? corm_calloc((size_t)col_count, sizeof(corm_field_type_t)) : NULL;
+    bool* col_resolved = col_count > 0 ? corm_calloc((size_t)col_count, sizeof(bool)) : NULL;
+    corm_result_t* res = NULL;
+    if (col_count > 0 && (!col_types || !col_resolved)) {
         err = CORM_ERR_NOMEM;
         goto cleanup;
     }
@@ -510,8 +511,8 @@ sqlite_query(
         res->column_types[i] = col_types[i];
     }
 
-    free(col_types);
-    free(col_resolved);
+    corm_free(col_types);
+    corm_free(col_resolved);
     sqlite_finish_stmt(db, stmt, sql, false);
     *out = res;
     return CORM_OK;
@@ -521,8 +522,8 @@ cleanup:
     if (rows) {
         corm__sqlite_free_rows(rows, rows_to_free, col_count);
     }
-    free(col_types);
-    free(col_resolved);
+    corm_free(col_types);
+    corm_free(col_resolved);
     sqlite_finish_stmt(db, stmt, sql, true);
     return err;
 }

@@ -88,7 +88,13 @@ oracle_open(corm_t* db, const char* dsn)
     }
     common_params.encoding = parsed.encoding[0] ? parsed.encoding : "UTF-8";
     common_params.nencoding = common_params.encoding;
-    common_params.stmtCacheSize = parsed.stmt_cache_size;
+    if (db->config.stmt_cache_size < 0) {
+        common_params.stmtCacheSize = 0;
+    } else if (db->config.stmt_cache_size > 0) {
+        common_params.stmtCacheSize = (uint32_t)db->config.stmt_cache_size;
+    } else {
+        common_params.stmtCacheSize = parsed.stmt_cache_size;
+    }
     if (parsed.edition[0]) {
         common_params.edition = parsed.edition;
         common_params.editionLength = (uint32_t)strlen(parsed.edition);
@@ -283,16 +289,11 @@ oracle_exec2(corm_t*       db,
 }
 
 static corm_err_t
-oracle_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, int* count)
+oracle_describe_table_query(corm_t* db, const char* table_name, corm_result_t** out_res)
 {
-    if (!db || !table_name || !out || !count) {
-        return CORM_ERR_NULL;
-    }
-    *out = NULL;
-    *count = 0;
-
     const char* sql = "SELECT c.column_name, c.data_type, c.nullable, "
-                      "  CASE WHEN pk.column_name IS NOT NULL THEN 1 ELSE 0 END AS is_pk "
+                      "  CASE WHEN pk.column_name IS NOT NULL THEN 1 ELSE 0 END AS is_pk, "
+                      "  c.data_default "
                       "FROM user_tab_columns c "
                       "LEFT JOIN ("
                       "  SELECT cc.column_name "
@@ -307,10 +308,46 @@ oracle_describe_table(corm_t* db, const char* table_name, corm_column_info_t** o
         {.type = CORM_STRING, .is_null = false, .v.s = (char*)table_name},
         {.type = CORM_STRING, .is_null = false, .v.s = (char*)table_name},
     };
+    return corm_oracle_query(db, sql, params, 2, out_res);
+}
+
+static corm_err_t
+oracle_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, int* count)
+{
+    if (!db || !table_name || !out || !count) {
+        return CORM_ERR_NULL;
+    }
+    *out = NULL;
+    *count = 0;
+
     corm_result_t* res = NULL;
-    corm_err_t     err = corm_oracle_query(db, sql, params, 2, &res);
+    corm_err_t     err = oracle_describe_table_query(db, table_name, &res);
     if (err != CORM_OK) {
         return err;
+    }
+    if (!res || res->row_count == 0) {
+        corm_result_release(res);
+        res = NULL;
+        char upper[128];
+        if (strlen(table_name) < sizeof(upper)) {
+            bool changed = false;
+            for (size_t i = 0; table_name[i]; i++) {
+                unsigned char ch = (unsigned char)table_name[i];
+                if (ch >= 'a' && ch <= 'z') {
+                    upper[i] = (char)(ch - ('a' - 'A'));
+                    changed = true;
+                } else {
+                    upper[i] = (char)ch;
+                }
+            }
+            upper[strlen(table_name)] = '\0';
+            if (changed) {
+                err = oracle_describe_table_query(db, upper, &res);
+                if (err != CORM_OK) {
+                    return err;
+                }
+            }
+        }
     }
     if (!res || res->row_count == 0) {
         corm_result_release(res);
@@ -327,11 +364,14 @@ oracle_describe_table(corm_t* db, const char* table_name, corm_column_info_t** o
         const char* cname = corm_result_string(res, i, 0);
         const char* dtype = corm_result_string(res, i, 1);
         const char* nullable = corm_result_string(res, i, 2);
+        const char* def = corm_result_string(res, i, 4);
         cols[i].name = cname ? corm_strdup(cname) : NULL;
         cols[i].type_name = dtype ? corm_strdup(dtype) : NULL;
+        cols[i].default_value = (def && def[0]) ? corm_strdup(def) : NULL;
         cols[i].not_null = (nullable && nullable[0] == 'N');
         cols[i].is_pk = (corm_result_int(res, i, 3) != 0);
-        if ((cname && !cols[i].name) || (dtype && !cols[i].type_name)) {
+        if ((cname && !cols[i].name) || (dtype && !cols[i].type_name) ||
+            (def && def[0] && !cols[i].default_value)) {
             corm_column_info_free(cols, n);
             corm_result_release(res);
             return CORM_ERR_NOMEM;
@@ -432,8 +472,13 @@ oracle_advisory_lock(corm_t* db, int64_t lock_id)
         "DECLARE "
         "  l_handle VARCHAR2(128); "
         "  l_res    INTEGER; "
+        "  PROCEDURE alloc_handle(p_name IN VARCHAR2, p_h OUT VARCHAR2) IS "
+        "    PRAGMA AUTONOMOUS_TRANSACTION; "
+        "  BEGIN "
+        "    DBMS_LOCK.ALLOCATE_UNIQUE(p_name, p_h); "
+        "  END; "
         "BEGIN "
-        "  DBMS_LOCK.ALLOCATE_UNIQUE(:1, l_handle); "
+        "  alloc_handle(:1, l_handle); "
         "  l_res := DBMS_LOCK.REQUEST(l_handle, DBMS_LOCK.X_MODE, 30, FALSE); "
         "  IF l_res NOT IN (0, 4) THEN "
         "    RAISE_APPLICATION_ERROR(-20901, 'CORM advisory lock failed: ' || l_res); "
@@ -452,15 +497,76 @@ oracle_advisory_unlock(corm_t* db, int64_t lock_id)
     }
     char lock_name[64];
     snprintf(lock_name, sizeof(lock_name), "corm_lock_%lld", (long long)lock_id);
-    const char*  plsql = "DECLARE "
-                         "  l_handle VARCHAR2(128); "
-                         "  l_res    INTEGER; "
-                         "BEGIN "
-                         "  DBMS_LOCK.ALLOCATE_UNIQUE(:1, l_handle); "
-                         "  l_res := DBMS_LOCK.RELEASE(l_handle); "
-                         "END;";
+    const char* plsql =
+        "DECLARE "
+        "  l_handle VARCHAR2(128); "
+        "  l_res    INTEGER; "
+        "  PROCEDURE alloc_handle(p_name IN VARCHAR2, p_h OUT VARCHAR2) IS "
+        "    PRAGMA AUTONOMOUS_TRANSACTION; "
+        "  BEGIN "
+        "    DBMS_LOCK.ALLOCATE_UNIQUE(p_name, p_h); "
+        "  END; "
+        "BEGIN "
+        "  alloc_handle(:1, l_handle); "
+        "  l_res := DBMS_LOCK.RELEASE(l_handle); "
+        "  IF l_res <> 0 THEN "
+        "    RAISE_APPLICATION_ERROR(-20902, 'CORM advisory unlock failed: ' || l_res); "
+        "  END IF; "
+        "END;";
     corm_value_t param = {.type = CORM_STRING, .is_null = false, .v.s = lock_name};
-    return corm_oracle_exec(db, plsql, &param, 1);
+    corm_err_t   err = corm_oracle_exec(db, plsql, &param, 1);
+    return (err == CORM_OK) ? CORM_OK : CORM_ERR_LOCK;
+}
+
+static corm_err_t
+oracle_create_index(
+    corm_t* db, const char* table, const char* column, const char* name, unsigned int flags)
+{
+    if (!db || !table || !column || !name) {
+        return CORM_ERR_NULL;
+    }
+    if (!corm_is_valid_identifier(table) || !corm_is_valid_identifier(column) ||
+        !corm_is_simple_identifier(name)) {
+        corm_set_error(db, CORM_ERR_TYPE, "Invalid identifier in oracle_create_index");
+        return CORM_ERR_TYPE;
+    }
+    char sql[512];
+    int  n = snprintf(sql,
+                     sizeof(sql),
+                     "CREATE %sINDEX \"%s\" ON \"%s\" (\"%s\")",
+                     (flags & CORM_FLAG_UNIQUE) ? "UNIQUE " : "",
+                     name,
+                     table,
+                     column);
+    if (n < 0 || (size_t)n >= sizeof(sql)) {
+        return CORM_ERR_BOUNDS;
+    }
+    corm_err_t err = corm_oracle_exec(db, sql, NULL, 0);
+    if (err != CORM_OK && db->os_errno == 955) {
+        db->last_err = CORM_OK;
+        db->os_errno = 0;
+        return CORM_OK;
+    }
+    return err;
+}
+
+static corm_err_t
+oracle_drop_index(corm_t* db, const char* table, const char* name)
+{
+    (void)table;
+    if (!db || !name) {
+        return CORM_ERR_NULL;
+    }
+    if (!corm_is_simple_identifier(name)) {
+        corm_set_error(db, CORM_ERR_TYPE, "Invalid index identifier in oracle_drop_index");
+        return CORM_ERR_TYPE;
+    }
+    char sql[256];
+    int  n = snprintf(sql, sizeof(sql), "DROP INDEX \"%s\"", name);
+    if (n < 0 || (size_t)n >= sizeof(sql)) {
+        return CORM_ERR_BOUNDS;
+    }
+    return corm_oracle_exec(db, sql, NULL, 0);
 }
 
 /* ── Backend Registration ── */
@@ -485,6 +591,8 @@ static corm_backend_t oracle_backend = {
     .advisory_lock = oracle_advisory_lock,
     .advisory_unlock = oracle_advisory_unlock,
     .exec2 = oracle_exec2,
+    .create_index = oracle_create_index,
+    .drop_index = oracle_drop_index,
     .interrupt = oracle_interrupt,
 };
 

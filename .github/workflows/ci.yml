@@ -117,6 +117,60 @@ jobs:
           /tmp/corm-consumer/pc_consumer
           rm -rf /tmp/corm-stage /tmp/corm-consumer
 
+      - name: Shared library build, exports, and install check
+        if: matrix.config.name == 'gcc Release'
+        run: |
+          set -euo pipefail
+          rm -rf build-shared /tmp/corm-shared-stage /tmp/corm-shared-consumer
+          cmake -B build-shared \
+            -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DCORM_WITH_SQLITE3=ON \
+            -DCORM_WITH_MYSQL=OFF \
+            -DCORM_WITH_POSTGRES=OFF \
+            -DCORM_BUILD_TESTS=ON \
+            -DCORM_BUILD_EXAMPLES=OFF
+          cmake --build build-shared --parallel "$(nproc)"
+          ctest --test-dir build-shared --output-on-failure --timeout 60
+          if nm -D --defined-only build-shared/libcorm.so | grep -E ' [TDRBGS] ' | grep -vE ' (corm_|_init$|_fini$|__bss_start$|_edata$|_end$)'; then
+            echo "ERROR: non-corm_* symbol exported from libcorm.so"
+            exit 1
+          fi
+          cmake --install build-shared --prefix /tmp/corm-shared-stage
+          mkdir -p /tmp/corm-shared-consumer
+          cat > /tmp/corm-shared-consumer/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.10)
+          project(corm_consumer C)
+          set(CMAKE_C_STANDARD 11)
+          find_package(corm 1.0 CONFIG REQUIRED)
+          add_executable(consumer main.c)
+          target_link_libraries(consumer PRIVATE corm::corm)
+          EOF
+          cat > /tmp/corm-shared-consumer/main.c <<'EOF'
+          #include "corm/corm.h"
+          #include <assert.h>
+          #include <string.h>
+          int main(void) {
+              assert(strcmp(corm_version(), "1.0.0") == 0);
+              assert(corm_init() == CORM_OK);
+              corm_t* db = NULL;
+              assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+              assert(corm_check_abi(db) == CORM_OK);
+              assert(corm_ping(db) == CORM_OK);
+              assert(corm_close(db) == CORM_OK);
+              return 0;
+          }
+          EOF
+          cmake -S /tmp/corm-shared-consumer -B /tmp/corm-shared-consumer/build -DCMAKE_PREFIX_PATH=/tmp/corm-shared-stage
+          cmake --build /tmp/corm-shared-consumer/build
+          /tmp/corm-shared-consumer/build/consumer
+          PKG_CONFIG_PATH=/tmp/corm-shared-stage/lib/pkgconfig gcc -std=c11 /tmp/corm-shared-consumer/main.c \
+            $(PKG_CONFIG_PATH=/tmp/corm-shared-stage/lib/pkgconfig pkg-config --cflags --libs corm) \
+            -Wl,-rpath,/tmp/corm-shared-stage/lib -o /tmp/corm-shared-consumer/pc_consumer
+          /tmp/corm-shared-consumer/pc_consumer
+          rm -rf build-shared /tmp/corm-shared-stage /tmp/corm-shared-consumer
+
       - name: Prometheus bridge smoke test
         if: matrix.config.name == 'gcc Release'
         run: |
@@ -199,7 +253,11 @@ jobs:
           -DCORM_BUILD_EXAMPLES=OFF
 
       - name: Build
-        run: cmake --build build-valgrind --target test_core test_pool test_arena test_oracle test_soak --parallel $(nproc)
+        run: >
+          cmake --build build-valgrind --target
+          test_core test_pool test_arena test_oracle test_query test_sqlite
+          test_async test_cache test_preload test_migrator test_security test_oom test_soak
+          --parallel $(nproc)
 
       - name: Run Valgrind
         run: |
@@ -219,6 +277,14 @@ jobs:
           run_vg test_pool
           run_vg test_arena
           run_vg test_oracle
+          run_vg test_query
+          run_vg test_sqlite
+          run_vg test_async
+          run_vg test_cache
+          run_vg test_preload
+          run_vg test_migrator
+          run_vg test_security
+          run_vg test_oom
           # Short file-DSN soak (no CORM_SOAK_DSN -> temp SQLite file); ops=50/worker bounds it.
           run_vg test_soak </dev/null
 
@@ -231,7 +297,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libsqlite3-dev clang-tidy
+          sudo apt-get install -y -qq libsqlite3-dev libmysqlclient-dev libpq-dev libhiredis-dev clang-tidy
 
       - name: Configure CMake
         run: >
@@ -239,8 +305,11 @@ jobs:
           -DCMAKE_C_COMPILER=clang
           -DCMAKE_BUILD_TYPE=Debug
           -DCORM_WITH_SQLITE3=ON
-          -DCORM_WITH_MYSQL=OFF
-          -DCORM_WITH_POSTGRES=OFF
+          -DCORM_WITH_MYSQL=ON
+          -DCORM_WITH_POSTGRES=ON
+          -DCORM_WITH_REDIS=ON
+          -DCORM_WITH_MONGODB=OFF
+          -DCORM_WITH_ORACLE=OFF
           -DCORM_BUILD_TESTS=ON
           -DCORM_ENABLE_CLANG_TIDY=ON
 

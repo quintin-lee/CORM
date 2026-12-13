@@ -470,6 +470,20 @@ test_oracle_dialect_and_mock_lifecycle(void)
     assert(corm_register_backend(CORM_BACKEND_ORACLE, orig_ora) == CORM_OK);
 }
 
+static void
+test_mysql_wire_types(void)
+{
+    printf("  test_mysql_wire_types...\n");
+    assert(corm_mysql_wire_type_to_corm(15, 63) == CORM_BLOB);
+    assert(corm_mysql_wire_type_to_corm(15, 33) == CORM_TEXT);
+    assert(corm_mysql_wire_type_to_corm(253, 63) == CORM_BLOB);
+    assert(corm_mysql_wire_type_to_corm(253, 45) == CORM_TEXT);
+    assert(corm_mysql_wire_type_to_corm(254, 63) == CORM_BLOB);
+    assert(corm_mysql_wire_type_to_corm(254, 45) == CORM_TEXT);
+    assert(corm_mysql_wire_type_to_corm(252, 63) == CORM_BLOB);
+    assert(corm_mysql_wire_type_to_corm(252, 45) == CORM_TEXT);
+}
+
 int
 main(void)
 {
@@ -480,6 +494,7 @@ main(void)
     test_placeholder_detection();
     test_oracle_dsn_and_types();
     test_oracle_dialect_and_mock_lifecycle();
+    test_mysql_wire_types();
     printf("All backend driver tests PASSED\n");
     return 0;
 }

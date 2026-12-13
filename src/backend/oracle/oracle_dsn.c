@@ -455,7 +455,8 @@ corm_oracle_type_to_corm(uint32_t oracle_type_num, int scale)
     case CORM_ORA_TYPE_NATIVE_UINT:
         return CORM_INT64;
     case CORM_ORA_TYPE_NUMBER:
-        return (scale > 0) ? CORM_DOUBLE : CORM_INT64;
+        /* Unconstrained NUMBER reports scale == -127 in ODPI-C; treat non-zero scale as DOUBLE. */
+        return (scale == 0) ? CORM_INT64 : CORM_DOUBLE;
     case CORM_ORA_TYPE_NATIVE_FLOAT:
         return CORM_FLOAT;
     case CORM_ORA_TYPE_NATIVE_DOUBLE:
@@ -484,6 +485,106 @@ corm_oracle_type_to_corm(uint32_t oracle_type_num, int scale)
     }
 }
 
+corm_err_t
+corm_map_oracle_error(int ora_code)
+{
+    switch (ora_code) {
+    case 1:
+        return CORM_ERR_DUP;
+    case 1400:
+        return CORM_ERR_NOTNULL;
+    case 2290:
+    case 2291:
+    case 2292:
+        return CORM_ERR_CONSTRAINT;
+    case 54:
+    case 60:
+        return CORM_ERR_BUSY;
+    case 1013:
+        return CORM_ERR_TIMEOUT;
+    case 1005:
+    case 1017:
+    case 28000:
+        return CORM_ERR_AUTH;
+    case 3113:
+    case 3114:
+    case 3135:
+        return CORM_ERR_RESET;
+    case 12154:
+    case 12170:
+    case 12514:
+    case 12541:
+        return CORM_ERR_CONN;
+    case 942:
+    case 1418:
+        return CORM_ERR_NOTFOUND;
+    default:
+        return CORM_ERR_BACKEND;
+    }
+}
+
+int64_t
+corm_oracle_timestamp_to_epoch(int16_t year,
+                               uint8_t month,
+                               uint8_t day,
+                               uint8_t hour,
+                               uint8_t minute,
+                               uint8_t second,
+                               int8_t  tz_hour,
+                               int8_t  tz_min)
+{
+    int64_t y = (int64_t)year - (month <= 2 ? 1 : 0);
+    int64_t era = (y >= 0 ? y : y - 399) / 400;
+    int64_t yoe = y - era * 400;
+    int64_t m = (int64_t)month;
+    int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + (int64_t)day - 1;
+    int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    int64_t days = era * 146097 + doe - 719468;
+    int64_t epoch = days * 86400 + (int64_t)hour * 3600 + (int64_t)minute * 60 + (int64_t)second;
+    epoch -= (int64_t)tz_hour * 3600 + (int64_t)tz_min * 60;
+    return epoch;
+}
+
+static bool
+oracle_is_sql_ws(char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static const char*
+oracle_skip_non_code(const char* p)
+{
+    if (*p == '\'' || *p == '"') {
+        char q = *p++;
+        while (*p) {
+            if (*p == q) {
+                if (p[1] == q) {
+                    p += 2;
+                    continue;
+                }
+                return p + 1;
+            }
+            p++;
+        }
+        return p;
+    }
+    if (p[0] == '-' && p[1] == '-') {
+        p += 2;
+        while (*p && *p != '\n') {
+            p++;
+        }
+        return *p ? p + 1 : p;
+    }
+    if (p[0] == '/' && p[1] == '*') {
+        p += 2;
+        while (*p && !(p[0] == '*' && p[1] == '/')) {
+            p++;
+        }
+        return (*p && p[1]) ? p + 2 : p;
+    }
+    return NULL;
+}
+
 bool
 corm_oracle_has_returning_into(const char* sql)
 {
@@ -491,25 +592,41 @@ corm_oracle_has_returning_into(const char* sql)
         return false;
     }
     const char* ret = NULL;
-    for (const char* p = sql; *p; p++) {
-        if (corm_ascii_strncasecmp(p, " RETURNING ", 11) == 0) {
-            ret = p + 11;
+    const char* p = sql;
+    while (*p) {
+        const char* skipped = oracle_skip_non_code(p);
+        if (skipped) {
+            p = skipped;
+            continue;
         }
+        if ((p == sql || oracle_is_sql_ws(p[-1])) &&
+            corm_ascii_strncasecmp(p, "RETURNING", 9) == 0 && oracle_is_sql_ws(p[9])) {
+            ret = p + 10;
+        }
+        p++;
     }
     if (!ret) {
         return false;
     }
     const char* into = NULL;
-    for (const char* p = ret; *p; p++) {
-        if (corm_ascii_strncasecmp(p, " INTO ", 6) == 0) {
-            into = p + 6;
+    p = ret;
+    while (*p) {
+        const char* skipped = oracle_skip_non_code(p);
+        if (skipped) {
+            p = skipped;
+            continue;
+        }
+        if (oracle_is_sql_ws(p[-1]) && corm_ascii_strncasecmp(p, "INTO", 4) == 0 &&
+            oracle_is_sql_ws(p[4])) {
+            into = p + 5;
             break;
         }
+        p++;
     }
     if (!into) {
         return false;
     }
-    while (*into == ' ' || *into == '\t') {
+    while (oracle_is_sql_ws(*into)) {
         into++;
     }
     if (*into != ':') {
@@ -522,7 +639,7 @@ corm_oracle_has_returning_into(const char* sql)
     while (isdigit((unsigned char)*into)) {
         into++;
     }
-    while (*into == ' ' || *into == '\t' || *into == '\r' || *into == '\n') {
+    while (oracle_is_sql_ws(*into)) {
         into++;
     }
     return *into == '\0';

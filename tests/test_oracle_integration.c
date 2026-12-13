@@ -108,11 +108,72 @@ test_crud_pagination_and_upsert(corm_t* db)
     assert(corm_create(uq, &u_upd, NULL) == CORM_OK);
     corm_query_free(uq);
 
-    /* Schema evolution: ALTER TABLE ADD (...) + index create/drop */
+    /* Schema evolution: ALTER TABLE ADD (...) + idempotent index create/drop */
     corm_model_t* m2[1] = {&ora_user_v2_model};
     assert(corm_auto_migrate(db, m2, 1) == CORM_OK);
     assert(corm_create_index(db, "corm_ora_it_users", "age", "idx_ora_it_age", 0) == CORM_OK);
+    assert(corm_create_index(db, "corm_ora_it_users", "age", "idx_ora_it_age", 0) == CORM_OK);
     assert(corm_drop_index(db, "idx_ora_it_age") == CORM_OK);
+}
+
+static void
+test_types_and_error_mapping(corm_t* db)
+{
+    printf("  test_types_and_error_mapping...\n");
+
+    /* Duplicate unique key maps ORA-00001 to CORM_ERR_DUP */
+    ora_user_t u_dup = {.name = "alice", .age = 40, .score = 10.0};
+    assert(corm_create_one(db, &ora_user_model, &u_dup, NULL) == CORM_ERR_DUP);
+
+    /* CORM_BLOB (with embedded NULs), CORM_DATETIME, and CORM_JSON round-trip */
+    (void)corm_exec(db, "DROP TABLE \"corm_ora_it_types\"");
+    assert(corm_exec(db,
+                     "CREATE TABLE \"corm_ora_it_types\" "
+                     "(\"id\" NUMBER(19) PRIMARY KEY, "
+                     "\"payload\" BLOB, "
+                     "\"ts\" TIMESTAMP WITH TIME ZONE, "
+                     "\"meta\" CLOB)") == CORM_OK);
+
+    const unsigned char raw_bytes[6] = {0x00, 0x01, 0xDE, 0xAD, 0xBE, 0xEF};
+    const int64_t       epoch_ts = 1709296496LL;
+    const char*         json_doc = "{\"k\":1}";
+    corm_value_t        ins_params[4] = {
+        {.type = CORM_INT64,    .is_null = false, .v.i = 1              },
+        {.type = CORM_BLOB,
+         .is_null = false,
+         .v.blob = {.data = (void*)raw_bytes, .len = sizeof(raw_bytes)} },
+        {.type = CORM_DATETIME, .is_null = false, .v.i = epoch_ts       },
+        {.type = CORM_JSON,     .is_null = false, .v.s = (char*)json_doc},
+    };
+    assert(corm_exec_params(db,
+                            "INSERT INTO \"corm_ora_it_types\" (\"id\", \"payload\", \"ts\", "
+                            "\"meta\") VALUES (:1, :2, :3, :4)",
+                            ins_params,
+                            4) == CORM_OK);
+
+    corm_value_t sel_params[1] = {
+        {.type = CORM_INT64, .is_null = false, .v.i = 1}
+    };
+    corm_result_t* res = NULL;
+    assert(corm_raw_params(db,
+                           "SELECT \"payload\", \"ts\", \"meta\" FROM \"corm_ora_it_types\" "
+                           "WHERE \"id\" = :1",
+                           sel_params,
+                           1,
+                           &res) == CORM_OK);
+    assert(res != NULL && corm_result_row_count(res) == 1);
+    corm_value_t* bval = corm_result_value(res, 0, 0);
+    assert(bval != NULL && !bval->is_null && bval->type == CORM_BLOB && bval->v.blob.data != NULL &&
+           bval->v.blob.len == sizeof(raw_bytes) &&
+           memcmp(bval->v.blob.data, raw_bytes, sizeof(raw_bytes)) == 0);
+    corm_value_t* tsval = corm_result_value(res, 0, 1);
+    assert(tsval != NULL && !tsval->is_null && tsval->type == CORM_DATETIME &&
+           tsval->v.i == epoch_ts);
+    const char* got_json = corm_result_string(res, 0, 2);
+    assert(got_json != NULL && strcmp(got_json, json_doc) == 0);
+    corm_result_release(res);
+
+    assert(corm_exec(db, "DROP TABLE \"corm_ora_it_types\"") == CORM_OK);
 }
 
 static void
@@ -156,7 +217,7 @@ test_tx_isolation_and_migrator(corm_t* db)
                   "(\"id\" NUMBER(19) PRIMARY KEY, \"tag\" VARCHAR2(64))",
         .down_sql = "DROP TABLE \"corm_ora_it_mig\"",
     };
-    assert(corm_migrator_add(migr, m_v1) == CORM_OK);
+    assert(corm_migrator_add(migr, &m_v1) == CORM_OK);
     assert(corm_migrator_up(migr, 0) == CORM_OK);
 
     corm_migration_info_t* infos = NULL;
@@ -294,6 +355,7 @@ main(void)
 
     (void)corm_exec(db, "DROP TABLE \"corm_ora_it_users\"");
     test_crud_pagination_and_upsert(db);
+    test_types_and_error_mapping(db);
     test_tx_isolation_and_migrator(db);
     (void)corm_exec(db, "DROP TABLE \"corm_ora_it_users\"");
     assert(corm_close(db) == CORM_OK);

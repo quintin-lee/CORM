@@ -209,6 +209,11 @@ corm_mongo_insert_record(corm_t*                  db,
 
     mongoc_collection_t* coll =
         mongoc_client_get_collection(mc->client, mc->db_name, model->table_name);
+    if (!coll) {
+        bson_destroy(&opts);
+        bson_destroy(&doc);
+        return CORM_ERR_NOMEM;
+    }
     bson_t       reply;
     bson_error_t merr;
     bool         ok = mongoc_collection_insert_one(coll, &doc, &opts, &reply, &merr);
@@ -311,6 +316,15 @@ corm_mongo_insert_batch(
 
     mongoc_collection_t* coll =
         mongoc_client_get_collection(mc->client, mc->db_name, model->table_name);
+    if (!coll) {
+        bson_destroy(&opts);
+        for (int j = 0; j < built; j++) {
+            bson_destroy(&docs[j]);
+        }
+        corm_free(docs);
+        corm_free((void*)doc_ptrs);
+        return CORM_ERR_NOMEM;
+    }
     bson_t       reply;
     bson_error_t merr;
     bool ok = mongoc_collection_insert_many(coll, doc_ptrs, (size_t)count, &opts, &reply, &merr);
@@ -494,6 +508,10 @@ mongo_collect_cursor_docs(corm_t* db, mongoc_cursor_t* cursor, bson_t*** out_doc
 
     while (mongoc_cursor_next(cursor, &cur_doc)) {
         if (doc_count >= doc_cap) {
+            if (doc_cap > INT_MAX / 2) {
+                mongo_destroy_docs(docs, doc_count);
+                return CORM_ERR_BOUNDS;
+            }
             int      new_cap = doc_cap == 0 ? 16 : doc_cap * 2;
             bson_t** next = (bson_t**)corm_realloc(docs, (size_t)new_cap * sizeof(bson_t*));
             if (!next) {
@@ -610,9 +628,18 @@ corm_mongo_find_query(corm_t* db, const struct corm_query* q, struct corm_result
 
     mongoc_collection_t* coll =
         mongoc_client_get_collection(mc->client, mc->db_name, corm_query_effective_table(q));
+    if (!coll) {
+        bson_destroy(&opts);
+        bson_destroy(&filter);
+        return CORM_ERR_NOMEM;
+    }
     mongoc_cursor_t* cursor = mongoc_collection_find_with_opts(coll, &filter, &opts, NULL);
     bson_destroy(&opts);
     bson_destroy(&filter);
+    if (!cursor) {
+        mongoc_collection_destroy(coll);
+        return CORM_ERR_NOMEM;
+    }
 
     bson_t** docs = NULL;
     int      doc_count = 0;
@@ -684,6 +711,12 @@ corm_mongo_update_query(corm_t* db, const struct corm_query* q, int* out_affecte
 
     mongoc_collection_t* coll =
         mongoc_client_get_collection(mc->client, mc->db_name, corm_query_effective_table(q));
+    if (!coll) {
+        bson_destroy(&opts);
+        bson_destroy(&update);
+        bson_destroy(&filter);
+        return CORM_ERR_NOMEM;
+    }
     bson_t       reply;
     bson_error_t merr;
     bool         ok = mongoc_collection_update_many(coll, &filter, &update, &opts, &reply, &merr);
@@ -744,6 +777,11 @@ corm_mongo_delete_query(corm_t* db, const struct corm_query* q, int* out_affecte
 
     mongoc_collection_t* coll =
         mongoc_client_get_collection(mc->client, mc->db_name, corm_query_effective_table(q));
+    if (!coll) {
+        bson_destroy(&opts);
+        bson_destroy(&filter);
+        return CORM_ERR_NOMEM;
+    }
     bson_t       reply;
     bson_error_t merr;
     bool         ok = mongoc_collection_delete_many(coll, &filter, &opts, &reply, &merr);
@@ -887,6 +925,11 @@ corm_mongo_aggregate_query(corm_t*                  db,
 
     mongoc_collection_t* coll =
         mongoc_client_get_collection(mc->client, mc->db_name, corm_query_effective_table(q));
+    if (!coll) {
+        bson_destroy(&opts);
+        bson_destroy(&filter);
+        return CORM_ERR_NOMEM;
+    }
 
     if (op == CORM_AGG_COUNT) {
         bson_error_t merr;
@@ -950,6 +993,10 @@ corm_mongo_aggregate_query(corm_t*                  db,
     bson_destroy(&pipeline);
     bson_destroy(&opts);
     bson_destroy(&filter);
+    if (!cursor) {
+        mongoc_collection_destroy(coll);
+        return CORM_ERR_NOMEM;
+    }
 
     const bson_t* doc = NULL;
     mongo_extract_agg_val(mongoc_cursor_next(cursor, &doc) ? doc : NULL, op, out_val);

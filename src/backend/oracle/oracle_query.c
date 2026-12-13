@@ -32,13 +32,15 @@ corm_oracle_set_dpi_error(corm_t* db, dpiContext* ctx, const char* fallback_msg)
         memset(&ei, 0, sizeof(ei));
         dpiContext_getError(ctx, &ei);
         if (ei.message && ei.messageLength > 0) {
+            corm_err_t mapped = corm_map_oracle_error(ei.code);
+            db->os_errno = ei.code;
             corm_set_error(db,
-                           CORM_ERR_BACKEND,
+                           mapped,
                            "Oracle error (ORA-%05d): %.*s",
                            ei.code,
                            (int)ei.messageLength,
                            ei.message);
-            return CORM_ERR_BACKEND;
+            return mapped;
         }
     }
     corm_set_error(db, CORM_ERR_BACKEND, "%s", fallback_msg ? fallback_msg : "Oracle error");
@@ -66,13 +68,70 @@ oracle_free_row_cells(corm_value_t* row, uint32_t col_count)
 }
 
 static corm_err_t
-oracle_bind_one(
-    corm_t* db, corm_oracle_conn_t* oconn, dpiStmt* stmt, uint32_t pos, const corm_value_t* v)
+oracle_bind_blob_var(corm_t*             db,
+                     corm_oracle_conn_t* oconn,
+                     dpiStmt*            stmt,
+                     uint32_t            pos,
+                     const corm_value_t* v,
+                     dpiVar**            out_var)
 {
+    *out_var = NULL;
+    if (v->v.blob.len > (size_t)UINT32_MAX) {
+        return CORM_ERR_BOUNDS;
+    }
+    uint32_t cap = (v->v.blob.len > 0) ? (uint32_t)v->v.blob.len : 1U;
+    dpiVar*  var = NULL;
+    dpiData* var_data = NULL;
+    if (dpiConn_newVar(oconn->conn,
+                       DPI_ORACLE_TYPE_LONG_RAW,
+                       DPI_NATIVE_TYPE_BYTES,
+                       1,
+                       cap,
+                       1,
+                       0,
+                       NULL,
+                       &var,
+                       &var_data) != DPI_SUCCESS) {
+        return corm_oracle_set_dpi_error(db, oconn->ctx, "Oracle newVar for BLOB failed");
+    }
+    if (v->is_null) {
+        var_data->isNull = 1;
+    } else if (v->v.blob.len > 0 && v->v.blob.data) {
+        if (dpiVar_setFromBytes(var, 0, (const char*)v->v.blob.data, (uint32_t)v->v.blob.len) !=
+            DPI_SUCCESS) {
+            dpiVar_release(var);
+            return corm_oracle_set_dpi_error(db, oconn->ctx, "Oracle setFromBytes for BLOB failed");
+        }
+    } else {
+        if (dpiVar_setFromBytes(var, 0, "", 0) != DPI_SUCCESS) {
+            dpiVar_release(var);
+            return corm_oracle_set_dpi_error(db, oconn->ctx, "Oracle empty BLOB bind failed");
+        }
+    }
+    if (dpiStmt_bindByPos(stmt, pos, var) != DPI_SUCCESS) {
+        dpiVar_release(var);
+        return corm_oracle_set_dpi_error(db, oconn->ctx, "Oracle bindByPos for BLOB failed");
+    }
+    *out_var = var;
+    return CORM_OK;
+}
+
+static corm_err_t
+oracle_bind_one(corm_t*             db,
+                corm_oracle_conn_t* oconn,
+                dpiStmt*            stmt,
+                uint32_t            pos,
+                const corm_value_t* v,
+                dpiVar**            out_var)
+{
+    *out_var = NULL;
     corm_err_t bcheck = corm_validate_param_bounds(CORM_BACKEND_ORACLE, v);
     if (bcheck != CORM_OK) {
         corm_set_error(db, bcheck, "Oracle bind parameter %u exceeds bounds", pos);
         return bcheck;
+    }
+    if (v->type == CORM_BLOB) {
+        return oracle_bind_blob_var(db, oconn, stmt, pos, v, out_var);
     }
 
     dpiData data;
@@ -142,11 +201,6 @@ oracle_bind_one(
             data.value.asTimestamp.fsecond = 0;
             break;
         }
-        case CORM_BLOB:
-            native_type = DPI_NATIVE_TYPE_BYTES;
-            data.value.asBytes.ptr = (char*)v->v.blob.data;
-            data.value.asBytes.length = (uint32_t)v->v.blob.len;
-            break;
         case CORM_STRING:
         case CORM_TEXT:
         case CORM_JSON:
@@ -167,28 +221,64 @@ oracle_bind_one(
     return CORM_OK;
 }
 
-static corm_err_t
-oracle_bind_params(
-    corm_t* db, corm_oracle_conn_t* oconn, dpiStmt* stmt, corm_value_t* params, int param_count)
+static void
+oracle_release_vars(dpiVar** vars, int count)
 {
+    if (!vars) {
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        if (vars[i]) {
+            dpiVar_release(vars[i]);
+        }
+    }
+    corm_free(vars);
+}
+
+static corm_err_t
+oracle_bind_params(corm_t*             db,
+                   corm_oracle_conn_t* oconn,
+                   dpiStmt*            stmt,
+                   corm_value_t*       params,
+                   int                 param_count,
+                   dpiVar***           out_vars,
+                   int*                out_var_count)
+{
+    *out_vars = NULL;
+    *out_var_count = 0;
     if (param_count < 0) {
         return CORM_ERR_BOUNDS;
     }
-    if (param_count > 0 && !params) {
+    if (param_count == 0) {
+        return CORM_OK;
+    }
+    if (!params) {
         return CORM_ERR_NULL;
     }
+    dpiVar** vars = (dpiVar**)corm_calloc((size_t)param_count, sizeof(dpiVar*));
+    if (!vars) {
+        return CORM_ERR_NOMEM;
+    }
     for (int i = 0; i < param_count; i++) {
-        corm_err_t err = oracle_bind_one(db, oconn, stmt, (uint32_t)(i + 1), &params[i]);
+        dpiVar*    bvar = NULL;
+        corm_err_t err = oracle_bind_one(db, oconn, stmt, (uint32_t)(i + 1), &params[i], &bvar);
+        vars[i] = bvar;
         if (err != CORM_OK) {
+            oracle_release_vars(vars, param_count);
             return err;
         }
     }
+    *out_vars = vars;
+    *out_var_count = param_count;
     return CORM_OK;
 }
 
 static corm_err_t
-oracle_read_lob_cell(
-    corm_t* db, corm_oracle_conn_t* oconn, dpiLob* lob, bool is_blob, corm_value_t* cell)
+oracle_read_lob_cell(corm_t*             db,
+                     corm_oracle_conn_t* oconn,
+                     dpiLob*             lob,
+                     corm_field_type_t   mapped,
+                     corm_value_t*       cell)
 {
     uint64_t lob_size = 0;
     if (dpiLob_getSize(lob, &lob_size) != DPI_SUCCESS) {
@@ -212,10 +302,13 @@ oracle_read_lob_cell(
     }
     buf[bytes_read] = '\0';
 
-    if (is_blob) {
+    if (mapped == CORM_BLOB) {
         cell->type = CORM_BLOB;
         cell->v.blob.data = (uint8_t*)buf;
         cell->v.blob.len = (size_t)bytes_read;
+    } else if (mapped == CORM_JSON || mapped == CORM_JSONB) {
+        cell->type = mapped;
+        cell->v.s = buf;
     } else {
         cell->type = CORM_TEXT;
         cell->v.s = buf;
@@ -276,24 +369,21 @@ oracle_decode_cell(corm_t*             db,
         cell->type = CORM_BOOL;
         cell->v.b = data->value.asBoolean ? true : false;
         return CORM_OK;
-    case DPI_NATIVE_TYPE_TIMESTAMP: {
-        char ts_buf[64];
-        snprintf(ts_buf,
-                 sizeof(ts_buf),
-                 "%04d-%02u-%02u %02u:%02u:%02u",
-                 (int)data->value.asTimestamp.year,
-                 (unsigned)data->value.asTimestamp.month,
-                 (unsigned)data->value.asTimestamp.day,
-                 (unsigned)data->value.asTimestamp.hour,
-                 (unsigned)data->value.asTimestamp.minute,
-                 (unsigned)data->value.asTimestamp.second);
-        cell->type = CORM_STRING;
-        cell->v.s = corm_strdup(ts_buf);
-        return cell->v.s ? CORM_OK : CORM_ERR_NOMEM;
-    }
+    case DPI_NATIVE_TYPE_TIMESTAMP:
+        cell->type = CORM_DATETIME;
+        cell->v.i = corm_oracle_timestamp_to_epoch(data->value.asTimestamp.year,
+                                                   data->value.asTimestamp.month,
+                                                   data->value.asTimestamp.day,
+                                                   data->value.asTimestamp.hour,
+                                                   data->value.asTimestamp.minute,
+                                                   data->value.asTimestamp.second,
+                                                   data->value.asTimestamp.tzHourOffset,
+                                                   data->value.asTimestamp.tzMinuteOffset);
+        return CORM_OK;
     case DPI_NATIVE_TYPE_LOB: {
-        bool is_blob = (qinfo->typeInfo.oracleTypeNum == DPI_ORACLE_TYPE_BLOB);
-        return oracle_read_lob_cell(db, oconn, data->value.asLOB, is_blob, cell);
+        corm_field_type_t lob_type =
+            (qinfo->typeInfo.oracleTypeNum == DPI_ORACLE_TYPE_BLOB) ? CORM_BLOB : mapped;
+        return oracle_read_lob_cell(db, oconn, data->value.asLOB, lob_type, cell);
     }
     case DPI_NATIVE_TYPE_BYTES:
     default: {
@@ -320,7 +410,9 @@ oracle_decode_cell(corm_t*             db,
             memcpy(copy, data->value.asBytes.ptr, blen);
         }
         copy[blen] = '\0';
-        cell->type = CORM_STRING;
+        cell->type = (mapped == CORM_JSON || mapped == CORM_JSONB || mapped == CORM_TEXT)
+                         ? mapped
+                         : CORM_STRING;
         cell->v.s = copy;
         return CORM_OK;
     }
@@ -409,6 +501,8 @@ corm_oracle_exec(corm_t* db, const char* sql, corm_value_t* params, int param_co
 
     dpiStmt*   stmt = NULL;
     dpiVar*    ret_var = NULL;
+    dpiVar**   bind_vars = NULL;
+    int        bind_var_count = 0;
     dpiData*   ret_data = NULL;
     corm_err_t err = CORM_OK;
     bool       has_ret = corm_oracle_has_returning_into(sql);
@@ -418,7 +512,7 @@ corm_oracle_exec(corm_t* db, const char* sql, corm_value_t* params, int param_co
         return corm_oracle_set_dpi_error(db, oconn->ctx, "Oracle prepareStmt failed");
     }
 
-    err = oracle_bind_params(db, oconn, stmt, params, param_count);
+    err = oracle_bind_params(db, oconn, stmt, params, param_count, &bind_vars, &bind_var_count);
     if (err != CORM_OK) {
         goto cleanup;
     }
@@ -469,6 +563,7 @@ corm_oracle_exec(corm_t* db, const char* sql, corm_value_t* params, int param_co
     }
 
 cleanup:
+    oracle_release_vars(bind_vars, bind_var_count);
     if (ret_var) {
         dpiVar_release(ret_var);
     }
@@ -492,6 +587,8 @@ corm_oracle_query(
     }
 
     dpiStmt*       stmt = NULL;
+    dpiVar**       bind_vars = NULL;
+    int            bind_var_count = 0;
     dpiQueryInfo*  qinfos = NULL;
     corm_result_t* res = NULL;
     corm_value_t** rows = NULL;
@@ -504,7 +601,7 @@ corm_oracle_query(
         return corm_oracle_set_dpi_error(db, oconn->ctx, "Oracle prepareStmt failed");
     }
 
-    err = oracle_bind_params(db, oconn, stmt, params, param_count);
+    err = oracle_bind_params(db, oconn, stmt, params, param_count, &bind_vars, &bind_var_count);
     if (err != CORM_OK) {
         goto cleanup;
     }
@@ -546,6 +643,13 @@ corm_oracle_query(
             res->column_names[c] = cname;
             res->column_types[c] = corm_oracle_type_to_corm(qinfos[c].typeInfo.oracleTypeNum,
                                                             qinfos[c].typeInfo.scale);
+            /* Fetch NUMBER(<=19, 0) via DPI_NATIVE_TYPE_INT64 to avoid double 53-bit truncation */
+            if (qinfos[c].typeInfo.oracleTypeNum == DPI_ORACLE_TYPE_NUMBER &&
+                qinfos[c].typeInfo.scale == 0 && qinfos[c].typeInfo.precision > 0 &&
+                qinfos[c].typeInfo.precision <= 19) {
+                (void)dpiStmt_defineValue(
+                    stmt, c + 1, DPI_ORACLE_TYPE_NUMBER, DPI_NATIVE_TYPE_INT64, 0, 0, NULL);
+            }
         }
     }
 
@@ -560,6 +664,7 @@ corm_oracle_query(
     res = NULL;
 
 cleanup:
+    oracle_release_vars(bind_vars, bind_var_count);
     corm_free(qinfos);
     if (rows) {
         for (int r = 0; r < row_count; r++) {

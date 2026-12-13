@@ -69,20 +69,34 @@ corm__pg_describe_table(corm_t* db, const char* table_name, corm_column_info_t**
     }
 
     int n = PQntuples(pgres);
-    *out = (corm_column_info_t*)corm_calloc((size_t)(n > 0 ? n : 0), sizeof(corm_column_info_t));
-    if (!*out && n > 0) {
+    if (n <= 0) {
+        PQclear(pgres);
+        *out = NULL;
+        *count = 0;
+        return CORM_OK;
+    }
+    *out = (corm_column_info_t*)corm_calloc((size_t)n, sizeof(corm_column_info_t));
+    if (!*out) {
         PQclear(pgres);
         return CORM_ERR_NOMEM;
     }
 
     for (int i = 0; i < n; i++) {
         corm_column_info_t* col = &(*out)[i];
-        col->name = corm_strdup(PQgetvalue(pgres, i, 0));
-        col->type_name = corm_strdup(PQgetvalue(pgres, i, 1));
+        const char*         name = PQgetvalue(pgres, i, 0);
+        const char*         type = PQgetvalue(pgres, i, 1);
+        const char*         def = PQgetvalue(pgres, i, 4);
+        col->name = corm_strdup(name);
+        col->type_name = corm_strdup(type);
         col->not_null = (strcmp(PQgetvalue(pgres, i, 2), "NO") == 0) ? 1 : 0;
         col->is_pk = (PQgetvalue(pgres, i, 3)[0] == '1') ? 1 : 0;
-        const char* def = PQgetvalue(pgres, i, 4);
-        col->default_value = (def && def[0] != '\0') ? corm_strdup(def) : NULL;
+        if (!col->name || !col->type_name ||
+            (def && def[0] != '\0' && !(col->default_value = corm_strdup(def)))) {
+            corm_column_info_free(*out, i + 1);
+            *out = NULL;
+            PQclear(pgres);
+            return CORM_ERR_NOMEM;
+        }
     }
 
     PQclear(pgres);

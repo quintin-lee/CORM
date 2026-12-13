@@ -74,6 +74,15 @@ corm_oracle_parse_dsn(const char* dsn, corm_oracle_dsn_t* out, char* err_buf, si
 corm_err_t corm_oracle_build_connect_str(const corm_oracle_dsn_t* dsn, char* out, size_t out_sz);
 corm_field_type_t corm_oracle_type_to_corm(uint32_t oracle_type_num, int scale);
 bool              corm_oracle_has_returning_into(const char* sql);
+corm_err_t        corm_map_oracle_error(int ora_code);
+int64_t           corm_oracle_timestamp_to_epoch(int16_t year,
+                                                 uint8_t month,
+                                                 uint8_t day,
+                                                 uint8_t hour,
+                                                 uint8_t minute,
+                                                 uint8_t second,
+                                                 int8_t  tz_hour,
+                                                 int8_t  tz_min);
 
 /* ── Redis DSN, namespaced key formatter & exponential-backoff circuit breaker ── */
 typedef struct corm_redis_dsn {

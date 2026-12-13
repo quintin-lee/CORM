@@ -99,14 +99,33 @@ corm__sqlite_describe_table(corm_t*              db,
             }
         }
         corm_column_info_t* col = &(*out)[n++];
-        const char*         name = (const char*)sqlite3_column_text(stmt, 1);
-        const char*         type = (const char*)sqlite3_column_text(stmt, 2);
-        col->name = name ? corm_strdup(name) : NULL;
-        col->type_name = type ? corm_strdup(type) : NULL;
+        memset(col, 0, sizeof(*col));
+        const char* name = (const char*)sqlite3_column_text(stmt, 1);
+        const char* type = (const char*)sqlite3_column_text(stmt, 2);
+        const char* def = (const char*)sqlite3_column_text(stmt, 4);
         col->not_null = sqlite3_column_int(stmt, 3);
         col->is_pk = sqlite3_column_int(stmt, 5);
-        const char* def = (const char*)sqlite3_column_text(stmt, 4);
-        col->default_value = def ? corm_strdup(def) : NULL;
+        if (name) {
+            col->name = corm_strdup(name);
+            if (!col->name) {
+                err = CORM_ERR_NOMEM;
+                goto fail;
+            }
+        }
+        if (type) {
+            col->type_name = corm_strdup(type);
+            if (!col->type_name) {
+                err = CORM_ERR_NOMEM;
+                goto fail;
+            }
+        }
+        if (def) {
+            col->default_value = corm_strdup(def);
+            if (!col->default_value) {
+                err = CORM_ERR_NOMEM;
+                goto fail;
+            }
+        }
     }
     if (step_rc != SQLITE_DONE) {
         err = CORM_ERR_BACKEND;

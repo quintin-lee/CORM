@@ -62,6 +62,47 @@ mysql_cmp_idx_row(const void* a, const void* b)
 }
 
 static corm_err_t
+mysql_quote_table_ident(const char* table_name, char* out, size_t out_sz)
+{
+    if (!table_name || !out) {
+        return CORM_ERR_NULL;
+    }
+    const char* dot = strchr(table_name, '.');
+    if (!dot) {
+        char       escaped[256];
+        corm_err_t err = corm_mysql_escape_ident(table_name, escaped, sizeof(escaped));
+        if (err != CORM_OK) {
+            return err;
+        }
+        int n = snprintf(out, out_sz, "`%s`", escaped);
+        return (n < 0 || (size_t)n >= out_sz) ? CORM_ERR_BOUNDS : CORM_OK;
+    }
+
+    size_t      schema_len = (size_t)(dot - table_name);
+    const char* tbl_part = dot + 1;
+    if (schema_len == 0 || schema_len >= 256 || !tbl_part[0] || strchr(tbl_part, '.') != NULL) {
+        return CORM_ERR_TYPE;
+    }
+
+    char schema[256];
+    memcpy(schema, table_name, schema_len);
+    schema[schema_len] = '\0';
+
+    char       esc_schema[512];
+    char       esc_tbl[512];
+    corm_err_t err = corm_mysql_escape_ident(schema, esc_schema, sizeof(esc_schema));
+    if (err != CORM_OK) {
+        return err;
+    }
+    err = corm_mysql_escape_ident(tbl_part, esc_tbl, sizeof(esc_tbl));
+    if (err != CORM_OK) {
+        return err;
+    }
+    int n = snprintf(out, out_sz, "`%s`.`%s`", esc_schema, esc_tbl);
+    return (n < 0 || (size_t)n >= out_sz) ? CORM_ERR_BOUNDS : CORM_OK;
+}
+
+static corm_err_t
 mysql_collect_index_rows(corm_t*           db,
                          MYSQL*            handle,
                          const char*       sql,
@@ -176,15 +217,16 @@ corm_mysql_describe_table(corm_t* db, const char* table_name, corm_column_info_t
         return CORM_ERR_TYPE;
     }
 
-    char       escaped[256];
-    corm_err_t eerr = corm_mysql_escape_ident(table_name, escaped, sizeof(escaped));
+    char       quoted[512];
+    corm_err_t eerr = mysql_quote_table_ident(table_name, quoted, sizeof(quoted));
     if (eerr != CORM_OK) {
-        corm_set_err_msg(db, "table name too long");
+        corm_set_err_msg(
+            db, eerr == CORM_ERR_TYPE ? "invalid table identifier" : "table name too long");
         return eerr;
     }
 
-    char sql[512];
-    int  sn = snprintf(sql, sizeof(sql), "SHOW COLUMNS FROM `%s`", escaped);
+    char sql[640];
+    int  sn = snprintf(sql, sizeof(sql), "SHOW COLUMNS FROM %s", quoted);
     if (sn < 0 || (size_t)sn >= sizeof(sql)) {
         return CORM_ERR_BOUNDS;
     }
@@ -281,15 +323,16 @@ corm_mysql_describe_indexes(corm_t* db, const char* table_name, corm_index_info_
         return CORM_ERR_TYPE;
     }
 
-    char       escaped[256];
-    corm_err_t eerr = corm_mysql_escape_ident(table_name, escaped, sizeof(escaped));
+    char       quoted[512];
+    corm_err_t eerr = mysql_quote_table_ident(table_name, quoted, sizeof(quoted));
     if (eerr != CORM_OK) {
-        corm_set_err_msg(db, "table name too long");
+        corm_set_err_msg(
+            db, eerr == CORM_ERR_TYPE ? "invalid table identifier" : "table name too long");
         return eerr;
     }
 
-    char sql[512];
-    int  sn = snprintf(sql, sizeof(sql), "SHOW INDEX FROM `%s`", escaped);
+    char sql[640];
+    int  sn = snprintf(sql, sizeof(sql), "SHOW INDEX FROM %s", quoted);
     if (sn < 0 || (size_t)sn >= sizeof(sql)) {
         return CORM_ERR_BOUNDS;
     }

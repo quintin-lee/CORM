@@ -523,7 +523,7 @@ test_types_bounds_and_returning_detection(void)
     assert(corm_oracle_type_to_corm(CORM_ORA_TYPE_NATIVE_INT, 0) == CORM_INT64);
     assert(corm_oracle_type_to_corm(CORM_ORA_TYPE_NATIVE_UINT, 0) == CORM_INT64);
     assert(corm_oracle_type_to_corm(CORM_ORA_TYPE_NUMBER, 0) == CORM_INT64);
-    assert(corm_oracle_type_to_corm(CORM_ORA_TYPE_NUMBER, -127) == CORM_INT64);
+    assert(corm_oracle_type_to_corm(CORM_ORA_TYPE_NUMBER, -127) == CORM_DOUBLE);
     assert(corm_oracle_type_to_corm(CORM_ORA_TYPE_NUMBER, 4) == CORM_DOUBLE);
     assert(corm_oracle_type_to_corm(CORM_ORA_TYPE_NATIVE_FLOAT, 0) == CORM_FLOAT);
     assert(corm_oracle_type_to_corm(CORM_ORA_TYPE_NATIVE_DOUBLE, 0) == CORM_DOUBLE);
@@ -564,6 +564,33 @@ test_types_bounds_and_returning_detection(void)
                "INSERT INTO \"t\" (\"a\") VALUES (:1) RETURNING \"id\"") == false);
     assert(corm_oracle_has_returning_into(
                "INSERT INTO \"t\" (\"a\") VALUES (:1) RETURNING \"id\" INTO :2 EXTRA") == false);
+    assert(corm_oracle_has_returning_into(
+               "INSERT INTO \"t\" (\"a\") VALUES ('RETURNING \"id\" INTO :2')") == false);
+    assert(corm_oracle_has_returning_into(
+               "INSERT INTO \"t\" (\"a\") VALUES (:1) -- RETURNING \"id\" INTO :2") == false);
+    assert(corm_oracle_has_returning_into("INSERT INTO \"t\" (\"a\") VALUES (:1) /* RETURNING "
+                                          "\"id\" INTO :2 */ RETURNING \"id\" INTO :2") == true);
+    assert(corm_oracle_has_returning_into(
+               "INSERT INTO \"t\" (\"a\") VALUES ('it''s ok') RETURNING \"id\" INTO :2") == true);
+
+    /* ORA-* error mapping */
+    assert(corm_map_oracle_error(1) == CORM_ERR_DUP);
+    assert(corm_map_oracle_error(1400) == CORM_ERR_NOTNULL);
+    assert(corm_map_oracle_error(2291) == CORM_ERR_CONSTRAINT);
+    assert(corm_map_oracle_error(60) == CORM_ERR_BUSY);
+    assert(corm_map_oracle_error(1013) == CORM_ERR_TIMEOUT);
+    assert(corm_map_oracle_error(1017) == CORM_ERR_AUTH);
+    assert(corm_map_oracle_error(3114) == CORM_ERR_RESET);
+    assert(corm_map_oracle_error(12541) == CORM_ERR_CONN);
+    assert(corm_map_oracle_error(942) == CORM_ERR_NOTFOUND);
+    assert(corm_map_oracle_error(99999) == CORM_ERR_BACKEND);
+
+    /* Portable UTC timestamp epoch conversion with tz offsets */
+    assert(corm_oracle_timestamp_to_epoch(1970, 1, 1, 0, 0, 0, 0, 0) == 0);
+    assert(corm_oracle_timestamp_to_epoch(1969, 12, 31, 23, 59, 59, 0, 0) == -1);
+    int64_t t_utc = corm_oracle_timestamp_to_epoch(2024, 3, 1, 12, 34, 56, 0, 0);
+    assert(t_utc == corm_oracle_timestamp_to_epoch(2024, 3, 1, 20, 34, 56, 8, 0));
+    assert(t_utc == corm_oracle_timestamp_to_epoch(2024, 3, 1, 7, 34, 56, -5, 0));
 }
 
 /* ── 4. Dialect, expressions & SQL builder ── */

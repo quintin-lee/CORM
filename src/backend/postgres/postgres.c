@@ -217,7 +217,9 @@ pg_open(corm_t* db, const char* dsn)
         return CORM_ERR_BACKEND;
     }
 
-    if (db->config.timeout_ms > 0) {
+    /* Skip session-level SET timeouts when stmt_cache_size < 0 (e.g. PgBouncer
+     * transaction pooling where session state bleeds or breaks). */
+    if (db->config.timeout_ms > 0 && db->config.stmt_cache_size >= 0) {
         char stmt_sql[96];
         snprintf(stmt_sql,
                  sizeof(stmt_sql),
