@@ -78,7 +78,8 @@ run_redis_core_suite(corm_cache_t* cache)
     corm_model_t* models[1] = {&ru_model};
     assert(corm_auto_migrate(db, models, 1) == CORM_OK);
 
-    corm_cache_config_t cfg = {.default_ttl_ms = 10000,
+    corm_cache_config_t cfg = {.struct_size = sizeof(corm_cache_config_t),
+                               .default_ttl_ms = 10000,
                                .lock_ttl_ms = 5000,
                                .key_prefix = "corm_it_q",
                                .fail_open = false};

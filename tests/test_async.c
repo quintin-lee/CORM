@@ -4,6 +4,7 @@
 #include "corm/query.h"
 #include "../src/internal/corm_internal.h"
 #include <assert.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -510,6 +511,10 @@ test_async_preload_unsupported(void)
     printf("  PASS\n");
 }
 
+static pthread_mutex_t g_slow_gate_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_slow_gate_cond = PTHREAD_COND_INITIALIZER;
+static bool            g_slow_gate_release = false;
+
 static corm_err_t
 slow_delay_query_cb(corm_t* db, const char* sql, corm_value_t* params, int n, corm_result_t** out)
 {
@@ -517,8 +522,11 @@ slow_delay_query_cb(corm_t* db, const char* sql, corm_value_t* params, int n, co
     (void)sql;
     (void)params;
     (void)n;
-    struct timespec ts = {.tv_sec = 0, .tv_nsec = 80000000L};
-    nanosleep(&ts, NULL);
+    pthread_mutex_lock(&g_slow_gate_mu);
+    while (!g_slow_gate_release) {
+        pthread_cond_wait(&g_slow_gate_cond, &g_slow_gate_mu);
+    }
+    pthread_mutex_unlock(&g_slow_gate_mu);
     *out = corm_result_new(0, 0);
     return *out ? CORM_OK : CORM_ERR_NOMEM;
 }
@@ -581,12 +589,16 @@ test_async_wait_timeout_and_cancel_race(void)
     corm_future_free(df2);
     corm_query_free(dq2);
 
-    /* Short wait_timeout (15ms) on slow 80ms query must time out (return 0), then wait() finishes */
+    /* Short wait_timeout (15ms) on gated slow query must time out (return 0), then release & wait() */
     corm_backend_t saved = *db->backend;
     corm_backend_t custom = saved;
     custom.query = slow_delay_query_cb;
     db->backend = &custom;
     db->backend_ops = custom;
+
+    pthread_mutex_lock(&g_slow_gate_mu);
+    g_slow_gate_release = false;
+    pthread_mutex_unlock(&g_slow_gate_mu);
 
     corm_query_t* sq = corm_query_new(db, &test_user_model);
     corm_query_table(sq, "wt");
@@ -594,6 +606,12 @@ test_async_wait_timeout_and_cancel_race(void)
     assert(corm_query_async(sq, &sf) == CORM_OK);
     assert(corm_future_wait_timeout(sf, 15) == 0);
     assert(corm_future_cancel(sf) == CORM_OK);
+
+    pthread_mutex_lock(&g_slow_gate_mu);
+    g_slow_gate_release = true;
+    pthread_cond_broadcast(&g_slow_gate_cond);
+    pthread_mutex_unlock(&g_slow_gate_mu);
+
     corm_future_wait(sf);
     assert(corm_future_ready(sf) == 1);
     corm_future_free(sf);
