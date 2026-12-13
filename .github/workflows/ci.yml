@@ -34,6 +34,23 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libsqlite3-dev pkg-config
 
+      - name: Install ODPI-C driver (compile+link Oracle backend; no Instant Client)
+        run: |
+          set -euo pipefail
+          # Oracle tests skip at runtime without CORM_ORACLE_DSN, so only the
+          # ODPI-C driver is needed here. The nightly soak job installs the full
+          # Oracle Instant Client chain on top of this.
+          if ! pkg-config --exists odpic; then
+            sudo apt-get install -y -qq --no-upgrade libodpic-dev || true
+          fi
+          if ! pkg-config --exists odpic && ! ls /usr/local/lib/libodpic.so >/dev/null 2>&1; then
+            git clone --depth 1 --branch v5.6.0 https://github.com/oracle/odpi.git /tmp/odpi
+            make -C /tmp/odpi -j"$(nproc)"
+            sudo make -C /tmp/odpi install PREFIX=/usr/local
+            sudo ldconfig
+          fi
+          pkg-config --exists odpic && echo "ODPI-C: $(pkg-config --modversion odpic)" || echo "ODPI-C via /usr/local"
+
       - name: Configure CMake
         run: >
           cmake -B build

@@ -573,6 +573,14 @@ endif()
 if(CORM_WITH_ORACLE AND ORACLE_FOUND)
     add_executable(test_oracle_integration tests/test_oracle_integration.c)
     target_link_libraries(test_oracle_integration corm ${ODPIC_LIBS_USED} pthread)
+    # ctest entry: skipped cleanly (exit 0) unless CORM_ORACLE_DSN is set.
+    # The shell pre-check avoids exec'ing the binary in environments that have
+    # the ODPI-C driver but not the Oracle Instant Client (libclntsh), where
+    # even process load would fail; the nightly Oracle soak job exports the
+    # DSN and runs the test against a live FREEPDB1 instance.
+    add_test(NAME test_oracle_integration
+             COMMAND /bin/sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/oracle_it_skip.sh"
+                     "$<TARGET_FILE:test_oracle_integration>")
 endif()
 
 if(CORM_WITH_REDIS AND REDIS_FOUND)
