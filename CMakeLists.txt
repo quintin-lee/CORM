@@ -183,7 +183,9 @@ if(CORM_WITH_ORACLE)
         else()
             set(ODPIC_LIBS_USED ${ODPIC_LIBRARIES})
         endif()
-        list(APPEND CORM_EXTRA_LIBS ${ODPIC_LIBS_USED})
+        # ODPI-C thick-mode drivers use math calls (floor/etc.) and libm
+        # does not propagate through -lodpic; link it explicitly.
+        list(APPEND CORM_EXTRA_LIBS ${ODPIC_LIBS_USED} m)
         message(STATUS "Oracle (ODPI-C): FOUND (${ODPIC_LIBS_USED})")
     else()
         message(STATUS "Oracle (ODPI-C): NOT FOUND (using stub)")
@@ -572,7 +574,7 @@ endif()
 
 if(CORM_WITH_ORACLE AND ORACLE_FOUND)
     add_executable(test_oracle_integration tests/test_oracle_integration.c)
-    target_link_libraries(test_oracle_integration corm ${ODPIC_LIBS_USED} pthread)
+    target_link_libraries(test_oracle_integration corm ${ODPIC_LIBS_USED} m pthread)
     # ctest entry: skipped cleanly (exit 0) unless CORM_ORACLE_DSN is set.
     # The shell pre-check avoids exec'ing the binary in environments that have
     # the ODPI-C driver but not the Oracle Instant Client (libclntsh), where
