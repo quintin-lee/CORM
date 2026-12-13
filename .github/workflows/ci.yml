@@ -628,7 +628,9 @@ jobs:
           # with margin. This lane additionally runs TLS / PgBouncer /
           # Mongo TLS+replica paths the local measurement lacked, so real
           # numbers sit above the local ones. The mongodb gate is an
-          # initial baseline (40/60) until the first CI measurement lands;
+          # initial baseline (40/60), not a local measurement: if the first
+          # CI measurement lands below it, calibrate the gate down to the
+          # measured value once, and only then does the ratchet apply --
           # raise any gate after real coverage improvement lands.
           gate() {
             local filter="$1" label="$2" line="$3" func="$4"
