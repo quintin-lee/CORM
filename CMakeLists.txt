@@ -250,6 +250,7 @@ endif()
 
 # ── Sources ──
 set(CORM_SOURCES
+    src/core/alloc.c
     src/core/corm.c
     src/core/corm_tx.c
     src/core/corm_error.c
@@ -274,11 +275,15 @@ set(CORM_SOURCES
     src/runtime/async.c
     src/backend/backend.c
     src/backend/sqlite3/sqlite3.c
+    src/backend/sqlite3/sqlite3_rows.c
+    src/backend/sqlite3/sqlite3_schema.c
     src/backend/mysql/mysql.c
     src/backend/mysql/mysql_dsn.c
     src/backend/mysql/mysql_query.c
     src/backend/mysql/mysql_ddl.c
     src/backend/postgres/postgres.c
+    src/backend/postgres/postgres_params.c
+    src/backend/postgres/postgres_schema.c
     src/backend/postgres/postgres_dsn.c
     src/backend/mongodb/mongodb.c
     src/backend/mongodb/mongodb_crud.c

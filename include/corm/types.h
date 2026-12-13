@@ -18,11 +18,7 @@ extern "C" {
 
 /** ABI version number. Increment when struct layouts or vtable signatures
  * change in a way that breaks binary compatibility. */
-#define CORM_ABI_VERSION 2
-
-/** Maximum supported table-name length in bytes, excluding the NUL terminator.
- *  Keeps cache keys (prefix:q:<table>:v<ver>:<hash>) within their fixed buffer. */
-#define CORM_MAX_TABLE_NAME_LEN 128
+#define CORM_ABI_VERSION 3
 
 /* ── Error codes ──
  *

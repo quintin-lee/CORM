@@ -206,7 +206,7 @@ corm_validate_model(const corm_model_t* model)
         return CORM_ERR_NULL;
     }
     size_t table_len = strlen(model->table_name);
-    if (table_len == 0 || table_len > CORM_MAX_TABLE_NAME_LEN) {
+    if (table_len == 0) {
         return CORM_ERR_BOUNDS;
     }
     if (!corm_is_simple_identifier(model->table_name)) {

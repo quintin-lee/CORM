@@ -32,7 +32,7 @@ corm_set_error(corm_t* db, corm_err_t err_code, const char* fmt, ...)
         return;
     }
     size_t needed = (size_t)n + 1;
-    char*  nb = (char*)corm_realloc(db->err_msg, needed);
+    char*  nb = (char*)corm_ctx_realloc(db, db->err_msg, needed);
     if (!nb) {
         return;
     }
@@ -56,7 +56,7 @@ corm_set_error_sql(corm_t* db, corm_err_t err_code, const char* sql, const char*
     db->os_errno = 0;
     if (sql) {
         size_t len = strlen(sql) + 1;
-        char*  ns = (char*)corm_realloc(db->err_sql, len);
+        char*  ns = (char*)corm_ctx_realloc(db, db->err_sql, len);
         if (ns) {
             db->err_sql = ns;
             memcpy(db->err_sql, sql, len);
@@ -75,7 +75,7 @@ corm_set_error_sql(corm_t* db, corm_err_t err_code, const char* sql, const char*
         return;
     }
     size_t needed = (size_t)m + 1;
-    char*  nm = (char*)corm_realloc(db->err_msg, needed);
+    char*  nm = (char*)corm_ctx_realloc(db, db->err_msg, needed);
     if (!nm) {
         return;
     }
@@ -114,7 +114,7 @@ corm_set_err_msg(corm_t* db, const char* fmt, ...)
         return;
     }
     size_t needed = (size_t)n + 1;
-    char*  nb = (char*)corm_realloc(db->err_msg, needed);
+    char*  nb = (char*)corm_ctx_realloc(db, db->err_msg, needed);
     if (!nb) {
         return;
     }
@@ -133,7 +133,7 @@ corm_set_err_sql(corm_t* db, const char* sql)
         return;
     }
     size_t len = strlen(sql) + 1;
-    char*  ns = (char*)corm_realloc(db->err_sql, len);
+    char*  ns = (char*)corm_ctx_realloc(db, db->err_sql, len);
     if (!ns) {
         return;
     }

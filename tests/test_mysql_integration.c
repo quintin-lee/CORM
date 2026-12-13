@@ -730,13 +730,175 @@ test_mysql_tls(void)
     return 1;
 }
 
+/* ── KILL QUERY interrupt via a pool-borrowed control connection ── */
+
+typedef struct {
+    corm_t*     db;
+    const char* sql;
+    corm_err_t  rc;
+    int64_t     elapsed_ms;
+} kill_query_job_t;
+
+static void*
+kill_query_worker(void* arg)
+{
+    kill_query_job_t* job = (kill_query_job_t*)arg;
+    struct timespec   t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    corm_result_t* res = NULL;
+    job->rc = corm_raw(job->db, job->sql, &res);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    job->elapsed_ms =
+        (int64_t)(t1.tv_sec - t0.tv_sec) * 1000 + (int64_t)(t1.tv_nsec - t0.tv_nsec) / 1000000;
+    corm_result_release(res);
+    return NULL;
+}
+
+static int
+test_mysql_kill_query(void)
+{
+    char dsn_buf[256];
+    build_mysql_dsn(dsn_buf, sizeof(dsn_buf));
+
+    const corm_backend_t* mysql_be = corm_get_backend(CORM_BACKEND_MYSQL);
+    if (!mysql_be || !mysql_be->interrupt) {
+        fprintf(stderr, "MySQL backend missing interrupt hook\n");
+        return 0;
+    }
+
+    /* (a) Pool with a spare idle connection: interrupt borrows it as a
+     *     control connection and KILLs the in-flight query. */
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    cfg.max_open_conns = 2;
+    cfg.max_idle_conns = 2;
+    /* Keep the I/O timeout far above SLEEP(5): timeout_ms also feeds
+     * MYSQL_OPT_READ_TIMEOUT, and a 5 s cap would race the query itself. */
+    cfg.timeout_ms = 30000;
+    corm_pool_t* pool = NULL;
+    if (corm_pool_create(dsn_buf, cfg, &pool) != CORM_OK || !pool) {
+        fprintf(stderr, "MySQL KILL QUERY pool create failed\n");
+        return 0;
+    }
+
+    corm_t *conn_a = NULL, *conn_b = NULL;
+    if (corm_pool_acquire(pool, &conn_a) != CORM_OK ||
+        corm_pool_acquire(pool, &conn_b) != CORM_OK) {
+        fprintf(stderr, "MySQL KILL QUERY pool acquire failed\n");
+        corm_pool_destroy(pool);
+        return 0;
+    }
+    /* conn_b back to idle: the pool now holds the control conn for KILL QUERY */
+    if (corm_pool_release(pool, conn_b) != CORM_OK) {
+        fprintf(stderr, "MySQL KILL QUERY pool release (warm idle) failed\n");
+        corm_pool_destroy(pool);
+        return 0;
+    }
+
+    if (!corm_backend_supports_interrupt(conn_a)) {
+        fprintf(stderr, "MySQL must advertise interrupt capability\n");
+        corm_pool_destroy(pool);
+        return 0;
+    }
+
+    kill_query_job_t job = {.db = conn_a, .sql = "SELECT SLEEP(5)", .rc = CORM_OK, .elapsed_ms = 0};
+    pthread_t        tid;
+    if (pthread_create(&tid, NULL, kill_query_worker, &job) != 0) {
+        fprintf(stderr, "MySQL KILL QUERY worker spawn failed\n");
+        corm_pool_destroy(pool);
+        return 0;
+    }
+    mysql_sleep_ms(300); /* let SLEEP(5) reach the server */
+    mysql_be->interrupt(conn_a);
+    pthread_join(tid, NULL);
+
+    /* The query must terminate well before its full 5 s runtime. The
+     * statement-level KILL surfaces as either an error (ER_QUERY_INTERRUPTED)
+     * or a clean empty result depending on server version — both are fine. */
+    if (job.elapsed_ms >= 4000) {
+        fprintf(stderr,
+                "MySQL KILL QUERY did not interrupt: rc=%s elapsed=%lld ms\n",
+                corm_err_string(job.rc),
+                (long long)job.elapsed_ms);
+        corm_pool_destroy(pool);
+        return 0;
+    }
+    /* KILL QUERY must terminate only the statement: the connection itself
+     * stays usable for subsequent queries. */
+    {
+        corm_result_t* alive = NULL;
+        if (corm_raw(conn_a, "SELECT 1", &alive) != CORM_OK || !alive || alive->row_count != 1) {
+            fprintf(stderr,
+                    "MySQL KILL QUERY left conn_a unusable: %s\n",
+                    corm_get_error(conn_a)->message);
+            corm_result_release(alive);
+            corm_pool_destroy(pool);
+            return 0;
+        }
+        corm_result_release(alive);
+    }
+    printf("MySQL KILL QUERY interrupted in %lld ms\n", (long long)job.elapsed_ms);
+
+    if (corm_pool_release(pool, conn_a) != CORM_OK || corm_pool_destroy(pool) != CORM_OK) {
+        fprintf(stderr, "MySQL KILL QUERY pool teardown failed\n");
+        return 0;
+    }
+
+    /* (b) Exhausted single-connection pool: interrupt must degrade to
+     *     mark-only — no control conn, no crash, query runs its course. */
+    corm_config_t cfg1 = CORM_DEFAULT_CONFIG;
+    cfg1.max_open_conns = 1;
+    cfg1.max_idle_conns = 1;
+    /* Keep the I/O timeout far above SLEEP(5): timeout_ms also feeds
+     * MYSQL_OPT_READ_TIMEOUT, and a 5 s cap would race the query itself. */
+    cfg1.timeout_ms = 30000;
+    corm_pool_t* pool1 = NULL;
+    if (corm_pool_create(dsn_buf, cfg1, &pool1) != CORM_OK || !pool1) {
+        fprintf(stderr, "MySQL KILL QUERY single-conn pool create failed\n");
+        return 0;
+    }
+    corm_t* solo = NULL;
+    if (corm_pool_acquire(pool1, &solo) != CORM_OK) {
+        fprintf(stderr, "MySQL KILL QUERY single-conn acquire failed\n");
+        corm_pool_destroy(pool1);
+        return 0;
+    }
+    kill_query_job_t job1 = {.db = solo, .sql = "SELECT SLEEP(5)", .rc = CORM_OK, .elapsed_ms = 0};
+    pthread_t        tid1;
+    if (pthread_create(&tid1, NULL, kill_query_worker, &job1) != 0) {
+        fprintf(stderr, "MySQL KILL QUERY mark-only worker spawn failed\n");
+        corm_pool_destroy(pool1);
+        return 0;
+    }
+    mysql_sleep_ms(300);
+    mysql_be->interrupt(solo); /* pool exhausted -> mark-only, must not crash */
+    pthread_join(tid1, NULL);
+
+    /* SLEEP(5) must run to completion (no KILL on the solo connection), but
+     * CI hosts can be loaded — allow generous slack around the 5 s floor. */
+    if (job1.rc != CORM_OK || job1.elapsed_ms < 4000 || job1.elapsed_ms > 12000) {
+        fprintf(stderr,
+                "MySQL KILL QUERY mark-only degradation wrong: rc=%s elapsed=%lld ms\n",
+                corm_err_string(job1.rc),
+                (long long)job1.elapsed_ms);
+        corm_pool_destroy(pool1);
+        return 0;
+    }
+    printf("MySQL interrupt degraded to mark-only (query completed in %lld ms)\n",
+           (long long)job1.elapsed_ms);
+
+    if (corm_pool_release(pool1, solo) != CORM_OK || corm_pool_destroy(pool1) != CORM_OK) {
+        fprintf(stderr, "MySQL KILL QUERY single-conn teardown failed\n");
+        return 0;
+    }
+    return 1;
+}
+
 int
 main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     int passed = 0;
     int total = 0;
-
     total++;
     passed += test_mysql_connect();
 
@@ -751,6 +913,9 @@ main(void)
 
     total++;
     passed += test_mysql_tls();
+
+    total++;
+    passed += test_mysql_kill_query();
 
     printf("%d/%d integration tests passed\n", passed, total);
     return passed == total ? 0 : 1;

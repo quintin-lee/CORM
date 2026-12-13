@@ -12,7 +12,7 @@
 corm_query_t*
 corm_query_new(corm_t* db, corm_model_t* model)
 {
-    corm_query_t* q = (corm_query_t*)corm_calloc(1, sizeof(corm_query_t));
+    corm_query_t* q = (corm_query_t*)corm_ctx_calloc(db, 1, sizeof(corm_query_t));
     if (!q) {
         return NULL;
     }
@@ -45,7 +45,7 @@ static void
 query_clear_set_items(corm_query_t* q)
 {
     for (int i = 0; i < q->set_count; i++) {
-        corm_free(q->set_items[i].field);
+        corm_ctx_free(q->db, q->set_items[i].field);
         corm_param_free(&q->set_items[i].value);
     }
     q->set_count = 0;
@@ -55,7 +55,7 @@ static void
 query_clear_order_items(corm_query_t* q)
 {
     for (int i = 0; i < q->order_count; i++) {
-        corm_free(q->order_items[i].field);
+        corm_ctx_free(q->db, q->order_items[i].field);
     }
     q->order_count = 0;
 }
@@ -64,7 +64,7 @@ static void
 query_clear_select_fields(corm_query_t* q)
 {
     for (int i = 0; i < q->select_field_count; i++) {
-        corm_free(q->select_fields[i]);
+        corm_ctx_free(q->db, q->select_fields[i]);
     }
     q->select_field_count = 0;
 }
@@ -93,8 +93,8 @@ query_append_set_item(corm_query_t* q, const char* field, corm_value_t val)
 {
     if (q->set_count >= q->set_cap) {
         int              new_cap = q->set_cap == 0 ? 8 : q->set_cap * 2;
-        corm_set_item_t* next =
-            (corm_set_item_t*)corm_realloc(q->set_items, (size_t)new_cap * sizeof(corm_set_item_t));
+        corm_set_item_t* next = (corm_set_item_t*)corm_ctx_realloc(
+            q->db, q->set_items, (size_t)new_cap * sizeof(corm_set_item_t));
         if (!next) {
             query_set_err(q, CORM_ERR_NOMEM);
             return;
@@ -102,14 +102,14 @@ query_append_set_item(corm_query_t* q, const char* field, corm_value_t val)
         q->set_items = next;
         q->set_cap = new_cap;
     }
-    char* field_copy = corm_strdup(field);
+    char* field_copy = corm_ctx_strdup(q->db, field);
     if (!field_copy) {
         query_set_err(q, CORM_ERR_NOMEM);
         return;
     }
     corm_value_t val_copy = val;
     if (!corm_param_deep_copy(&val_copy)) {
-        corm_free(field_copy);
+        corm_ctx_free(q->db, field_copy);
         query_set_err(q, CORM_ERR_NOMEM);
         return;
     }
@@ -169,15 +169,15 @@ query_parse_order_clause(corm_query_t* q, const char* order)
         }
         if (q->order_count >= q->order_cap) {
             int                new_cap = q->order_cap == 0 ? 4 : q->order_cap * 2;
-            corm_order_item_t* next = (corm_order_item_t*)corm_realloc(
-                q->order_items, (size_t)new_cap * sizeof(corm_order_item_t));
+            corm_order_item_t* next = (corm_order_item_t*)corm_ctx_realloc(
+                q->db, q->order_items, (size_t)new_cap * sizeof(corm_order_item_t));
             if (!next) {
                 return;
             }
             q->order_items = next;
             q->order_cap = new_cap;
         }
-        char* copy = corm_strdup(id_buf);
+        char* copy = corm_ctx_strdup(q->db, id_buf);
         if (!copy) {
             return;
         }
@@ -224,14 +224,15 @@ query_parse_select_fields(corm_query_t* q, const char* columns)
         }
         if (q->select_field_count >= q->select_field_cap) {
             int    new_cap = q->select_field_cap == 0 ? 8 : q->select_field_cap * 2;
-            char** next = (char**)corm_realloc(q->select_fields, (size_t)new_cap * sizeof(char*));
+            char** next =
+                (char**)corm_ctx_realloc(q->db, q->select_fields, (size_t)new_cap * sizeof(char*));
             if (!next) {
                 return;
             }
             q->select_fields = next;
             q->select_field_cap = new_cap;
         }
-        char* copy = corm_strdup(id_buf);
+        char* copy = corm_ctx_strdup(q->db, id_buf);
         if (!copy) {
             return;
         }
@@ -246,24 +247,24 @@ corm_query_free_structured_fields(corm_query_t* q)
         return;
     }
     query_clear_set_items(q);
-    corm_free(q->set_items);
+    corm_ctx_free(q->db, q->set_items);
     q->set_items = NULL;
     q->set_cap = 0;
 
     query_clear_order_items(q);
-    corm_free(q->order_items);
+    corm_ctx_free(q->db, q->order_items);
     q->order_items = NULL;
     q->order_cap = 0;
 
     query_clear_select_fields(q);
-    corm_free(q->select_fields);
+    corm_ctx_free(q->db, q->select_fields);
     q->select_fields = NULL;
     q->select_field_cap = 0;
 
     for (int i = 0; i < q->preload_count; i++) {
-        corm_free(q->preloads[i].path);
+        corm_ctx_free(q->db, q->preloads[i].path);
     }
-    corm_free(q->preloads);
+    corm_ctx_free(q->db, q->preloads);
     q->preloads = NULL;
     q->preload_count = 0;
     q->preload_cap = 0;
@@ -291,18 +292,18 @@ corm_query_free(corm_query_t* q)
     for (int i = 0; i < q->param_count; i++) {
         corm_param_free(&q->params[i]);
     }
-    corm_free(q->params);
+    corm_ctx_free(q->db, q->params);
     for (int i = 0; i < q->cte_count; i++) {
-        corm_free(q->ctes[i].name);
-        corm_free(q->ctes[i].sql);
+        corm_ctx_free(q->db, q->ctes[i].name);
+        corm_ctx_free(q->db, q->ctes[i].sql);
         for (int j = 0; j < q->ctes[i].param_count; j++) {
             corm_param_free(&q->ctes[i].params[j]);
         }
-        corm_free(q->ctes[i].params);
+        corm_ctx_free(q->db, q->ctes[i].params);
     }
-    corm_free(q->ctes);
+    corm_ctx_free(q->db, q->ctes);
     corm_query_free_structured_fields(q);
-    corm_free(q);
+    corm_ctx_free(q->db, q);
 }
 
 void
@@ -321,7 +322,7 @@ corm_query_reset(corm_query_t* q)
     q->table_override[0] = '\0';
     q->preload_rel[0] = '\0';
     for (int i = 0; i < q->preload_count; i++) {
-        corm_free(q->preloads[i].path);
+        corm_ctx_free(q->db, q->preloads[i].path);
     }
     q->preload_count = 0;
     for (int i = 0; i < q->param_count; i++) {
@@ -352,12 +353,12 @@ corm_query_reset(corm_query_t* q)
     q->subquery_count = 0;
 
     for (int i = 0; i < q->cte_count; i++) {
-        corm_free(q->ctes[i].name);
-        corm_free(q->ctes[i].sql);
+        corm_ctx_free(q->db, q->ctes[i].name);
+        corm_ctx_free(q->db, q->ctes[i].sql);
         for (int j = 0; j < q->ctes[i].param_count; j++) {
             corm_param_free(&q->ctes[i].params[j]);
         }
-        corm_free(q->ctes[i].params);
+        corm_ctx_free(q->db, q->ctes[i].params);
     }
     q->cte_count = 0;
 }
@@ -984,7 +985,8 @@ corm_query_bind(corm_query_t* q, corm_value_t val)
     }
     if (q->param_count >= q->param_cap) {
         int           new_cap = q->param_cap == 0 ? 8 : q->param_cap * 2;
-        corm_value_t* new_params = corm_realloc(q->params, (size_t)new_cap * sizeof(corm_value_t));
+        corm_value_t* new_params =
+            corm_ctx_realloc(q->db, q->params, (size_t)new_cap * sizeof(corm_value_t));
         if (!new_params) {
             query_set_err(q, CORM_ERR_NOMEM);
             return q;

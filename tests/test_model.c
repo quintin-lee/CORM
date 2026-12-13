@@ -287,9 +287,9 @@ test_field_null_and_uninit_struct(void)
 }
 
 static void
-test_table_name_length_limit(void)
+test_table_name_unbounded(void)
 {
-    TEST("model table names are bounded");
+    TEST("model table names are unbounded");
     corm_t* db = NULL;
     assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
 
@@ -304,7 +304,7 @@ test_table_name_length_limit(void)
         .size = sizeof(int),
     };
 
-    char name[CORM_MAX_TABLE_NAME_LEN + 2];
+    char name[201];
     memset(name, 'a', sizeof(name) - 1);
     name[sizeof(name) - 1] = '\0';
 
@@ -315,7 +315,7 @@ test_table_name_length_limit(void)
         .field_count = 1,
     };
 
-    assert(corm_register_model(db, &model) == CORM_ERR_BOUNDS);
+    assert(corm_register_model(db, &model) == CORM_OK);
 
     corm_close(db);
     PASS();
@@ -334,7 +334,7 @@ main(void)
     test_model_associations();
     test_validate_model();
     test_field_null_and_uninit_struct();
-    test_table_name_length_limit();
+    test_table_name_unbounded();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

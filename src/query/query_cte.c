@@ -19,6 +19,7 @@ cte_set_err(corm_query_t* q, corm_err_t err)
 static corm_err_t
 snapshot_subquery(const corm_query_t* sub,
                   corm_backend_type_t bt,
+                  corm_t*             ctx,
                   char**              out_sql,
                   corm_value_t**      out_params,
                   int*                out_count)
@@ -39,16 +40,17 @@ snapshot_subquery(const corm_query_t* sub,
         corm_strbuf_free(&sql);
         return err;
     }
-    char* sql_dup = corm_strdup(corm_strbuf_cstr(&sql));
+    char* sql_dup = corm_ctx_strdup(ctx, corm_strbuf_cstr(&sql));
     corm_strbuf_free(&sql);
     if (!sql_dup) {
         return CORM_ERR_NOMEM;
     }
     corm_value_t* params_copy = NULL;
     if (sub->param_count > 0) {
-        params_copy = (corm_value_t*)corm_calloc((size_t)sub->param_count, sizeof(corm_value_t));
+        params_copy =
+            (corm_value_t*)corm_ctx_calloc(ctx, (size_t)sub->param_count, sizeof(corm_value_t));
         if (!params_copy) {
-            corm_free(sql_dup);
+            corm_ctx_free(ctx, sql_dup);
             return CORM_ERR_NOMEM;
         }
         for (int i = 0; i < sub->param_count; i++) {
@@ -57,8 +59,8 @@ snapshot_subquery(const corm_query_t* sub,
                 for (int j = 0; j <= i; j++) {
                     corm_param_free(&params_copy[j]);
                 }
-                corm_free(params_copy);
-                corm_free(sql_dup);
+                corm_ctx_free(ctx, params_copy);
+                corm_ctx_free(ctx, sql_dup);
                 return CORM_ERR_NOMEM;
             }
         }
@@ -94,7 +96,7 @@ cte_with_impl(corm_query_t* q, const char* cte_name, const corm_query_t* sub, bo
     }
     if (q->cte_count >= q->cte_cap) {
         int   next_cap = q->cte_cap == 0 ? 4 : q->cte_cap * 2;
-        void* np = corm_realloc(q->ctes, (size_t)next_cap * sizeof(*q->ctes));
+        void* np = corm_ctx_realloc(q->db, q->ctes, (size_t)next_cap * sizeof(*q->ctes));
         if (!np) {
             cte_set_err(q, CORM_ERR_NOMEM);
             return q;
@@ -106,18 +108,18 @@ cte_with_impl(corm_query_t* q, const char* cte_name, const corm_query_t* sub, bo
     char*               sql = NULL;
     corm_value_t*       params = NULL;
     int                 pcount = 0;
-    corm_err_t          err = snapshot_subquery(sub, bt, &sql, &params, &pcount);
+    corm_err_t          err = snapshot_subquery(sub, bt, q->db, &sql, &params, &pcount);
     if (err != CORM_OK) {
         cte_set_err(q, err);
         return q;
     }
-    char* name_dup = corm_strdup(cte_name);
+    char* name_dup = corm_ctx_strdup(q->db, cte_name);
     if (!name_dup) {
-        corm_free(sql);
+        corm_ctx_free(q->db, sql);
         for (int i = 0; i < pcount; i++) {
             corm_param_free(&params[i]);
         }
-        corm_free(params);
+        corm_ctx_free(q->db, params);
         cte_set_err(q, CORM_ERR_NOMEM);
         return q;
     }

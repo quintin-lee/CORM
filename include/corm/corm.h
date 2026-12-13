@@ -30,13 +30,6 @@ typedef struct corm_tx corm_tx_t;
 
 /* ── Connection & Transaction API ── */
 
-/** Mark a public API as deprecated (compile-time warning on GCC/Clang). */
-#if defined(__GNUC__) || defined(__clang__)
-#define CORM_DEPRECATED(msg) __attribute__((deprecated(msg)))
-#else
-#define CORM_DEPRECATED(msg)
-#endif
-
 /** Open a database connection.
  *  DSN format: "sqlite3:///path/to/db" or "sqlite3://:memory:". */
 extern corm_err_t corm_open(const char* dsn, corm_t** out);
@@ -234,16 +227,24 @@ corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_
 
 /** Set custom memory allocator hooks for a specific connection.
  *
- *  @deprecated Reserved and NOT applied. This version stores the callbacks
- *  on the connection, but every allocation path still uses the process-wide
- *  allocator configured by corm_set_allocator(). Use corm_set_allocator()
- *  instead. The symbol is kept only for ABI compatibility and may be removed
- *  in a future ABI bump.
+ *  CORM-layer allocations owned by this connection are routed through these
+ *  hooks: the error strings (err_msg/err_sql), query-builder state (bound
+ *  params, CTE snapshots, select/order/set item arrays), batch parameter
+ *  arrays, and the payload of result sets created by CORM itself (preloaded
+ *  relation sub-results). Everything else stays on the process-wide
+ *  allocator: SQL text buffers (corm_strbuf_*), the expression tree, the
+ *  model registry, pool/cache bookkeeping, and driver-internal allocations
+ *  — including result containers, column names and row values filled in by
+ *  the backend's own query implementation.
  *
- *  Passing NULL for a callback falls back to the corresponding global hook.
- *  The callback fields are updated under backend_lock, so the call itself is
- *  thread-safe. */
-CORM_DEPRECATED("not applied: allocations use corm_set_allocator()")
+ *  Each block is freed through the connection's current hooks, so switching
+ *  allocators while allocations are outstanding requires both allocators to
+ *  stay callable until the connection is closed (a realloc through the new
+ *  hook may move memory the old hook allocated).
+ *
+ *  Passing NULL for a callback keeps the corresponding global hook
+ *  (corm_set_allocator()). Hook updates are atomic, so reads on the
+ *  allocation path stay lock-free; the call itself is thread-safe. */
 extern void corm_set_connection_allocator(corm_t*         db,
                                           corm_malloc_fn  malloc_fn,
                                           corm_realloc_fn realloc_fn,

@@ -239,6 +239,7 @@ corm_mongo_validate_update_query(corm_t* db, const corm_query_t* q)
 
 #ifdef CORM_HAVE_MONGODB
 
+/* Referenced only by address via pthread_once — keep. */
 static void
 mongo_global_init(void)
 {

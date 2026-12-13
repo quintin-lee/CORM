@@ -353,11 +353,12 @@ batch_exec_delete_chunk(corm_t*       db,
 
     int           total_binds = current_batch + (soft_delete_idx >= 0 ? 1 : 0);
     corm_value_t* params =
-        (sb_err == CORM_OK) ? (corm_value_t*)corm_calloc((size_t)total_binds, sizeof(corm_value_t))
-                            : NULL;
+        (sb_err == CORM_OK)
+            ? (corm_value_t*)corm_ctx_calloc(db, (size_t)total_binds, sizeof(corm_value_t))
+            : NULL;
     if (!params || sb_err != CORM_OK) {
         corm_strbuf_free(&sql);
-        corm_free(params);
+        corm_ctx_free(db, params);
         return sb_err != CORM_OK ? sb_err : CORM_ERR_NOMEM;
     }
 
@@ -388,7 +389,7 @@ batch_exec_delete_chunk(corm_t*       db,
     }
     if (sb_err != CORM_OK) {
         corm_strbuf_free(&sql);
-        corm_free(params);
+        corm_ctx_free(db, params);
         corm_record_op_result(db, sb_err, NULL, 0);
         return sb_err;
     }
@@ -396,7 +397,7 @@ batch_exec_delete_chunk(corm_t*       db,
     corm_err_t err =
         corm_exec_write_recorded(db, corm_strbuf_cstr(&sql), params, param_idx, NULL, out_affected);
     corm_strbuf_free(&sql);
-    corm_free(params);
+    corm_ctx_free(db, params);
     return err;
 }
 

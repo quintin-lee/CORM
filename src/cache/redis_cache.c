@@ -377,6 +377,7 @@ redis_conn_free(redis_conn_t* conn)
 }
 
 #ifdef CORM_HAVE_REDIS_SSL
+/* Referenced only by address via pthread_once — keep. */
 static void
 redis_ssl_init_once(void)
 {

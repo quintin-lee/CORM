@@ -1,6 +1,8 @@
 #include "corm/corm.h"
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef __GNUC__
@@ -407,10 +409,144 @@ test_multi_scoped_and_nested_preload(void)
     printf("test_multi_scoped_and_nested_preload PASSED\n");
 }
 
+/* ── Provenance-checking allocator (regression guard for issue: CORM-layer
+ * frees must only touch memory the per-connection hooks handed out) ── */
+
+#define TRK_CAP 4096
+static void* trk_ptrs[TRK_CAP];
+static int   trk_count;
+
+static void
+trk_reset(void)
+{
+    trk_count = 0;
+}
+
+static bool
+trk_has(void* p)
+{
+    for (int i = 0; i < trk_count; i++) {
+        if (trk_ptrs[i] == p) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void*
+trk_malloc(size_t size)
+{
+    void* p = malloc(size);
+    if (p && trk_count < TRK_CAP) {
+        trk_ptrs[trk_count++] = p;
+    }
+    return p;
+}
+
+static void
+trk_free(void* ptr)
+{
+    if (!ptr) {
+        return;
+    }
+    if (!trk_has(ptr)) {
+        fprintf(stderr, "foreign free of %p via per-connection hook\n", ptr);
+        assert(!"per-connection allocator freed memory it did not allocate");
+    }
+    for (int i = 0; i < trk_count; i++) {
+        if (trk_ptrs[i] == ptr) {
+            trk_ptrs[i] = trk_ptrs[--trk_count];
+            break;
+        }
+    }
+    free(ptr);
+}
+
+static void*
+trk_realloc(void* ptr, size_t size)
+{
+    if (ptr && !trk_has(ptr)) {
+        assert(!"per-connection allocator realloc'd foreign memory");
+    }
+    void* p = realloc(ptr, size);
+    if (p) {
+        if (ptr) {
+            for (int i = 0; i < trk_count; i++) {
+                if (trk_ptrs[i] == ptr) {
+                    trk_ptrs[i] = p;
+                    return p;
+                }
+            }
+        }
+        if (trk_count < TRK_CAP) {
+            trk_ptrs[trk_count++] = p;
+        }
+    }
+    return p;
+}
+
+static char*
+trk_strdup(const char* s)
+{
+    if (!s) {
+        return NULL;
+    }
+    char* p = trk_malloc(strlen(s) + 1);
+    if (p) {
+        memcpy(p, s, strlen(s) + 1);
+    }
+    return p;
+}
+
+static void
+test_preload_allocator_pairing(void)
+{
+    /* Preloaded sub-results are created by CORM (not the driver), so every
+     * allocation and every free on their path must run through the same
+     * per-connection hooks. Backend-created parents keep the global
+     * allocator on both sides. */
+    trk_reset();
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_set_connection_allocator(db, trk_malloc, trk_realloc, trk_free, trk_strdup);
+
+    corm_register_model(db, &user_model);
+    corm_register_model(db, &order_model);
+    corm_model_t* models[] = {&user_model, &order_model};
+    assert(corm_auto_migrate(db, models, 2) == CORM_OK);
+
+    PreloadUser u = {.name = "Alice"};
+    int64_t     uid = 0;
+    assert(corm_create_one(db, &user_model, &u, &uid) == CORM_OK);
+    Order o1 = {.title = "Book", .user_id = (int)uid};
+    Order o2 = {.title = "Pen", .user_id = (int)uid};
+    assert(corm_create_one(db, &order_model, &o1, NULL) == CORM_OK);
+    assert(corm_create_one(db, &order_model, &o2, NULL) == CORM_OK);
+
+    corm_query_t* q = corm_query_new(db, &user_model);
+    corm_query_preload(q, "preload_orders");
+    corm_result_t* res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(res->row_count == 1);
+
+    corm_result_t* orders = corm_result_preloaded(res, 0);
+    assert(orders != NULL && orders->row_count == 2);
+    assert(strcmp(corm_result_string(orders, 0, 1), "Book") == 0);
+
+    corm_result_release(res);
+    corm_query_free(q);
+    corm_close(db);
+
+    /* Nothing handed out by the hooks may survive the close. */
+    assert(trk_count == 0);
+    printf("test_preload_allocator_pairing PASSED\n");
+}
+
 int
 main(void)
 {
     test_relation_preload();
+    test_preload_allocator_pairing();
     test_prod21_preload_coercion_chunking_and_soft_delete();
     test_multi_scoped_and_nested_preload();
     return 0;
