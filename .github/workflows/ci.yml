@@ -100,7 +100,7 @@ jobs:
           #include <assert.h>
           #include <string.h>
           int main(void) {
-              assert(strcmp(corm_version(), "1.0.0") == 0);
+              assert(strcmp(corm_version(), CORM_VERSION_STRING) == 0);
               assert(corm_init() == CORM_OK);
               corm_t* db = NULL;
               assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
@@ -152,7 +152,7 @@ jobs:
           #include <assert.h>
           #include <string.h>
           int main(void) {
-              assert(strcmp(corm_version(), "1.0.0") == 0);
+              assert(strcmp(corm_version(), CORM_VERSION_STRING) == 0);
               assert(corm_init() == CORM_OK);
               corm_t* db = NULL;
               assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
