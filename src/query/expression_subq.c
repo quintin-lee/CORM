@@ -39,23 +39,40 @@ expr_make_subquery(const corm_query_t* sub, corm_expr_type_t type)
         corm_free(e);
         return NULL;
     }
-    e->data.subq.param_count = sub->param_count;
+    int total_params = sub->param_count;
+    for (int k = 0; k < sub->cte_count; k++) {
+        total_params += sub->ctes[k].param_count;
+    }
+    e->data.subq.param_count = total_params;
     e->data.subq.params = NULL;
-    if (sub->param_count > 0) {
+    if (total_params > 0) {
         e->data.subq.params =
-            (corm_value_t*)corm_calloc((size_t)sub->param_count, sizeof(corm_value_t));
+            (corm_value_t*)corm_calloc((size_t)total_params, sizeof(corm_value_t));
         if (!e->data.subq.params) {
             corm_free((void*)e->data.subq.sql);
             corm_free(e);
             return NULL;
         }
+        int pos = 0;
+        for (int k = 0; k < sub->cte_count; k++) {
+            for (int j = 0; j < sub->ctes[k].param_count; j++) {
+                e->data.subq.params[pos] = sub->ctes[k].params[j];
+                if (!expr_value_deep_copy(&e->data.subq.params[pos], &sub->ctes[k].params[j])) {
+                    e->data.subq.param_count = pos;
+                    expr_free_node(e);
+                    return NULL;
+                }
+                pos++;
+            }
+        }
         for (int i = 0; i < sub->param_count; i++) {
-            e->data.subq.params[i] = sub->params[i];
-            if (!expr_value_deep_copy(&e->data.subq.params[i], &sub->params[i])) {
-                e->data.subq.param_count = i;
+            e->data.subq.params[pos] = sub->params[i];
+            if (!expr_value_deep_copy(&e->data.subq.params[pos], &sub->params[i])) {
+                e->data.subq.param_count = pos;
                 expr_free_node(e);
                 return NULL;
             }
+            pos++;
         }
     }
     return e;

@@ -1083,6 +1083,67 @@ test_prod19_memory_cache_hardening(void)
     printf("PASS\n");
 }
 
+static void
+test_expr_subquery_bypasses_cache(void)
+{
+    printf("  test_expr_subquery_bypasses_cache... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+    corm_cache_config_t ccfg = CORM_CACHE_DEFAULT_CONFIG;
+    corm_attach_cache(db, cache, ccfg);
+
+    typedef struct {
+        int  id;
+        char name[32];
+    } ce_dept_t;
+    typedef struct {
+        int  id;
+        int  dept_id;
+        char name[32];
+    } ce_emp_t;
+    corm_field_t df[] = {CORM_FIELD(ce_dept_t, id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+                         CORM_FIELD(ce_dept_t, name, CORM_STRING, 0, NULL)};
+    corm_field_t ef[] = {CORM_FIELD(ce_emp_t, id, CORM_INT, CORM_FLAG_PRIMARY, NULL),
+                         CORM_FIELD(ce_emp_t, dept_id, CORM_INT, 0, NULL),
+                         CORM_FIELD(ce_emp_t, name, CORM_STRING, 0, NULL)};
+    corm_model_t dm = {
+        .table_name = "ce_depts", .struct_size = sizeof(ce_dept_t), .fields = df, .field_count = 2};
+    corm_model_t em = {
+        .table_name = "ce_emps", .struct_size = sizeof(ce_emp_t), .fields = ef, .field_count = 3};
+    corm_model_t* ms[] = {&dm, &em};
+    assert(corm_auto_migrate(db, ms, 2) == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO ce_depts VALUES (1, 'Eng')") == CORM_OK);
+
+    corm_query_t* sub = corm_query_new(db, &em);
+    corm_query_select(sub, "1");
+    corm_query_where(sub, "dept_id = ce_depts.id");
+    corm_expr_t* ex = corm_expr_exists(sub);
+    corm_query_free(sub);
+
+    corm_query_t* q = corm_query_new(db, &dm);
+    corm_query_where_expr(q, ex);
+
+    corm_result_t* r1 = NULL;
+    assert(corm_find(q, &r1) == CORM_OK && r1 && r1->row_count == 0);
+    corm_result_release(r1);
+
+    /* Write inner table through ORM; outer EXISTS query must NOT return stale 0 rows */
+    ce_emp_t e1 = {.id = 10, .dept_id = 1, .name = "Alice"};
+    assert(corm_create_one(db, &em, &e1, NULL) == CORM_OK);
+
+    corm_result_t* r2 = NULL;
+    assert(corm_find(q, &r2) == CORM_OK && r2 && r2->row_count == 1);
+    corm_result_release(r2);
+
+    corm_query_free(q);
+    corm_detach_cache(db);
+    corm_cache_close(cache);
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1101,6 +1162,7 @@ main(void)
     test_prod17_redis_circuit_breaker_backoff();
     test_prod18_lock_fencing_timestamps_and_namespaces();
     test_prod19_memory_cache_hardening();
+    test_expr_subquery_bypasses_cache();
     printf("\nAll cache & lock tests passed!\n");
     return 0;
 }

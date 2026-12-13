@@ -230,7 +230,7 @@ corm_pool_health_check(void* arg)
         pthread_mutex_lock(&pool->lock);
         while (!atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
             int rc = pthread_cond_timedwait(&pool->health_cond, &pool->lock, &deadline);
-            if (rc == ETIMEDOUT) {
+            if (rc != 0) {
                 break;
             }
         }

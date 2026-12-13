@@ -18,6 +18,17 @@ struct corm_tx {
     bool    finished; /**< True once committed or rolled back */
 };
 
+typedef struct {
+    bool           has_err;
+    corm_err_t     err;
+    char*          msg;
+    char*          sql;
+    corm_logger_fn log_fn;
+    void*          log_ud;
+    char           sp_sql[256];
+    uint64_t       elapsed_us;
+} tx_sp_log_t;
+
 /* ── Internal Transaction Helpers ── */
 
 static const char*
@@ -42,27 +53,83 @@ is_valid_savepoint_name(const char* name)
     return corm_is_simple_identifier(name) && strlen(name) <= 128;
 }
 
+static void
+tx_emit_log(
+    corm_logger_fn log_fn, void* log_ud, corm_err_t err, const char* sql, uint64_t elapsed_us)
+{
+    if (log_fn) {
+        corm_log_level_t lvl = err ? CORM_LOG_ERROR : CORM_LOG_INFO;
+        log_fn(lvl, sql, elapsed_us, log_ud);
+    }
+}
+
+static corm_err_t
+exec_savepoint_cmd_locked(corm_t*         db,
+                          const char*     cmd,
+                          const char*     name,
+                          corm_logger_fn* out_fn,
+                          void**          out_ud,
+                          char*           out_sql,
+                          size_t          out_sql_sz,
+                          uint64_t*       out_elapsed_us)
+{
+    if (out_fn) {
+        *out_fn = NULL;
+    }
+    if (out_ud) {
+        *out_ud = NULL;
+    }
+    if (out_elapsed_us) {
+        *out_elapsed_us = 0;
+    }
+    if (!db || !db->backend || !name) {
+        return CORM_ERR_NULL;
+    }
+    if (!is_valid_savepoint_name(name)) {
+        corm_set_error(db, CORM_ERR_TYPE, "Invalid savepoint name: '%.64s'", name);
+        return CORM_ERR_TYPE;
+    }
+    char sql[256];
+    int  n = snprintf(sql, sizeof(sql), "%s %s", cmd, name);
+    if (n < 0 || (size_t)n >= sizeof(sql)) {
+        corm_set_error(db, CORM_ERR_BOUNDS, "Savepoint command too long");
+        return CORM_ERR_BOUNDS;
+    }
+    if (!db->backend->exec) {
+        corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support SQL execution");
+        return CORM_ERR_UNSUPPORTED;
+    }
+    if (out_sql && out_sql_sz > 0) {
+        snprintf(out_sql, out_sql_sz, "%s", sql);
+    }
+    struct timespec start, end;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    corm_record_op_begin_locked(db);
+    corm_err_t err = db->backend->exec(db, sql, NULL, 0);
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    if (out_elapsed_us) {
+        *out_elapsed_us = corm_elapsed_us_monot(start, end);
+    }
+    corm_record_op_finish_locked(db, err, sql, out_fn, out_ud);
+    return err;
+}
+
 static corm_err_t
 exec_savepoint_cmd(corm_t* db, const char* cmd, const char* name)
 {
     if (!db || !name) {
         return CORM_ERR_NULL;
     }
-    if (!is_valid_savepoint_name(name)) {
-        pthread_mutex_lock(&db->backend_lock);
-        corm_set_error(db, CORM_ERR_TYPE, "Invalid savepoint name: '%.64s'", name);
-        pthread_mutex_unlock(&db->backend_lock);
-        return CORM_ERR_TYPE;
-    }
-    char sql[256];
-    int  n = snprintf(sql, sizeof(sql), "%s %s", cmd, name);
-    if (n < 0 || (size_t)n >= sizeof(sql)) {
-        pthread_mutex_lock(&db->backend_lock);
-        corm_set_error(db, CORM_ERR_BOUNDS, "Savepoint command too long");
-        pthread_mutex_unlock(&db->backend_lock);
-        return CORM_ERR_BOUNDS;
-    }
-    return corm_exec(db, sql);
+    corm_logger_fn log_fn = NULL;
+    void*          log_ud = NULL;
+    char           sql[256] = "";
+    uint64_t       elapsed_us = 0;
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err =
+        exec_savepoint_cmd_locked(db, cmd, name, &log_fn, &log_ud, sql, sizeof(sql), &elapsed_us);
+    pthread_mutex_unlock(&db->backend_lock);
+    tx_emit_log(log_fn, log_ud, err, sql[0] ? sql : NULL, elapsed_us);
+    return err;
 }
 
 /* ── Transaction API ── */
@@ -108,8 +175,8 @@ corm_begin(corm_t* db)
                 snprintf(buf, sizeof(buf), "SET TRANSACTION ISOLATION LEVEL %s", iso_sql);
                 err = db->backend->exec(db, buf, NULL, 0);
                 if (err != CORM_OK) {
-                    if (db->backend->rollback) {
-                        (void)db->backend->rollback(db);
+                    if (db->backend->rollback && db->backend->rollback(db) != CORM_OK) {
+                        db->tx_poisoned = 1;
                     }
                     db->tx_depth = 0;
                 }
@@ -128,6 +195,18 @@ corm_commit(corm_t* db)
         return CORM_ERR_NULL;
     }
     pthread_mutex_lock(&db->backend_lock);
+    if (db->tx_depth <= 0) {
+        corm_set_error(db, CORM_ERR_TX, "Cannot commit: no active transaction");
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_TX;
+    }
+    if (db->tx_depth > 1) {
+        corm_set_error(db,
+                       CORM_ERR_TX,
+                       "Cannot call corm_commit while nested savepoint transaction is active");
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_TX;
+    }
     if (!db->backend->commit) {
         corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support transactions");
         pthread_mutex_unlock(&db->backend_lock);
@@ -200,6 +279,35 @@ corm_rollback_if_active(corm_t* db)
     }
 }
 
+static void
+tx_snapshot_error(corm_t* db, tx_sp_log_t* snap)
+{
+    memset(snap, 0, sizeof(*snap));
+    pthread_mutex_lock(&db->backend_lock);
+    snap->err = db->last_err;
+    if (snap->err != CORM_OK) {
+        snap->has_err = true;
+        snap->msg = db->err_msg ? corm_strdup(db->err_msg) : NULL;
+        snap->sql = db->err_sql ? corm_strdup(db->err_sql) : NULL;
+    }
+    pthread_mutex_unlock(&db->backend_lock);
+}
+
+static void
+tx_restore_error(corm_t* db, tx_sp_log_t* snap)
+{
+    if (snap->has_err) {
+        pthread_mutex_lock(&db->backend_lock);
+        if (!db->tx_poisoned) {
+            corm_set_error_sql(
+                db, snap->err, snap->sql, "%s", snap->msg ? snap->msg : "Transaction failed");
+        }
+        pthread_mutex_unlock(&db->backend_lock);
+    }
+    corm_free(snap->msg);
+    corm_free(snap->sql);
+}
+
 corm_err_t
 corm_transaction(corm_t* db, corm_tx_fn fn, void* arg)
 {
@@ -216,14 +324,19 @@ corm_transaction(corm_t* db, corm_tx_fn fn, void* arg)
     if (err == CORM_OK) {
         corm_err_t cerr = corm_commit(db);
         if (cerr != CORM_OK) {
+            tx_sp_log_t snap;
+            tx_snapshot_error(db, &snap);
             corm_rollback_if_active(db);
+            tx_restore_error(db, &snap);
             return cerr;
         }
         return CORM_OK;
-    } else {
-        corm_rollback(db);
-        return err;
     }
+    tx_sp_log_t snap;
+    tx_snapshot_error(db, &snap);
+    corm_rollback(db);
+    tx_restore_error(db, &snap);
+    return err;
 }
 
 corm_err_t
@@ -334,13 +447,18 @@ corm_release_savepoint(corm_t* db, const char* name)
 corm_err_t
 corm_tx_begin(corm_t* db, corm_tx_t** out)
 {
-    if (!db || !out) {
+    if (!db || !db->backend || !out) {
         return CORM_ERR_NULL;
     }
     corm_tx_t* tx = (corm_tx_t*)corm_malloc(sizeof(corm_tx_t));
     if (!tx) {
         return CORM_ERR_NOMEM;
     }
+    corm_logger_fn log_fn = NULL;
+    void*          log_ud = NULL;
+    char           sp_sql[256] = "";
+    uint64_t       elapsed_us = 0;
+    corm_err_t     err = CORM_OK;
     pthread_mutex_lock(&db->backend_lock);
     if (db->async_inflight > 0) {
         corm_set_error(db,
@@ -358,7 +476,6 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
     tx->finished = false;
 
     if (db->tx_depth == 0) {
-        /* Top-level: issue BEGIN */
         if (!db->backend->begin) {
             corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support transactions");
             pthread_mutex_unlock(&db->backend_lock);
@@ -366,7 +483,7 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
             return CORM_ERR_UNSUPPORTED;
         }
         corm_record_op_begin_locked(db);
-        corm_err_t err = db->backend->begin(db);
+        err = db->backend->begin(db);
         if (err == CORM_OK && db->has_pending_isolation) {
             const char* iso_sql = isolation_level_sql(db->pending_isolation);
             db->has_pending_isolation = 0;
@@ -377,8 +494,9 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
                 char buf[256];
                 snprintf(buf, sizeof(buf), "SET TRANSACTION ISOLATION LEVEL %s", iso_sql);
                 err = db->backend->exec(db, buf, NULL, 0);
-                if (err != CORM_OK && db->backend->rollback) {
-                    (void)db->backend->rollback(db);
+                if (err != CORM_OK && db->backend->rollback &&
+                    db->backend->rollback(db) != CORM_OK) {
+                    db->tx_poisoned = 1;
                 }
             }
         }
@@ -390,13 +508,14 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
         }
         db->tx_seq++;
     } else {
-        /* Nested: issue SAVEPOINT with sequential name */
         char sp_name[64];
         int  sp_num = db->sp_seq++;
         snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", sp_num);
-        corm_err_t err = corm_savepoint(db, sp_name);
+        err = exec_savepoint_cmd_locked(
+            db, "SAVEPOINT", sp_name, &log_fn, &log_ud, sp_sql, sizeof(sp_sql), &elapsed_us);
         if (err != CORM_OK) {
             pthread_mutex_unlock(&db->backend_lock);
+            tx_emit_log(log_fn, log_ud, err, sp_sql[0] ? sp_sql : NULL, elapsed_us);
             corm_free(tx);
             return err;
         }
@@ -406,16 +525,21 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
     db->tx_depth++;
     *out = tx;
     pthread_mutex_unlock(&db->backend_lock);
+    tx_emit_log(log_fn, log_ud, err, sp_sql[0] ? sp_sql : NULL, elapsed_us);
     return CORM_OK;
 }
 
 corm_err_t
 corm_tx_commit(corm_tx_t* tx)
 {
-    if (!tx || !tx->db) {
+    if (!tx || !tx->db || !tx->db->backend) {
         return CORM_ERR_NULL;
     }
-    corm_t* db = tx->db;
+    corm_t*        db = tx->db;
+    corm_logger_fn log_fn = NULL;
+    void*          log_ud = NULL;
+    char           sp_sql[256] = "";
+    uint64_t       elapsed_us = 0;
 
     pthread_mutex_lock(&db->backend_lock);
     if (tx->finished || db->tx_depth <= 0) {
@@ -432,10 +556,9 @@ corm_tx_commit(corm_tx_t* tx)
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_TX;
     }
-    corm_err_t              err;
+    corm_err_t              err = CORM_OK;
     corm_cache_dirty_snap_t snap = {0};
     if (db->tx_depth == 1) {
-        /* Top-level: COMMIT */
         if (!db->backend->commit) {
             corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support transactions");
             pthread_mutex_unlock(&db->backend_lock);
@@ -450,7 +573,6 @@ corm_tx_commit(corm_tx_t* tx)
             corm_cache_take_dirty_locked(db, &snap);
             tx->finished = true;
         } else if (db->backend->type == CORM_BACKEND_MONGODB) {
-            /* MongoDB commit aborts and clears mc->in_tx even on failure */
             db->tx_depth = 0;
             db->sp_count = 0;
             db->sp_seq = 0;
@@ -458,26 +580,24 @@ corm_tx_commit(corm_tx_t* tx)
             tx->finished = true;
         }
         corm_record_op_finish_locked(db, err, NULL, NULL, NULL);
-        /* For SQL backends, a failed COMMIT may leave the underlying tx open
-         * (e.g. SQLite SQLITE_BUSY / deferred FK); keep tx_depth and
-         * tx->finished = false so corm_tx_rollback / corm_tx_free / pool
-         * release can still roll back cleanly. */
-    } else {
-        /* Nested: release our savepoint */
+    } else if (db->backend->type != CORM_BACKEND_ORACLE) {
         char sp_name[64];
         snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", tx->sp_idx);
-        err = corm_release_savepoint(db, sp_name);
-        if (err == CORM_OK) {
-            db->tx_depth--;
-            if (db->tx_depth == 0) {
-                db->sp_count = 0;
-                db->sp_seq = 0;
-                corm_cache_take_dirty_locked(db, &snap);
-            }
-            tx->finished = true;
-        }
+        err = exec_savepoint_cmd_locked(db,
+                                        "RELEASE SAVEPOINT",
+                                        sp_name,
+                                        &log_fn,
+                                        &log_ud,
+                                        sp_sql,
+                                        sizeof(sp_sql),
+                                        &elapsed_us);
+    }
+    if (db->tx_depth > 1 && err == CORM_OK) {
+        db->tx_depth--;
+        tx->finished = true;
     }
     pthread_mutex_unlock(&db->backend_lock);
+    tx_emit_log(log_fn, log_ud, err, sp_sql[0] ? sp_sql : NULL, elapsed_us);
     if (err == CORM_OK) {
         corm_err_t inv_err = corm_cache_flush_dirty_unlocked(&snap);
         if (inv_err != CORM_OK) {
@@ -491,10 +611,14 @@ corm_tx_commit(corm_tx_t* tx)
 corm_err_t
 corm_tx_rollback(corm_tx_t* tx)
 {
-    if (!tx || !tx->db) {
+    if (!tx || !tx->db || !tx->db->backend) {
         return CORM_ERR_NULL;
     }
-    corm_t* db = tx->db;
+    corm_t*        db = tx->db;
+    corm_logger_fn log_fn1 = NULL, log_fn2 = NULL;
+    void *         log_ud1 = NULL, *log_ud2 = NULL;
+    char           sp_sql1[256] = "", sp_sql2[256] = "";
+    uint64_t       elapsed1 = 0, elapsed2 = 0;
 
     pthread_mutex_lock(&db->backend_lock);
     if (tx->finished || db->tx_depth <= 0) {
@@ -513,7 +637,6 @@ corm_tx_rollback(corm_tx_t* tx)
     }
     corm_err_t err;
     if (db->tx_depth == 1) {
-        /* Top-level: ROLLBACK */
         if (!db->backend->rollback) {
             corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support transactions");
             pthread_mutex_unlock(&db->backend_lock);
@@ -530,25 +653,35 @@ corm_tx_rollback(corm_tx_t* tx)
         corm_cache_on_tx_rollback(db);
         corm_record_op_finish_locked(db, err, NULL, NULL, NULL);
     } else {
-        /* Nested: rollback to our savepoint, then release it */
         char sp_name[64];
         snprintf(sp_name, sizeof(sp_name), "corm_sp_%d", tx->sp_idx);
-        err = corm_rollback_to(db, sp_name);
-        if (err == CORM_OK) {
-            err = corm_release_savepoint(db, sp_name);
+        err = exec_savepoint_cmd_locked(db,
+                                        "ROLLBACK TO SAVEPOINT",
+                                        sp_name,
+                                        &log_fn1,
+                                        &log_ud1,
+                                        sp_sql1,
+                                        sizeof(sp_sql1),
+                                        &elapsed1);
+        if (err == CORM_OK && db->backend->type != CORM_BACKEND_ORACLE) {
+            err = exec_savepoint_cmd_locked(db,
+                                            "RELEASE SAVEPOINT",
+                                            sp_name,
+                                            &log_fn2,
+                                            &log_ud2,
+                                            sp_sql2,
+                                            sizeof(sp_sql2),
+                                            &elapsed2);
         }
         if (err != CORM_OK) {
             db->tx_poisoned = 1;
         }
         db->tx_depth--;
-        if (db->tx_depth == 0) {
-            db->sp_count = 0;
-            db->sp_seq = 0;
-            corm_cache_on_tx_rollback(db);
-        }
     }
     tx->finished = true;
     pthread_mutex_unlock(&db->backend_lock);
+    tx_emit_log(log_fn1, log_ud1, err, sp_sql1[0] ? sp_sql1 : NULL, elapsed1);
+    tx_emit_log(log_fn2, log_ud2, err, sp_sql2[0] ? sp_sql2 : NULL, elapsed2);
     return err;
 }
 
@@ -615,8 +748,9 @@ corm_tx_free(corm_tx_t* tx)
     if (!tx) {
         return;
     }
-    /* Uncommitted active tx is safely checked and rolled back under backend_lock */
-    if (tx->db) {
+    /* Only uncommitted active transactions are rolled back; already committed
+     * or rolled-back handles must not touch db (db may even be closed). */
+    if (!tx->finished && tx->db) {
         (void)corm_tx_rollback(tx);
     }
     corm_free(tx);

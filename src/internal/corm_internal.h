@@ -261,24 +261,55 @@ corm_param_free(corm_value_t* val)
     }
 }
 
-/** Drop previously bound expression-tree tail parameters tracked on q. */
+/** Drop previously bound expression-tree parameters tracked on q. */
 static inline void
 corm_query_drop_expr_params(corm_query_t* q)
 {
-    if (!q) {
+    if (!q || q->expr_bound_count <= 0 || q->param_count <= 0) {
+        if (q) {
+            q->expr_bound_count = 0;
+        }
         return;
     }
-    while (q->expr_bound_count > 0 && q->param_count > 0) {
-        corm_value_t* v = &q->params[--q->param_count];
-        corm_param_free(v);
-        q->expr_bound_count--;
+    int n = q->expr_bound_count;
+    if (n > q->param_count) {
+        n = q->param_count;
     }
+    int tail_having = 0;
+    if (q->op == CORM_OP_SELECT && q->having.len > 0 && q->having.buf) {
+        corm_backend_type_t bt =
+            (q->db && q->db->backend) ? q->db->backend->type : CORM_BACKEND_SQLITE;
+        const char* p = q->having.buf;
+        while ((p = corm_find_next_placeholder(p, bt)) != NULL) {
+            tail_having++;
+            p++;
+        }
+    }
+    if (tail_having > q->param_count - n) {
+        tail_having = 0;
+    }
+    int start = q->param_count - tail_having - n;
+    for (int i = 0; i < n; i++) {
+        corm_param_free(&q->params[start + i]);
+    }
+    if (tail_having > 0) {
+        memmove(
+            &q->params[start], &q->params[start + n], (size_t)tail_having * sizeof(corm_value_t));
+    }
+    q->param_count -= n;
     q->expr_bound_count = 0;
 }
 
 /** Bind parameter values from an expression tree into query params.
  *  Returns number of params bound, or -1 on OOM. */
 int corm_expr_bind_params(corm_expr_t* expr, corm_query_t* q);
+
+/** Return true if expr contains any CORM_EXPR_SUBQUERY or CORM_EXPR_EXISTS node. */
+bool corm_expr_has_subquery(const corm_expr_t* expr);
+
+/** Find next placeholder ('?' or dialect $N/:N) outside quotes/comments. */
+const char*
+corm_find_next_renum_placeholder(const char* text, corm_backend_type_t bt, size_t* out_len);
 
 #include "corm_backend_internal.h"
 #include "corm_cache_internal.h"

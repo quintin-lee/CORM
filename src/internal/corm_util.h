@@ -209,6 +209,36 @@ corm_append_quoted_ident(corm_strbuf_t* sql, corm_backend_type_t bt, const char*
     return corm_strbuf_appendn(sql, &qch, 1);
 }
 
+/** Append an optionally table-qualified identifier (e.g. "users.id"), quoting
+ *  each segment individually as "users"."id" / `users`.`id`. */
+static inline corm_err_t
+corm_append_qualified_ident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name)
+{
+    if (!sql || !name) {
+        return CORM_ERR_NULL;
+    }
+    const char* dot = strchr(name, '.');
+    if (dot && dot != name && dot[1] != '\0') {
+        size_t     tbl_len = (size_t)(dot - name);
+        char       tbl_buf[256];
+        corm_err_t err;
+        if (tbl_len < sizeof(tbl_buf)) {
+            memcpy(tbl_buf, name, tbl_len);
+            tbl_buf[tbl_len] = '\0';
+            err = corm_append_quoted_ident(sql, bt, tbl_buf);
+            if (err != CORM_OK) {
+                return err;
+            }
+            err = corm_strbuf_appendn(sql, ".", 1);
+            if (err != CORM_OK) {
+                return err;
+            }
+            return corm_append_quoted_ident(sql, bt, dot + 1);
+        }
+    }
+    return corm_append_quoted_ident(sql, bt, name);
+}
+
 /** Scrub sensitive memory (e.g. DSNs/passwords) using volatile writes so the
  *  compiler cannot optimize away the zeroing before stack/heap release. */
 static inline void

@@ -738,7 +738,7 @@ test_dialect_and_sql_builder(void)
     const char* msql = corm_strbuf_cstr(&sql);
     assert(strstr(msql, "ON (tgt.\"email\" = src.\"email\" AND tgt.\"name\" = src.\"name\")") !=
            NULL);
-    assert(strstr(msql, "WHEN MATCHED THEN UPDATE SET age = src.\"age\"") != NULL);
+    assert(strstr(msql, "WHEN MATCHED THEN UPDATE SET \"age\" = src.\"age\"") != NULL);
     assert(strstr(msql, "RETURNING") == NULL);
     corm_strbuf_free(&sql);
     free_mock_query(&q);

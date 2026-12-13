@@ -319,6 +319,11 @@ corm_expr_null(void)
 static corm_expr_t*
 binop(corm_expr_binop_t op, corm_expr_t* l, corm_expr_t* r)
 {
+    if (!l || !r) {
+        corm_expr_free(l);
+        corm_expr_free(r);
+        return NULL;
+    }
     corm_expr_t* e = expr_alloc();
     if (!e) {
         corm_expr_free(l);
@@ -517,7 +522,8 @@ append_subq_placeholders(corm_strbuf_t* sql, corm_backend_type_t bt, const char*
 {
     char ph_buf[16];
     while (*text) {
-        const char* qm = corm_find_next_placeholder(text, bt);
+        size_t      ph_len = 0;
+        const char* qm = corm_find_next_renum_placeholder(text, bt, &ph_len);
         if (qm) {
             corm_err_t err = corm_strbuf_appendn(sql, text, (size_t)(qm - text));
             if (err != CORM_OK) {
@@ -528,7 +534,7 @@ append_subq_placeholders(corm_strbuf_t* sql, corm_backend_type_t bt, const char*
             if (err != CORM_OK) {
                 return err;
             }
-            text = qm + 1;
+            text = qm + ph_len;
         } else {
             return corm_strbuf_append(sql, text);
         }
@@ -707,7 +713,7 @@ expr_render(
     }
     switch (e->type) {
     case CORM_EXPR_COLUMN:
-        return corm_append_quoted_ident(sql, bt, e->data.col.name);
+        return corm_append_qualified_ident(sql, bt, e->data.col.name);
     case CORM_EXPR_LITERAL:
         return expr_render_value(&e->data.lit.value, sql, bt, param_idx);
     case CORM_EXPR_LIST:
@@ -818,28 +824,23 @@ expr_collect_params(const corm_expr_t* e, corm_query_t* q, int depth)
     case CORM_EXPR_EXISTS:
         for (int i = 0; i < e->data.subq.param_count; i++) {
             const corm_value_t* v = &e->data.subq.params[i];
-            bool                needs_param =
-                (v->type == CORM_TEXT || v->type == CORM_STRING || v->type == CORM_JSON ||
-                 v->type == CORM_JSONB || v->type == CORM_BLOB);
-            if (!v->is_null && needs_param) {
-                corm_value_t param;
-                if (!expr_value_deep_copy(&param, v)) {
+            corm_value_t        param;
+            if (!expr_value_deep_copy(&param, v)) {
+                return -1;
+            }
+            if (q->param_count >= q->param_cap) {
+                int           new_cap = q->param_cap == 0 ? 8 : q->param_cap * 2;
+                corm_value_t* np = (corm_value_t*)corm_ctx_realloc(
+                    q->db, q->params, (size_t)new_cap * sizeof(corm_value_t));
+                if (!np) {
+                    expr_value_free(&param);
                     return -1;
                 }
-                if (q->param_count >= q->param_cap) {
-                    int           new_cap = q->param_cap == 0 ? 8 : q->param_cap * 2;
-                    corm_value_t* np = (corm_value_t*)corm_ctx_realloc(
-                        q->db, q->params, (size_t)new_cap * sizeof(corm_value_t));
-                    if (!np) {
-                        expr_value_free(&param);
-                        return -1;
-                    }
-                    q->params = np;
-                    q->param_cap = new_cap;
-                }
-                q->params[q->param_count++] = param;
-                count++;
+                q->params = np;
+                q->param_cap = new_cap;
             }
+            q->params[q->param_count++] = param;
+            count++;
         }
         break;
     }
@@ -1042,4 +1043,31 @@ corm_expr_t*
 corm_expr_clone(const corm_expr_t* src)
 {
     return expr_clone_depth(src, 0);
+}
+
+static bool
+expr_has_subquery_depth(const corm_expr_t* e, int depth)
+{
+    if (!e || depth > CORM_EXPR_MAX_DEPTH) {
+        return false;
+    }
+    switch (e->type) {
+    case CORM_EXPR_SUBQUERY:
+    case CORM_EXPR_EXISTS:
+        return true;
+    case CORM_EXPR_BINOP:
+        return expr_has_subquery_depth(e->data.bin.left, depth + 1) ||
+               expr_has_subquery_depth(e->data.bin.right, depth + 1);
+    case CORM_EXPR_NOT:
+    case CORM_EXPR_UNOP:
+        return expr_has_subquery_depth(e->data.unop.operand, depth + 1);
+    default:
+        return false;
+    }
+}
+
+bool
+corm_expr_has_subquery(const corm_expr_t* expr)
+{
+    return expr_has_subquery_depth(expr, 0);
 }

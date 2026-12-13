@@ -364,9 +364,12 @@ batch_exec_delete_chunk(corm_t*       db,
 
     int param_idx = 0;
     if (soft_delete_idx >= 0) {
-        if (model->fields[soft_delete_idx].type == CORM_DATETIME) {
+        corm_field_type_t sd_type = model->fields[soft_delete_idx].type;
+        if (sd_type == CORM_DATETIME) {
             params[param_idx++] =
                 (corm_value_t){.type = CORM_DATETIME, .is_null = false, .v.i = (int64_t)time(NULL)};
+        } else if (sd_type == CORM_INT || sd_type == CORM_INT64) {
+            params[param_idx++] = (corm_value_t){.type = sd_type, .is_null = false, .v.i = 1};
         } else {
             params[param_idx++] =
                 (corm_value_t){.type = CORM_STRING, .is_null = false, .v.s = "deleted"};
@@ -386,6 +389,15 @@ batch_exec_delete_chunk(corm_t*       db,
     }
     if (sb_err == CORM_OK) {
         sb_err = corm_strbuf_append(&sql, ")");
+    }
+    if (sb_err == CORM_OK && soft_delete_idx >= 0) {
+        sb_err = corm_strbuf_append(&sql, " AND ");
+        if (sb_err == CORM_OK) {
+            sb_err = corm_append_quoted_ident(&sql, bt, model->fields[soft_delete_idx].name);
+        }
+        if (sb_err == CORM_OK) {
+            sb_err = corm_strbuf_append(&sql, " IS NULL");
+        }
     }
     if (sb_err != CORM_OK) {
         corm_strbuf_free(&sql);
@@ -503,13 +515,16 @@ batch_apply_pk_where(
                 corm_expr_free(where_expr);
                 return CORM_ERR_NOMEM;
             }
-            corm_expr_t* next_expr = where_expr ? corm_expr_and(where_expr, eq) : eq;
-            if (!next_expr) {
-                corm_expr_free(where_expr);
-                corm_expr_free(eq);
-                return CORM_ERR_NOMEM;
+            if (where_expr) {
+                corm_expr_t* next_expr = corm_expr_and(where_expr, eq);
+                if (!next_expr) {
+                    /* corm_expr_and() already freed both where_expr and eq on OOM. */
+                    return CORM_ERR_NOMEM;
+                }
+                where_expr = next_expr;
+            } else {
+                where_expr = eq;
             }
-            where_expr = next_expr;
         }
         corm_query_where_expr(q, where_expr);
         return CORM_OK;
@@ -588,15 +603,8 @@ corm_batch_op_common(corm_t*       db,
                     corm_query_set(q, f->name, corm_field_get_value(rec, f));
                 }
             }
-        } else if (soft_delete_idx >= 0) {
-            corm_value_t ts =
-                (model->fields[soft_delete_idx].type == CORM_DATETIME)
-                    ? (corm_value_t){.type = CORM_DATETIME,
-                                     .is_null = false,
-                                     .v.i = (int64_t)time(NULL)}
-                    : (corm_value_t){.type = CORM_STRING, .is_null = false, .v.s = "deleted"};
-            corm_query_set(q, model->fields[soft_delete_idx].name, ts);
         }
+        (void)soft_delete_idx;
 
         corm_err_t werr = batch_apply_pk_where(db, model, q, rec, pk_fields, pk_count);
         if (werr != CORM_OK || q->build_err != CORM_OK) {
@@ -678,14 +686,8 @@ corm_delete_batch(corm_t* db, corm_model_t* model, void* records, int count, int
             db, model, records, count, pk_fields[0], soft_delete_idx, affected_count);
     }
 
-    return corm_batch_op_common(db,
-                                model,
-                                records,
-                                count,
-                                affected_count,
-                                soft_delete_idx >= 0 ? corm_update_internal : corm_delete_internal,
-                                true,
-                                soft_delete_idx);
+    return corm_batch_op_common(
+        db, model, records, count, affected_count, corm_delete_internal, true, soft_delete_idx);
 }
 
 /* ── Streaming batch iteration (corm_find_in_batches) ── */
@@ -733,14 +735,14 @@ find_in_batches_keyset(
         return CORM_ERR_NOMEM;
     }
 
-    int        saved_param_count = q->param_count;
-    corm_err_t err = CORM_OK;
-    bool       has_last_pk = false;
-    int64_t    last_pk = 0;
+    int                 saved_param_count = q->param_count;
+    corm_err_t          err = CORM_OK;
+    bool                has_last_pk = false;
+    int64_t             last_pk = 0;
+    corm_backend_type_t bt = q->db->backend ? q->db->backend->type : CORM_BACKEND_SQLITE;
 
-    char order_buf[96];
-    snprintf(order_buf, sizeof(order_buf), "%s ASC", pk->name);
-    if (corm_strbuf_append(&q->order, order_buf) != CORM_OK) {
+    if (corm_append_quoted_ident(&q->order, bt, pk->name) != CORM_OK ||
+        corm_strbuf_append(&q->order, " ASC") != CORM_OK) {
         corm_strbuf_free(&saved_where);
         return CORM_ERR_NOMEM;
     }
@@ -748,7 +750,11 @@ find_in_batches_keyset(
     for (int batch_idx = 0;; batch_idx++) {
         corm_strbuf_clear(&q->where);
         if (saved_where.len > 0) {
-            err = corm_strbuf_append(&q->where, corm_strbuf_cstr(&saved_where));
+            if (has_last_pk) {
+                err = corm_strbuf_appendf(&q->where, "(%s) AND ", corm_strbuf_cstr(&saved_where));
+            } else {
+                err = corm_strbuf_append(&q->where, corm_strbuf_cstr(&saved_where));
+            }
             if (err != CORM_OK) {
                 break;
             }
@@ -759,10 +765,9 @@ find_in_batches_keyset(
         }
 
         if (has_last_pk) {
-            if (q->where.len > 0) {
-                err = corm_strbuf_appendf(&q->where, " AND %s > ?", pk->name);
-            } else {
-                err = corm_strbuf_appendf(&q->where, "%s > ?", pk->name);
+            err = corm_append_quoted_ident(&q->where, bt, pk->name);
+            if (err == CORM_OK) {
+                err = corm_strbuf_append(&q->where, " > ?");
             }
             if (err != CORM_OK) {
                 break;
@@ -844,9 +849,10 @@ corm_find_in_batches(corm_query_t* q, int batch_size, corm_batch_cb cb, void* ct
     q->no_cache = true;
 
     const corm_field_t* pk = batch_find_single_int_pk(q->model);
-    bool can_keyset = (pk != NULL && q->db->backend && q->db->backend->find_query == NULL &&
-                       q->order.len == 0 && q->group.len == 0 && q->expr_where == NULL &&
-                       saved_offset == 0 && q->select_cols.len == 0);
+    bool                can_keyset =
+        (pk != NULL && q->db->backend && q->db->backend->find_query == NULL && q->order.len == 0 &&
+         q->group.len == 0 && q->having.len == 0 && q->joins.len == 0 && q->expr_where == NULL &&
+         saved_offset == 0 && q->select_cols.len == 0);
 
     corm_err_t err = CORM_OK;
     if (can_keyset) {

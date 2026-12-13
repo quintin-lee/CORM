@@ -45,29 +45,49 @@ snapshot_subquery(const corm_query_t* sub,
     if (!sql_dup) {
         return CORM_ERR_NOMEM;
     }
+    int total_params = sub->param_count;
+    for (int k = 0; k < sub->cte_count; k++) {
+        total_params += sub->ctes[k].param_count;
+    }
     corm_value_t* params_copy = NULL;
-    if (sub->param_count > 0) {
+    if (total_params > 0) {
         params_copy =
-            (corm_value_t*)corm_ctx_calloc(ctx, (size_t)sub->param_count, sizeof(corm_value_t));
+            (corm_value_t*)corm_ctx_calloc(ctx, (size_t)total_params, sizeof(corm_value_t));
         if (!params_copy) {
             corm_ctx_free(ctx, sql_dup);
             return CORM_ERR_NOMEM;
         }
+        int pos = 0;
+        for (int k = 0; k < sub->cte_count; k++) {
+            for (int j = 0; j < sub->ctes[k].param_count; j++) {
+                params_copy[pos] = sub->ctes[k].params[j];
+                if (!corm_param_deep_copy(&params_copy[pos])) {
+                    for (int m = 0; m <= pos; m++) {
+                        corm_param_free(&params_copy[m]);
+                    }
+                    corm_ctx_free(ctx, params_copy);
+                    corm_ctx_free(ctx, sql_dup);
+                    return CORM_ERR_NOMEM;
+                }
+                pos++;
+            }
+        }
         for (int i = 0; i < sub->param_count; i++) {
-            params_copy[i] = sub->params[i];
-            if (!corm_param_deep_copy(&params_copy[i])) {
-                for (int j = 0; j <= i; j++) {
-                    corm_param_free(&params_copy[j]);
+            params_copy[pos] = sub->params[i];
+            if (!corm_param_deep_copy(&params_copy[pos])) {
+                for (int m = 0; m <= pos; m++) {
+                    corm_param_free(&params_copy[m]);
                 }
                 corm_ctx_free(ctx, params_copy);
                 corm_ctx_free(ctx, sql_dup);
                 return CORM_ERR_NOMEM;
             }
+            pos++;
         }
     }
     *out_sql = sql_dup;
     *out_params = params_copy;
-    *out_count = sub->param_count;
+    *out_count = total_params;
     return CORM_OK;
 }
 

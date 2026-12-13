@@ -21,6 +21,7 @@ typedef struct {
 
 static pthread_key_t              corm_error_tls_key;
 static pthread_once_t             corm_error_tls_key_once = PTHREAD_ONCE_INIT;
+static bool                       corm_error_tls_key_ok = false;
 static _Thread_local corm_error_t corm_error_storage;
 
 /* ── Error Formatting & Sanitization Helpers ── */
@@ -170,15 +171,20 @@ corm_sql_step_string_literal(const char** pp, corm_strbuf_t* sb)
     if (corm_strbuf_append(sb, "[REDACTED]") != CORM_OK) {
         return -1;
     }
-    while (*p && *p != quote) {
+    while (*p) {
+        if (*p == quote) {
+            if (p[1] == quote) {
+                p += 2;
+                continue;
+            }
+            p++;
+            break;
+        }
         if (*p == '\\' && p[1]) {
             p += 2;
         } else {
             p++;
         }
-    }
-    if (*p) {
-        p++;
     }
     *pp = p;
     return 1;
@@ -221,8 +227,8 @@ corm_sql_step_dollar_quote(const char** pp, corm_strbuf_t* sb)
         close++;
     }
     if (!*close) {
-        /* Unterminated dollar-quote: preserve remaining text verbatim */
-        if (corm_strbuf_append(sb, tag_start) != CORM_OK) {
+        /* Unterminated dollar-quote: redact rather than leaking trailing content */
+        if (corm_strbuf_append(sb, "[REDACTED]") != CORM_OK) {
             return -1;
         }
         *pp = p;
@@ -312,7 +318,7 @@ corm_error_tls_destroy(void* ptr)
 static void
 corm_error_tls_key_init(void)
 {
-    (void)pthread_key_create(&corm_error_tls_key, corm_error_tls_destroy);
+    corm_error_tls_key_ok = (pthread_key_create(&corm_error_tls_key, corm_error_tls_destroy) == 0);
 }
 
 /* Return this thread's error scratch block, allocating it on first use. */
@@ -320,6 +326,9 @@ static corm_error_tls_t*
 corm_error_tls_get(void)
 {
     pthread_once(&corm_error_tls_key_once, corm_error_tls_key_init);
+    if (!corm_error_tls_key_ok) {
+        return NULL;
+    }
     corm_error_tls_t* tls = (corm_error_tls_t*)pthread_getspecific(corm_error_tls_key);
     if (!tls) {
         tls = (corm_error_tls_t*)corm_calloc(1, sizeof(corm_error_tls_t));

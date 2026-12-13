@@ -267,7 +267,8 @@ test_build_oracle_upsert(void)
     corm_strbuf_init(&sql);
     assert(corm_build_sql(&mock, &sql, CORM_BACKEND_ORACLE) == CORM_OK);
     const char* res_upd = corm_strbuf_cstr(&sql);
-    assert(strstr(res_upd, "WHEN MATCHED THEN UPDATE SET age=src.\"age\", score=src.\"score\"") !=
+    assert(strstr(res_upd,
+                  "WHEN MATCHED THEN UPDATE SET \"age\"=src.\"age\", \"score\"=src.\"score\"") !=
            NULL);
     assert(strstr(res_upd, "WHEN NOT MATCHED THEN INSERT") != NULL);
     corm_strbuf_free(&sql);

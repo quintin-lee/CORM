@@ -6,10 +6,15 @@
 #include <assert.h>
 #include "internal/corm_internal.h"
 #include "corm/query.h"
+#include <errno.h>
+#include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
+#include <time.h>
 
 #define CORM_ASYNC_MAX_INFLIGHT 64
+#define CORM_ASYNC_CANCEL_REQ 0x1
+#define CORM_ASYNC_INTERRUPT 0x2
 
 /* ── strbuf clone ── */
 
@@ -45,15 +50,34 @@ free_single_param(corm_value_t* v)
     corm_param_free(v);
 }
 
+static int
+async_cond_init(pthread_cond_t* cond)
+{
+#if !defined(__APPLE__) && !defined(_WIN32)
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr) != 0) {
+        return -1;
+    }
+    int rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    if (rc == 0) {
+        rc = pthread_cond_init(cond, &attr);
+    }
+    pthread_condattr_destroy(&attr);
+    return rc;
+#else
+    return pthread_cond_init(cond, NULL);
+#endif
+}
+
 static corm_err_t
-clone_params(const corm_value_t* src, int count, corm_value_t** out, int* out_count)
+clone_params(corm_t* ctx, const corm_value_t* src, int count, corm_value_t** out, int* out_count)
 {
     if (count <= 0) {
         *out = NULL;
         *out_count = 0;
         return CORM_OK;
     }
-    corm_value_t* dst = (corm_value_t*)corm_malloc((size_t)count * sizeof(corm_value_t));
+    corm_value_t* dst = (corm_value_t*)corm_ctx_alloc(ctx, (size_t)count * sizeof(corm_value_t));
     if (!dst) {
         return CORM_ERR_NOMEM;
     }
@@ -63,7 +87,7 @@ clone_params(const corm_value_t* src, int count, corm_value_t** out, int* out_co
             for (int j = 0; j < i; j++) {
                 free_single_param(&dst[j]);
             }
-            corm_free(dst);
+            corm_ctx_free(ctx, dst);
             return CORM_ERR_NOMEM;
         }
     }
@@ -73,7 +97,7 @@ clone_params(const corm_value_t* src, int count, corm_value_t** out, int* out_co
 }
 
 static void
-free_params(corm_value_t* p, int n)
+free_params(corm_t* ctx, corm_value_t* p, int n)
 {
     if (!p) {
         return;
@@ -81,7 +105,7 @@ free_params(corm_value_t* p, int n)
     for (int i = 0; i < n; i++) {
         free_single_param(&p[i]);
     }
-    corm_free(p);
+    corm_ctx_free(ctx, p);
 }
 
 /* ── Worker thread ── */
@@ -253,7 +277,7 @@ corm_future_worker(void* arg)
     int64_t         affected = 0;
 
     pthread_mutex_lock(&f->lock);
-    bool canceled = f->canceled;
+    bool canceled = (f->canceled & CORM_ASYNC_CANCEL_REQ) != 0;
     pthread_mutex_unlock(&f->lock);
 
     if (canceled) {
@@ -285,9 +309,6 @@ corm_future_worker(void* arg)
     }
 
 done:
-    if (q->db) {
-        async_release_slot(q->db);
-    }
     pthread_mutex_lock(&f->lock);
     f->err = err;
     f->result = res;
@@ -295,7 +316,15 @@ done:
     f->status = CORM_FUTURE_DONE;
     f->completed = 1;
     pthread_cond_broadcast(&f->cond);
+    /* Hold the inflight slot until any concurrent backend->interrupt(db)
+     * in corm_future_cancel() returns, preventing corm_close(db) UAF. */
+    while (f->canceled & CORM_ASYNC_INTERRUPT) {
+        pthread_cond_wait(&f->cond, &f->lock);
+    }
     pthread_mutex_unlock(&f->lock);
+    if (q->db) {
+        async_release_slot(q->db);
+    }
     return NULL;
 }
 
@@ -337,11 +366,11 @@ async_free_query_copy(corm_query_t* qc)
     };
     strbuf_free_all(sbs, 12);
     corm_expr_free(qc->expr_where);
-    free_params(qc->params, qc->param_count);
+    free_params(qc->db, qc->params, qc->param_count);
     for (int i = 0; i < qc->cte_count; i++) {
         corm_free(qc->ctes[i].name);
         corm_free(qc->ctes[i].sql);
-        free_params(qc->ctes[i].params, qc->ctes[i].param_count);
+        free_params(NULL, qc->ctes[i].params, qc->ctes[i].param_count);
     }
     corm_free(qc->ctes);
     corm_free(qc);
@@ -431,7 +460,7 @@ async_clone_ctes(corm_query_t* dst, const corm_query_t* src)
         corm_value_t* params = NULL;
         int           pcount = 0;
         corm_err_t    perr =
-            clone_params(src->ctes[i].params, src->ctes[i].param_count, &params, &pcount);
+            clone_params(NULL, src->ctes[i].params, src->ctes[i].param_count, &params, &pcount);
         if (perr != CORM_OK) {
             corm_free(sql);
             corm_free(name);
@@ -466,6 +495,9 @@ async_clone_query(corm_future_t* f, const corm_query_t* src)
     qc->lock_mode = src->lock_mode;
     qc->build_err = src->build_err;
     qc->expr_bound_count = src->expr_bound_count;
+    qc->query_depth = src->query_depth;
+    qc->join_count = src->join_count;
+    qc->subquery_count = src->subquery_count;
     memcpy(qc->table_override, src->table_override, sizeof(qc->table_override));
     memcpy(qc->preload_rel, src->preload_rel, sizeof(qc->preload_rel));
 
@@ -514,7 +546,8 @@ async_clone_query(corm_future_t* f, const corm_query_t* src)
         }
     }
 
-    corm_err_t err = clone_params(src->params, src->param_count, &f->params_copy, &f->param_count);
+    corm_err_t err =
+        clone_params(qc->db, src->params, src->param_count, &f->params_copy, &f->param_count);
     if (err != CORM_OK) {
         async_free_query_copy(qc);
         return err;
@@ -567,8 +600,17 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
     memset(f, 0, sizeof(*f));
     f->status = CORM_FUTURE_PENDING;
     f->completed = 0;
-    pthread_mutex_init(&f->lock, NULL);
-    pthread_cond_init(&f->cond, NULL);
+    if (pthread_mutex_init(&f->lock, NULL) != 0) {
+        corm_free(f);
+        async_release_slot(db);
+        return CORM_ERR_GENERIC;
+    }
+    if (async_cond_init(&f->cond) != 0) {
+        pthread_mutex_destroy(&f->lock);
+        corm_free(f);
+        async_release_slot(db);
+        return CORM_ERR_GENERIC;
+    }
 
     corm_err_t err = async_clone_query(f, query);
     if (err != CORM_OK) {
@@ -595,9 +637,14 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
 void
 corm_future_wait(corm_future_t* future)
 {
-    if (future) {
-        (void)corm_future_wait_timeout(future, INT64_MAX);
+    if (!future) {
+        return;
     }
+    pthread_mutex_lock(&future->lock);
+    while (!future->completed) {
+        pthread_cond_wait(&future->cond, &future->lock);
+    }
+    pthread_mutex_unlock(&future->lock);
 }
 
 int
@@ -615,8 +662,16 @@ corm_future_wait_timeout(corm_future_t* future, int64_t timeout_ms)
         pthread_mutex_unlock(&future->lock);
         return 0;
     }
+    const int64_t max_ms = INT64_C(315360000000);
+    if (timeout_ms > max_ms) {
+        timeout_ms = max_ms;
+    }
     struct timespec ts;
+#if !defined(__APPLE__) && !defined(_WIN32)
     clock_gettime(CLOCK_MONOTONIC, &ts);
+#else
+    clock_gettime(CLOCK_REALTIME, &ts);
+#endif
     int64_t add_sec = timeout_ms / 1000;
     int64_t add_nsec = (timeout_ms % 1000) * 1000000LL;
     ts.tv_nsec += add_nsec;
@@ -625,21 +680,13 @@ corm_future_wait_timeout(corm_future_t* future, int64_t timeout_ms)
         ts.tv_nsec %= 1000000000L;
     }
     ts.tv_sec += add_sec;
-    int rc = 0;
-    while (!future->completed && !future->canceled) {
-        rc = pthread_cond_timedwait(&future->cond, &future->lock, &ts);
-        if (rc == ETIMEDOUT) {
+    while (!future->completed) {
+        int rc = pthread_cond_timedwait(&future->cond, &future->lock, &ts);
+        if (rc != 0) {
             break;
         }
     }
-    int result;
-    if (future->completed) {
-        result = 1;
-    } else if (future->canceled) {
-        result = 1; /* treated as completed for wait purposes */
-    } else {
-        result = 0; /* timeout */
-    }
+    int result = future->completed ? 1 : 0;
     pthread_mutex_unlock(&future->lock);
     return result;
 }
@@ -655,17 +702,20 @@ corm_future_cancel(corm_future_t* future)
         pthread_mutex_unlock(&future->lock);
         return CORM_OK; /* already done, nothing to cancel */
     }
-    future->canceled = 1;
+    future->canceled |= CORM_ASYNC_CANCEL_REQ;
     /* If a query is in flight, ask the backend to interrupt it */
-    if (future->query_copy && future->query_copy->db && future->query_copy->db->backend &&
+    if (!(future->canceled & CORM_ASYNC_INTERRUPT) && future->query_copy &&
+        future->query_copy->db && future->query_copy->db->backend &&
         future->query_copy->db->backend->interrupt) {
         corm_t* db = future->query_copy->db;
+        future->canceled |= CORM_ASYNC_INTERRUPT;
         /* Unlock future->lock before calling backend interrupt to avoid
          * potential deadlock if the backend callback tries to acquire
          * db->backend_lock which may be held by the worker thread. */
         pthread_mutex_unlock(&future->lock);
         db->backend->interrupt(db);
         pthread_mutex_lock(&future->lock);
+        future->canceled &= ~CORM_ASYNC_INTERRUPT;
     }
     pthread_cond_broadcast(&future->cond);
     pthread_mutex_unlock(&future->lock);
@@ -753,7 +803,7 @@ corm_future_free(corm_future_t* future)
         future->params_copy = NULL;
         future->param_count = 0;
     } else {
-        free_params(future->params_copy, future->param_count);
+        free_params(NULL, future->params_copy, future->param_count);
         future->params_copy = NULL;
         future->param_count = 0;
     }

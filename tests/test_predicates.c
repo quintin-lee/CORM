@@ -628,6 +628,76 @@ test_subquery_and_cte(void)
     assert(corm_find(q6, &res) == CORM_ERR_TYPE);
     corm_query_free(q6);
 
+    /* ── 6. Integer/bool subquery params & qualified column quoting ── */
+    corm_query_t* int_sub = corm_query_new(db, &sq_dept_model);
+    corm_query_select(int_sub, "id");
+    corm_query_where(int_sub, "id = ?");
+    corm_query_bind(int_sub, (corm_value_t){.type = CORM_INT64, .v.i = 1});
+    corm_expr_t* int_sub_expr = corm_expr_subquery(int_sub);
+    corm_query_free(int_sub);
+
+    corm_query_t*       qi = corm_query_new(db, &sq_emp_model);
+    extern corm_expr_t* corm_expr_in_subquery(corm_expr_t * col, corm_expr_t * subq);
+    corm_query_where_expr(qi,
+                          corm_expr_in_subquery(corm_expr_column("sq_emps.dept_id"), int_sub_expr));
+
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(qi, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "\"sq_emps\".\"dept_id\"") != NULL);
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(qi, &sql, CORM_BACKEND_MYSQL) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "`sq_emps`.`dept_id`") != NULL);
+    corm_strbuf_free(&sql);
+
+    res = NULL;
+    assert(corm_find(qi, &res) == CORM_OK && res != NULL);
+    assert(corm_result_row_count(res) == 2);
+    corm_result_release(res);
+    corm_query_free(qi);
+
+    /* ── 7. Multi-CTE $N / :N placeholder renumbering across PG & Oracle ── */
+    corm_query_t* pg_q = corm_query_new(db, &sq_emp_model);
+    corm_query_t* pg_c1 = corm_query_new(db, &sq_dept_model);
+    corm_query_select(pg_c1, "id");
+    corm_query_where(pg_c1, "id = ?");
+    corm_query_bind(pg_c1, (corm_value_t){.type = CORM_INT, .v.i = 1});
+    corm_query_t* pg_c2 = corm_query_new(db, &sq_dept_model);
+    corm_query_select(pg_c2, "id");
+    corm_query_where(pg_c2, "id = ?");
+    corm_query_bind(pg_c2, (corm_value_t){.type = CORM_INT, .v.i = 2});
+    corm_query_with(pg_q, "c1", pg_c1);
+    corm_query_with(pg_q, "c2", pg_c2);
+    corm_query_where(pg_q, "id > ?");
+    corm_query_bind(pg_q, (corm_value_t){.type = CORM_INT, .v.i = 0});
+
+    /* Verify standard ? snapshots renumber to $1/$2/$3 on Postgres and :1/:2/:3 on Oracle */
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(pg_q, &sql, CORM_BACKEND_POSTGRES) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "$1") != NULL);
+    assert(strstr(corm_strbuf_cstr(&sql), "$2") != NULL);
+    assert(strstr(corm_strbuf_cstr(&sql), "$3") != NULL);
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(pg_q, &sql, CORM_BACKEND_ORACLE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), ":1") != NULL);
+    assert(strstr(corm_strbuf_cstr(&sql), ":2") != NULL);
+    assert(strstr(corm_strbuf_cstr(&sql), ":3") != NULL);
+
+    /* Simulate pre-rendered dialect snapshots ($1 / :1) inside ctes[] */
+    corm_free(pg_q->ctes[0].sql);
+    corm_free(pg_q->ctes[1].sql);
+    pg_q->ctes[0].sql = corm_strdup("SELECT \"id\" FROM \"sq_depts\" WHERE id = $1");
+    pg_q->ctes[1].sql = corm_strdup("SELECT \"id\" FROM \"sq_depts\" WHERE id = $1");
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(pg_q, &sql, CORM_BACKEND_POSTGRES) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "$1") != NULL);
+    assert(strstr(corm_strbuf_cstr(&sql), "$2") != NULL);
+    assert(strstr(corm_strbuf_cstr(&sql), "$3") != NULL);
+
+    corm_strbuf_free(&sql);
+    corm_query_free(pg_c1);
+    corm_query_free(pg_c2);
+    corm_query_free(pg_q);
+
     corm_close(db);
     PASS();
 }

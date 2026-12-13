@@ -574,10 +574,25 @@ test_tx_commit_failure_recovery(void)
     assert(r != NULL && corm_result_int(r, 0, 0) == 0);
     corm_result_release(r);
 
-    /* Case 2: corm_transaction auto-rolls back when COMMIT fails */
+    /* Case 2: corm_transaction auto-rolls back when COMMIT fails and preserves error */
     assert(corm_transaction(db, deferred_fk_insert_cb, NULL) != CORM_OK);
+    const corm_error_t* tx_err = corm_get_error(db);
+    assert(tx_err && tx_err->code != CORM_OK);
+
+    /* Case 3: corm_tx_commit + corm_tx_free must NOT pollute db error with CORM_ERR_TX */
     assert(corm_begin(db) == CORM_OK);
     assert(corm_commit(db) == CORM_OK);
+    corm_tx_t* ok_tx = NULL;
+    assert(corm_tx_begin(db, &ok_tx) == CORM_OK);
+    assert(corm_tx_commit(ok_tx) == CORM_OK);
+    corm_tx_free(ok_tx);
+    const corm_error_t* clean_err = corm_get_error(db);
+    assert(clean_err && clean_err->code == CORM_OK);
+
+    corm_result_t* r2 = NULL;
+    assert(corm_raw(db, "SELECT count(*) FROM fk_child", &r2) == CORM_OK);
+    assert(r2 != NULL && corm_result_int(r2, 0, 0) == 0);
+    corm_result_release(r2);
 
     corm_close(db);
     PASS();

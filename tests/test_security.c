@@ -2903,14 +2903,14 @@ test_sanitize_sql_edge_cases(void)
     assert(strstr(err->sql, "topsecret") == NULL);
     assert(strstr(err->sql, "[REDACTED]") != NULL);
 
-    /* 5. Unterminated dollar-quote after many redacted quotes stays in bounds & keeps tag */
+    /* 5. Unterminated dollar-quote after many redacted quotes stays in bounds & redacts tail */
     assert(corm_exec(db,
                      "SELECT * FROM no_such_tbl_sec WHERE x IN "
                      "('','','','','','','','','','','','') AND y = $tag$secret_tail") != CORM_OK);
     err = corm_get_error(db);
     assert(err && err->sql);
     assert(strstr(err->sql, "[REDACTED]") != NULL);
-    assert(strstr(err->sql, "$tag$secret_tail") != NULL);
+    assert(strstr(err->sql, "secret_tail") == NULL);
 
     corm_close(db);
     printf("PASS\n");
@@ -2958,6 +2958,13 @@ test_cov_err_str_and_sanitize_comments(void)
     assert(strstr(err->sql, "dq\\\"secret") == NULL);
     assert(strstr(err->sql, "[REDACTED]") != NULL);
 
+    /* Unterminated dollar-quote must redact trailing content rather than leaking it */
+    assert(corm_exec(db, "SELECT * FROM no_such_tbl_d WHERE pwd = $$super_secret") != CORM_OK);
+    err = corm_get_error(db);
+    assert(err && err->sql);
+    assert(strstr(err->sql, "super_secret") == NULL);
+    assert(strstr(err->sql, "[REDACTED]") != NULL);
+
     corm_close(db);
     printf("PASS\n");
 }
@@ -2967,17 +2974,22 @@ test_cov_query_validate_set_and_clauses(void)
 {
     printf("  TEST: query_validate set/where/having/order edge cases ... ");
 
-    /* Valid SET expressions: assignments, arithmetic, quotes, escapes, comments */
+    /* Valid SET / JOIN / GROUP / HAVING clauses including numeric literals */
     assert(corm_is_valid_set_expr("age = age + ?, name = ?"));
-    assert(corm_is_valid_set_expr("name = 'o\\'brien' -- line comment\n, score = score * ?"));
-    assert(corm_is_valid_set_expr("/* blk */ score = score - ? # hash comment\n, a = \"x\""));
+    assert(corm_is_valid_set_expr("views = views + 1, ratio = 0.5"));
+    assert(corm_is_valid_set_expr("name = 'o''brien', a = \"x\""));
     assert(corm_is_valid_set_expr("`col_a` = ?, col_b = (col_b + ?) / ?"));
 
-    /* Invalid SET expressions */
+    /* Invalid / injection SET expressions (comments, backslash escapes, keywords) */
     assert(!corm_is_valid_set_expr(NULL));
     assert(!corm_is_valid_set_expr(""));
     assert(!corm_is_valid_set_expr("a = 1; DROP TABLE users"));
     assert(!corm_is_valid_set_expr("a = (SELECT 1 UNION SELECT 2)"));
+    assert(!corm_is_valid_set_expr("a = (select 1 union select 2)"));
+    assert(!corm_is_valid_set_expr("name = 'o\\'brien'"));
+    assert(!corm_is_valid_set_expr("a = 1 -- comment"));
+    assert(!corm_is_valid_set_expr("a = 1 /* comment"));
+    assert(!corm_is_valid_set_expr("a = 1 # hash"));
     assert(!corm_is_valid_set_expr("a = 'unterminated"));
     assert(!corm_is_valid_set_expr("a = @bad_char"));
 
@@ -2990,22 +3002,34 @@ test_cov_query_validate_set_and_clauses(void)
     assert(!corm_is_valid_having_clause(long_ident));
     assert(!corm_is_valid_order_clause(long_ident));
 
-    /* JOIN / GROUP / HAVING comment and quote edge cases */
+    /* JOIN / GROUP / HAVING validation + SQL injection rejections */
     assert(corm_is_valid_join_clause(
-        "orders o ON o.user_id = u.id /* cmt */ AND o.kind = 'a\\'b' -- tail\n"));
-    assert(corm_is_valid_join_clause("orders o ON o.id = u.id # hash\n AND o.tag = \"x\""));
+        "orders o ON o.user_id = u.id AND o.kind = 'a''b' AND o.tier = 1"));
+    assert(!corm_is_valid_join_clause("orders o ON o.id = u.id -- comment"));
+    assert(!corm_is_valid_join_clause("orders o ON o.id = u.id /* open"));
+    assert(!corm_is_valid_join_clause("orders o ON o.id = u.id # hash"));
+    assert(!corm_is_valid_join_clause("orders o ON o.kind = 'a\\' or true -- '"));
+    assert(!corm_is_valid_join_clause("orders o ON o.id = u.id union select 1"));
     assert(!corm_is_valid_join_clause("orders o ON o.tag = 'unclosed"));
     assert(!corm_is_valid_join_clause("orders o ON o.id = @bad"));
 
-    assert(corm_is_valid_group_clause("u.dept /* cmt */, u.role -- tail\n"));
-    assert(corm_is_valid_group_clause("u.dept # hash\n, 'a\\'b'"));
+    assert(corm_is_valid_group_clause("u.dept, u.role, 1"));
+    assert(!corm_is_valid_group_clause("u.dept /* cmt */, u.role"));
+    assert(!corm_is_valid_group_clause("u.dept # hash\n"));
+    assert(!corm_is_valid_group_clause("u.dept, 'a\\'b'"));
     assert(!corm_is_valid_group_clause("u.dept, 'unclosed"));
     assert(!corm_is_valid_group_clause("u.dept, @bad"));
 
-    assert(corm_is_valid_having_clause("COUNT(id) > ? /* cmt */ -- line\n"));
-    assert(corm_is_valid_having_clause("SUM(x) >= ? # hash\n AND MAX(y) = 'a\\'b'"));
+    assert(corm_is_valid_having_clause("COUNT(*) > 5 AND SUM(x) >= ? AND MAX(y) = 'a''b'"));
+    assert(!corm_is_valid_having_clause("COUNT(id) > ? -- line\n"));
+    assert(!corm_is_valid_having_clause("SUM(x) >= ? # hash"));
+    assert(!corm_is_valid_having_clause("MAX(y) = 'a\\'b'"));
+    assert(!corm_is_valid_having_clause("COUNT(id) > 0 union select 1"));
     assert(!corm_is_valid_having_clause("COUNT(id) > 'unclosed"));
     assert(!corm_is_valid_having_clause("COUNT(id) > @bad"));
+
+    /* MySQL backslash breakout smuggling inside ON CONFLICT action must be rejected */
+    assert(!corm_is_valid_conflict_action("a = 'x\\', b = ', is_admin = 1 -- '"));
 
     printf("PASS\n");
 }

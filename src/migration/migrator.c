@@ -272,6 +272,9 @@ corm_migrator_up(corm_migrator_t* m, int steps)
 
     corm_strbuf_free(&insert_sql);
     corm_err_t commit_err = corm_commit(m->db);
+    if (commit_err != CORM_OK) {
+        corm_rollback_if_active(m->db);
+    }
     unlock_migrations(m->db);
     if (commit_err == CORM_OK && applied > 0) {
         (void)corm_cache_invalidate_all_registered(m->db);
@@ -391,6 +394,9 @@ corm_migrator_down(corm_migrator_t* m, int steps)
     corm_strbuf_free(&del_sql);
     corm_result_release(res);
     corm_err_t commit_err = corm_commit(m->db);
+    if (commit_err != CORM_OK) {
+        corm_rollback_if_active(m->db);
+    }
     unlock_migrations(m->db);
     if (commit_err == CORM_OK) {
         (void)corm_cache_invalidate_all_registered(m->db);
@@ -492,9 +498,9 @@ corm_migrator_reset(corm_migrator_t* m)
         return CORM_ERR_NULL;
     }
 
-    /* Rollback everything */
+    /* Rollback everything (propagate irreversible-migration CORM_ERR_TYPE etc.) */
     corm_err_t err = corm_migrator_down(m, MAX_MIGRATIONS);
-    if (err != CORM_OK && err != CORM_ERR_TYPE) {
+    if (err != CORM_OK) {
         return err;
     }
 

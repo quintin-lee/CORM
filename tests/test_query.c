@@ -951,6 +951,15 @@ test_find_in_batches(void)
     assert(corm_find_in_batches(q, 60, test_batch_cb, &off_ctx) == CORM_OK);
     assert(off_ctx.total_rows == 250 && off_ctx.batches == 5);
 
+    /* 4b. Keyset path with OR in WHERE must parenthesize and not infinite-loop */
+    corm_query_reset(q);
+    corm_query_where(q, "age = ? OR age = ?");
+    corm_query_bind(q, (corm_value_t){.type = CORM_INT, .v.i = 10});
+    corm_query_bind(q, (corm_value_t){.type = CORM_INT, .v.i = 20});
+    test_batch_iter_ctx_t or_ctx = {.last_id = 0, .stop_after_batch = -1, .fail_err = CORM_OK};
+    assert(corm_find_in_batches(q, 2, test_batch_cb, &or_ctx) == CORM_OK);
+    assert(or_ctx.total_rows == 2 && or_ctx.batches == 1);
+
     /* 5. Invalid arguments fail closed */
     assert(corm_find_in_batches(NULL, 10, test_batch_cb, &off_ctx) == CORM_ERR_NULL);
     assert(corm_find_in_batches(q, 0, test_batch_cb, &off_ctx) == CORM_ERR_BOUNDS);

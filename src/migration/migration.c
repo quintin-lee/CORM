@@ -497,9 +497,18 @@ migrate_sync_indexes(corm_t* db, corm_model_t* m)
         }
     }
 
+    char auto_prefix[192];
+    char auto_uprefix[192];
+    int  aplen = snprintf(auto_prefix, sizeof(auto_prefix), "idx_%s_", m->table_name);
+    int  auplen = snprintf(auto_uprefix, sizeof(auto_uprefix), "uidx_%s_", m->table_name);
     for (int k = 0; k < existing_idx_count; k++) {
         const char* iname = existing_idxs[k].name;
-        if (!iname || (strncmp(iname, "idx_", 4) != 0 && strncmp(iname, "uidx_", 5) != 0)) {
+        bool        is_auto = (iname != NULL) && existing_idxs[k].column_count <= 1 &&
+                       ((aplen > 0 && (size_t)aplen < sizeof(auto_prefix) &&
+                         strncmp(iname, auto_prefix, (size_t)aplen) == 0) ||
+                        (auplen > 0 && (size_t)auplen < sizeof(auto_uprefix) &&
+                         strncmp(iname, auto_uprefix, (size_t)auplen) == 0));
+        if (!is_auto) {
             continue;
         }
         bool found = false;
@@ -546,6 +555,10 @@ corm_auto_migrate(corm_t* db, corm_model_t* models[], int model_count)
         corm_model_t* m = models[i];
         if (!m) {
             return CORM_ERR_NULL;
+        }
+        corm_err_t verr = corm_validate_model(m);
+        if (verr != CORM_OK) {
+            return verr;
         }
         if (db->backend->ensure_model != NULL) {
             corm_err_t em_err = db->backend->ensure_model(db, m);

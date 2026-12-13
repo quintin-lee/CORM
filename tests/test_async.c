@@ -509,6 +509,101 @@ test_async_preload_unsupported(void)
     printf("  PASS\n");
 }
 
+static corm_err_t
+slow_delay_query_cb(corm_t* db, const char* sql, corm_value_t* params, int n, corm_result_t** out)
+{
+    (void)db;
+    (void)sql;
+    (void)params;
+    (void)n;
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = 80000000L};
+    nanosleep(&ts, NULL);
+    *out = corm_result_new(0, 0);
+    return *out ? CORM_OK : CORM_ERR_NOMEM;
+}
+
+static void
+test_async_wait_timeout_and_cancel_race(void)
+{
+    printf("[13] test_async_wait_timeout_and_cancel_race...\n");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE wt (id INTEGER PRIMARY KEY, v TEXT)") == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO wt VALUES (1, 'a')") == CORM_OK);
+
+    /* Fast query must complete within 2000ms (verifies CLOCK_MONOTONIC condattr fix) */
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    corm_query_table(q, "wt");
+    corm_future_t* f = NULL;
+    assert(corm_query_async(q, &f) == CORM_OK);
+    assert(corm_future_wait_timeout(f, 2000) == 1);
+    assert(corm_future_get_error(f) == CORM_OK);
+    const corm_result_t* r = corm_future_get_result(f);
+    assert(r != NULL && r->row_count == 1);
+    corm_result_release((corm_result_t*)r);
+    corm_future_free(f);
+    corm_query_free(q);
+
+    /* Non-SELECT CTE fails closed with CORM_ERR_UNSUPPORTED */
+    corm_query_t* cte = corm_query_new(db, &test_user_model);
+    corm_query_table(cte, "wt");
+    corm_query_select(cte, "id");
+    corm_query_where(cte, "v = ?");
+    corm_query_bind(cte, (corm_value_t){.type = CORM_STRING, .v.s = "a"});
+
+    corm_query_t* dq = corm_query_new(db, &test_user_model);
+    corm_query_table(dq, "wt");
+    corm_query_op(dq, CORM_OP_DELETE);
+    corm_query_with(dq, "target_ids", cte);
+    corm_query_where(dq, "id IN (SELECT id FROM target_ids)");
+    corm_query_free(cte);
+
+    corm_future_t* df = NULL;
+    assert(corm_query_async(dq, &df) == CORM_OK);
+    corm_future_wait(df);
+    assert(corm_future_get_error(df) == CORM_ERR_UNSUPPORTED);
+    assert(corm_future_get_affected_rows(df) == 0);
+    corm_future_free(df);
+    corm_query_free(dq);
+
+    /* Normal async DELETE with bound parameter succeeds */
+    corm_query_t* dq2 = corm_query_new(db, &test_user_model);
+    corm_query_table(dq2, "wt");
+    corm_query_op(dq2, CORM_OP_DELETE);
+    corm_query_where(dq2, "v = ?");
+    corm_query_bind(dq2, (corm_value_t){.type = CORM_STRING, .v.s = "a"});
+    corm_future_t* df2 = NULL;
+    assert(corm_query_async(dq2, &df2) == CORM_OK);
+    corm_future_wait(df2);
+    assert(corm_future_get_error(df2) == CORM_OK);
+    assert(corm_future_get_affected_rows(df2) == 1);
+    corm_future_free(df2);
+    corm_query_free(dq2);
+
+    /* Short wait_timeout (15ms) on slow 80ms query must time out (return 0), then wait() finishes */
+    corm_backend_t saved = *db->backend;
+    corm_backend_t custom = saved;
+    custom.query = slow_delay_query_cb;
+    db->backend = &custom;
+    db->backend_ops = custom;
+
+    corm_query_t* sq = corm_query_new(db, &test_user_model);
+    corm_query_table(sq, "wt");
+    corm_future_t* sf = NULL;
+    assert(corm_query_async(sq, &sf) == CORM_OK);
+    assert(corm_future_wait_timeout(sf, 15) == 0);
+    assert(corm_future_cancel(sf) == CORM_OK);
+    corm_future_wait(sf);
+    assert(corm_future_ready(sf) == 1);
+    corm_future_free(sf);
+    corm_query_free(sq);
+
+    db->backend = corm_get_backend(CORM_BACKEND_SQLITE);
+    db->backend_ops = *db->backend;
+    corm_close(db);
+    printf("     PASS\n");
+}
+
 int
 main(void)
 {
@@ -527,7 +622,8 @@ main(void)
     test_async_prod25_clone_fields_and_structured();
     test_async_cte_with_params();
     test_async_preload_unsupported();
+    test_async_wait_timeout_and_cancel_race();
 
-    printf("\n=== Results: 12 passed, 0 failed ===\n");
+    printf("\n=== Results: 13 passed, 0 failed ===\n");
     return 0;
 }

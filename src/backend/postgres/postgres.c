@@ -264,6 +264,7 @@ pg_close(corm_t* db)
         return CORM_ERR_NULL;
     }
     pg_conn_t* pconn = (pg_conn_t*)db->conn;
+    db->conn = NULL;
     if (pconn) {
         pg_free_pending_dealloc(pconn);
         pthread_mutex_lock(&pconn->cancel_lock);
@@ -279,7 +280,6 @@ pg_close(corm_t* db)
             pconn->conn = NULL;
         }
         corm_free(pconn);
-        db->conn = NULL;
     }
     return CORM_OK;
 }

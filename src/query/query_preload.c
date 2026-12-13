@@ -3,6 +3,7 @@
  * @brief Relation eager-loading (has_many, has_one, belongs_to) via chunked IN queries.
  */
 #include "corm/corm_pub.h"
+#include "corm/expr.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -335,6 +336,61 @@ preload_count_matches(corm_result_t**     chunks,
 }
 
 static corm_err_t
+preload_apply_scoped_in_filter(corm_query_t*       sub,
+                               corm_t*             db,
+                               const corm_field_t* match_field,
+                               const corm_value_t* vals,
+                               int                 cnt)
+{
+    if (sub->expr_where) {
+        corm_expr_t* in_expr = corm_expr_in(corm_expr_column(match_field->name), vals, cnt);
+        if (!in_expr) {
+            return CORM_ERR_NOMEM;
+        }
+        corm_expr_t* combined = corm_expr_and(in_expr, sub->expr_where);
+        if (!combined) {
+            /* corm_expr_and() frees both in_expr and sub->expr_where on OOM */
+            sub->expr_where = NULL;
+            return CORM_ERR_NOMEM;
+        }
+        sub->expr_where = combined;
+        sub->query_depth++;
+        return CORM_OK;
+    }
+
+    corm_backend_type_t bt = db->backend ? db->backend->type : CORM_BACKEND_SQLITE;
+    corm_strbuf_t       in_cond;
+    corm_strbuf_init(&in_cond);
+    corm_err_t sb_err = CORM_OK;
+    if (sub->where.len > 0) {
+        sb_err = corm_strbuf_appendf(&in_cond, "(%s) AND ", corm_strbuf_cstr(&sub->where));
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_append_quoted_ident(&in_cond, bt, match_field->name);
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_strbuf_append(&in_cond, " IN (");
+    }
+    for (int k = 0; k < cnt && sb_err == CORM_OK; k++) {
+        sb_err = corm_strbuf_append(&in_cond, k > 0 ? ", ?" : "?");
+    }
+    if (sb_err == CORM_OK) {
+        sb_err = corm_strbuf_append(&in_cond, ")");
+    }
+    if (sb_err != CORM_OK) {
+        corm_strbuf_free(&in_cond);
+        return sb_err;
+    }
+    corm_strbuf_clear(&sub->where);
+    corm_query_where(sub, corm_strbuf_cstr(&in_cond));
+    corm_strbuf_free(&in_cond);
+    for (int k = 0; k < cnt; k++) {
+        corm_query_bind(sub, vals[k]);
+    }
+    return sub->build_err;
+}
+
+static corm_err_t
 preload_fetch_chunks_scoped(corm_t*             db,
                             corm_model_t*       target,
                             const corm_field_t* target_match_field,
@@ -361,27 +417,19 @@ preload_fetch_chunks_scoped(corm_t*             db,
         if (unscoped) {
             corm_query_unscoped(sub);
         }
-        corm_strbuf_t in_cond;
-        corm_strbuf_init(&in_cond);
-        corm_err_t sb_err = corm_strbuf_appendf(&in_cond, "%s IN (", target_match_field->name);
-        for (int k = 0; k < cnt && sb_err == CORM_OK; k++) {
-            sb_err = corm_strbuf_append(&in_cond, k > 0 ? ", ?" : "?");
-        }
-        if (sb_err == CORM_OK) {
-            sb_err = corm_strbuf_append(&in_cond, ")");
-        }
-        if (sb_err != CORM_OK) {
-            corm_strbuf_free(&in_cond);
-            corm_query_free(sub);
-            return sb_err;
-        }
-        corm_query_where(sub, corm_strbuf_cstr(&in_cond));
-        corm_strbuf_free(&in_cond);
-        for (int k = 0; k < cnt; k++) {
-            corm_query_bind(sub, pk_vals[offset + k]);
-        }
         if (scope) {
             corm_query_scope(sub, scope, scope_ctx);
+            if (sub->build_err != CORM_OK) {
+                corm_err_t serr = sub->build_err;
+                corm_query_free(sub);
+                return serr;
+            }
+        }
+        corm_err_t perr =
+            preload_apply_scoped_in_filter(sub, db, target_match_field, &pk_vals[offset], cnt);
+        if (perr != CORM_OK) {
+            corm_query_free(sub);
+            return perr;
         }
         corm_err_t ferr = corm_find(sub, &chunks[c]);
         corm_query_free(sub);
@@ -461,6 +509,10 @@ preload_distribute_rows(corm_t*           db,
     for (int row = 0; row < result->row_count; row++) {
         corm_value_t* pk_val = &result->rows[row][src_key_col];
         if (pk_val->is_null) {
+            if (slot_rows[row]) {
+                corm_result_release(slot_rows[row]);
+                slot_rows[row] = NULL;
+            }
             continue;
         }
         corm_value_t src_coerced;
@@ -473,6 +525,10 @@ preload_distribute_rows(corm_t*           db,
             chunks, num_chunks, match_cols, target_type, &src_coerced, &match_count);
         if (cerr != CORM_OK) {
             return cerr;
+        }
+        if (slot_rows[row]) {
+            corm_result_release(slot_rows[row]);
+            slot_rows[row] = NULL;
         }
         if (match_count == 0) {
             continue;

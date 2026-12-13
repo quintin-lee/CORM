@@ -34,6 +34,8 @@ corm_set_error(corm_t* db, corm_err_t err_code, const char* fmt, ...)
     size_t needed = (size_t)n + 1;
     char*  nb = (char*)corm_ctx_realloc(db, db->err_msg, needed);
     if (!nb) {
+        corm_ctx_free(db, db->err_msg);
+        db->err_msg = NULL;
         return;
     }
     db->err_msg = nb;
@@ -77,6 +79,8 @@ corm_set_error_sql(corm_t* db, corm_err_t err_code, const char* sql, const char*
     size_t needed = (size_t)m + 1;
     char*  nm = (char*)corm_ctx_realloc(db, db->err_msg, needed);
     if (!nm) {
+        corm_ctx_free(db, db->err_msg);
+        db->err_msg = NULL;
         return;
     }
     db->err_msg = nm;
@@ -116,6 +120,8 @@ corm_set_err_msg(corm_t* db, const char* fmt, ...)
     size_t needed = (size_t)n + 1;
     char*  nb = (char*)corm_ctx_realloc(db, db->err_msg, needed);
     if (!nb) {
+        corm_ctx_free(db, db->err_msg);
+        db->err_msg = NULL;
         return;
     }
     db->err_msg = nb;

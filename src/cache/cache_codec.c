@@ -587,7 +587,7 @@ corm_cache_result_encode(const corm_result_t* res, uint8_t** out_buf, size_t* ou
 corm_err_t
 corm_cache_result_decode(const uint8_t* data, size_t len, corm_result_t** out)
 {
-    if (!data || len < 16 || memcmp(data, "CRMC", 4) != 0) {
+    if (!out || !data || len < 16 || memcmp(data, "CRMC", 4) != 0) {
         return CORM_ERR_BOUNDS;
     }
     byte_reader_t br = {.buf = data, .len = len, .pos = 4};
@@ -599,8 +599,14 @@ corm_cache_result_decode(const uint8_t* data, size_t len, corm_result_t** out)
         return CORM_ERR_BOUNDS;
     }
 
+    size_t   avail = br.len - br.pos;
+    uint64_t min_col_hdr = (uint64_t)cols * 8ULL;
+    if (min_col_hdr > avail) {
+        return CORM_ERR_BOUNDS;
+    }
+    size_t   cell_avail = avail - (size_t)min_col_hdr;
     uint64_t cells = (uint64_t)cols * (uint64_t)rows;
-    if (cells > 16777216ULL || cells > (uint64_t)(br.len - br.pos)) {
+    if (cells > 1048576ULL || cells > (uint64_t)cell_avail) {
         return CORM_ERR_BOUNDS;
     }
 

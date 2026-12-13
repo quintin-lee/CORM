@@ -110,6 +110,7 @@ corm_find(corm_query_t* q, corm_result_t** out)
     pthread_mutex_lock(&q->db->backend_lock);
     bool has_join_or_subq =
         (q->joins.len > 0 || q->cte_count > 0 ||
+         (q->expr_where && corm_expr_has_subquery(q->expr_where)) ||
          (q->where.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->where))) ||
          (q->having.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->having))) ||
          (q->select_cols.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->select_cols))));
@@ -285,6 +286,7 @@ corm_create(corm_query_t* q, void* record, int64_t* insert_id)
         corm_strbuf_init(&sql);
         q->op = CORM_OP_INSERT;
 
+        int pre_params = q->param_count;
         for (int i = 0; i < q->model->field_count; i++) {
             corm_field_t* f = &q->model->fields[i];
             if (f->flags & CORM_FLAG_AUTOINC) {
@@ -297,6 +299,21 @@ corm_create(corm_query_t* q, void* record, int64_t* insert_id)
                 corm_record_op_result(q->db, q->build_err, NULL, 0);
                 return q->build_err;
             }
+        }
+        /* Pre-bound upsert (ON CONFLICT DO UPDATE SET ?) params follow INSERT VALUES */
+        int added_params = q->param_count - pre_params;
+        if (pre_params > 0 && added_params > 0) {
+            corm_value_t* saved =
+                (corm_value_t*)corm_malloc((size_t)pre_params * sizeof(corm_value_t));
+            if (!saved) {
+                corm_strbuf_free(&sql);
+                corm_record_op_result(q->db, CORM_ERR_NOMEM, NULL, 0);
+                return CORM_ERR_NOMEM;
+            }
+            memcpy(saved, q->params, (size_t)pre_params * sizeof(corm_value_t));
+            memmove(q->params, q->params + pre_params, (size_t)added_params * sizeof(corm_value_t));
+            memcpy(q->params + added_params, saved, (size_t)pre_params * sizeof(corm_value_t));
+            corm_free(saved);
         }
 
         err = query_exec(q, &sql);
@@ -429,6 +446,8 @@ apply_soft_delete(corm_query_t* q, void* record, bool* applied, int* out_affecte
         if (q->model->fields[i].type == CORM_DATETIME) {
             sd_val =
                 (corm_value_t){.type = CORM_DATETIME, .is_null = false, .v.i = (int64_t)time(NULL)};
+        } else if (q->model->fields[i].type == CORM_INT || q->model->fields[i].type == CORM_INT64) {
+            sd_val = (corm_value_t){.type = q->model->fields[i].type, .is_null = false, .v.i = 1};
         } else {
             sd_val = (corm_value_t){.type = CORM_STRING, .is_null = false, .v.s = "deleted"};
         }

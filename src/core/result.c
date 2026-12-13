@@ -401,7 +401,7 @@ corm_result_string_dup(corm_result_t* r, int row, int col)
         return NULL;
     }
     size_t len = strlen(s) + 1;
-    char*  out = (char*)corm_ctx_alloc(r->_alloc_ctx, len);
+    char*  out = (char*)corm_malloc(len);
     if (out) {
         memcpy(out, s, len);
     }

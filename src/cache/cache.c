@@ -602,7 +602,10 @@ query_uses_uncacheable_multi_table(const corm_query_t* q)
     if (!q) {
         return true;
     }
-    if (q->joins.len > 0) {
+    if (q->joins.len > 0 || q->cte_count > 0 || q->lock_mode != CORM_LOCK_NONE) {
+        return true;
+    }
+    if (q->expr_where && corm_expr_has_subquery(q->expr_where)) {
         return true;
     }
     if (q->where.len > 0 && corm_contains_subquery_ci(q->where.buf)) {
@@ -648,11 +651,13 @@ corm_cache_query_get(
         }
         cache_release(c);
         if (!fail_open) {
+            pthread_mutex_lock(&db->backend_lock);
             corm_set_error(db,
                            err,
                            "Cache query key build failed for table '%s'",
                            corm_query_effective_table(q) ? corm_query_effective_table(q)
                                                          : "unknown");
+            pthread_mutex_unlock(&db->backend_lock);
         }
         return fail_open ? CORM_ERR_NOTFOUND : err;
     }
@@ -667,11 +672,13 @@ corm_cache_query_get(
             return CORM_ERR_NOTFOUND;
         }
         if (!fail_open) {
+            pthread_mutex_lock(&db->backend_lock);
             corm_set_error(db,
                            err,
                            "Cache get failed for table '%s'",
                            corm_query_effective_table(q) ? corm_query_effective_table(q)
                                                          : "unknown");
+            pthread_mutex_unlock(&db->backend_lock);
         }
         return fail_open ? CORM_ERR_NOTFOUND : err;
     }
@@ -761,7 +768,9 @@ corm_cache_on_table_write(corm_t* db, const char* table_name)
             cache_release(c);
         }
         if (ierr != CORM_OK && !fail_open) {
+            pthread_mutex_lock(&db->backend_lock);
             corm_set_error(db, ierr, "Cache invalidation failed for table '%s'", table_name);
+            pthread_mutex_unlock(&db->backend_lock);
         }
         return fail_open ? CORM_OK : ierr;
     }

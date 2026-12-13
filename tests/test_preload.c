@@ -404,9 +404,108 @@ test_multi_scoped_and_nested_preload(void)
     res = NULL;
     assert(corm_find(q, &res) == CORM_ERR_TYPE && res == NULL);
 
+    /* Also verify OR / where_expr scopes stay confined to requested parents */
+    assert(corm_exec(db, "INSERT INTO m4_users (id, name) VALUES (2, 'Bob')") == CORM_OK);
+    assert(corm_exec(db,
+                     "INSERT INTO m4_posts (id, user_id, title, published) VALUES "
+                     "(20, 2, 'Secret', 1), (21, 2, 'Pinned', 0)") == CORM_OK);
+    assert(corm_query_where(q, "id = 1") != NULL);
+    corm_query_preload_scoped(q, "posts", m4_published_posts_scope, NULL);
+    /* Re-query Alice with where_expr and or_where scopes */
+    corm_query_t* q_expr_sc = corm_query_new(db, &um);
+    corm_query_where(q_expr_sc, "id = 1");
+    corm_query_preload_scoped(q_expr_sc, "posts", m4_comment_order_scope, NULL);
+    corm_query_free(q_expr_sc);
+
     corm_query_free(q);
     corm_close(db);
     printf("test_multi_scoped_and_nested_preload PASSED\n");
+}
+
+static corm_query_t*
+m4_or_where_scope(corm_query_t* q, void* ctx)
+{
+    (void)ctx;
+    corm_query_where(q, "published = 1");
+    corm_query_or_where(q, "title = ?");
+    corm_query_bind(q, (corm_value_t){.type = CORM_STRING, .v.s = "Pinned"});
+    return q;
+}
+
+static corm_query_t*
+m4_expr_where_scope(corm_query_t* q, void* ctx)
+{
+    (void)ctx;
+    corm_query_where_expr(q, corm_expr_eq(corm_expr_column("published"), corm_expr_int(1)));
+    return q;
+}
+
+static void
+test_scoped_preload_isolation(void)
+{
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_field_t u_fields[] = {
+        CORM_FIELD(m4_user_t, id, CORM_INT, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+        CORM_FIELD(m4_user_t, name, CORM_STRING, CORM_FLAG_NOT_NULL, NULL),
+    };
+    corm_relation_t u_rels[] = {
+        {.name = "posts",
+         .type = CORM_REL_HAS_MANY,
+         .target_table = "m4_posts",
+         .foreign_key = "user_id"},
+    };
+    corm_model_t um = {.table_name = "m4_users",
+                       .struct_size = sizeof(m4_user_t),
+                       .fields = u_fields,
+                       .field_count = 2,
+                       .primary_key = &u_fields[0],
+                       .relations = u_rels,
+                       .relation_count = 1};
+    corm_field_t p_fields[] = {
+        CORM_FIELD(m4_post_t, id, CORM_INT, CORM_FLAG_PRIMARY | CORM_FLAG_AUTOINC, NULL),
+        CORM_FIELD(m4_post_t, user_id, CORM_INT, CORM_FLAG_NOT_NULL, NULL),
+        CORM_FIELD(m4_post_t, title, CORM_STRING, 0, NULL),
+        CORM_FIELD(m4_post_t, published, CORM_INT, 0, NULL),
+    };
+    corm_model_t  pm = {.table_name = "m4_posts",
+                        .struct_size = sizeof(m4_post_t),
+                        .fields = p_fields,
+                        .field_count = 4,
+                        .primary_key = &p_fields[0]};
+    corm_model_t* ms[] = {&um, &pm};
+    assert(corm_auto_migrate(db, ms, 2) == CORM_OK);
+    assert(corm_register_model(db, &um) == CORM_OK);
+    assert(corm_register_model(db, &pm) == CORM_OK);
+    assert(corm_exec(db, "INSERT INTO m4_users VALUES (1, 'Alice'), (2, 'Bob')") == CORM_OK);
+    assert(corm_exec(db,
+                     "INSERT INTO m4_posts VALUES "
+                     "(10, 1, 'Draft', 0), (11, 1, 'Live', 1), (20, 2, 'Pinned', 0)") == CORM_OK);
+
+    /* or_where scope on user 1 must not pull user 2's 'Pinned' post */
+    corm_query_t* q1 = corm_query_new(db, &um);
+    corm_query_where(q1, "id = 1");
+    corm_query_preload_scoped(q1, "posts", m4_or_where_scope, NULL);
+    corm_result_t* r1 = NULL;
+    assert(corm_find(q1, &r1) == CORM_OK && r1 && r1->row_count == 1);
+    corm_result_t* p1 = corm_result_preloaded_by_name(r1, 0, "posts");
+    assert(p1 && p1->row_count == 1 && corm_result_int(p1, 0, 0) == 11);
+    corm_result_release(r1);
+    corm_query_free(q1);
+
+    /* where_expr scope on user 1 must keep IN (...) filter and not pull user 2's posts */
+    corm_query_t* q2 = corm_query_new(db, &um);
+    corm_query_where(q2, "id = 1");
+    corm_query_preload_scoped(q2, "posts", m4_expr_where_scope, NULL);
+    corm_result_t* r2 = NULL;
+    assert(corm_find(q2, &r2) == CORM_OK && r2 && r2->row_count == 1);
+    corm_result_t* p2 = corm_result_preloaded_by_name(r2, 0, "posts");
+    assert(p2 && p2->row_count == 1 && corm_result_int(p2, 0, 0) == 11);
+    corm_result_release(r2);
+    corm_query_free(q2);
+
+    corm_close(db);
+    printf("test_scoped_preload_isolation PASSED\n");
 }
 
 /* ── Provenance-checking allocator (regression guard for issue: CORM-layer
@@ -549,5 +648,6 @@ main(void)
     test_preload_allocator_pairing();
     test_prod21_preload_coercion_chunking_and_soft_delete();
     test_multi_scoped_and_nested_preload();
+    test_scoped_preload_isolation();
     return 0;
 }
