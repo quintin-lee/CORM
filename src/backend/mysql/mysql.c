@@ -664,6 +664,10 @@ mysql_interrupt(corm_t* db)
         if (logger) {
             logger(CORM_LOG_WARN, "mysql_interrupt: KILL QUERY failed", 0, logger_ud);
         }
+    } else if (logger) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "mysql_interrupt: KILL QUERY %lu issued", tid);
+        logger(CORM_LOG_INFO, msg, 0, logger_ud);
     }
     corm_pool_release(db->owning_pool, ctrl);
 }
