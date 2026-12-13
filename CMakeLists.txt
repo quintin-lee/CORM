@@ -335,9 +335,17 @@ endif()
 # ── Library ──
 add_library(corm ${CORM_SOURCES})
 add_library(corm::corm ALIAS corm)
-# SOVERSION 0 while 0.x: any minor release may extend the ABI
-# (exec2, NOBACKEND, strbuf promotion all landed in 0.1.0).
-set_target_properties(corm PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 0)
+# SOVERSION policy: while 0.x, any minor release may extend or break the
+# ABI (exec2, NOBACKEND, strbuf promotion all landed in 0.1.0), so the
+# shared library ships SOVERSION 0. At the 1.0 tag the ABI freezes and
+# SOVERSION must be 1 (docs/1_0_READINESS.md, gate G1) — enforced here so
+# a version bump without the SOVERSION bump cannot slip through.
+if(PROJECT_VERSION VERSION_GREATER_EQUAL 1.0.0)
+  set(_corm_soversion 1)
+else()
+  set(_corm_soversion 0)
+endif()
+set_target_properties(corm PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${_corm_soversion})
 target_link_libraries(corm PUBLIC Threads::Threads ${CORM_EXTRA_LIBS})
 
 # ── Target includes and definitions ──

@@ -44,7 +44,7 @@ jobs:
           - backend: oracle
             dsn: 'oracle://system:TestSoak123@127.0.0.1:1521/FREEPDB1'
             cmake_flags: '-DCORM_WITH_SQLITE3=ON -DCORM_WITH_MYSQL=OFF -DCORM_WITH_POSTGRES=OFF -DCORM_WITH_MONGODB=OFF -DCORM_WITH_ORACLE=ON -DCORM_WITH_REDIS=OFF'
-            apt_pkgs: 'libsqlite3-dev'
+            apt_pkgs: 'libsqlite3-dev gcovr'
     steps:
       - uses: actions/checkout@v7
 
@@ -178,6 +178,39 @@ jobs:
           set -euo pipefail
           echo "--- Oracle End-to-End Integration Tests ---"
           ./build/test_oracle_integration
+
+      - name: Enforce Oracle per-backend coverage gate (gcovr)
+        if: matrix.backend == 'oracle'
+        run: |
+          set -euo pipefail
+          # gcc --coverage build of the Oracle TU: re-run the Oracle integration
+          # tests + a 5s soak on the instrumented binary to profile it, then
+          # enforce the gate. Measured on a gvenzl/oracle-free:23-slim PDB:
+          # line 52.7% / function 76.3% (2026-12-13) -> 50/70, ratchet up only.
+          cmake -B build-cov \
+            -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="--coverage -O0 -g" \
+            -DCMAKE_EXE_LINKER_FLAGS="--coverage" \
+            ${{ matrix.cmake_flags }} \
+            -DCORM_BUILD_TESTS=ON
+          cmake --build build-cov --parallel $(nproc) --target test_oracle_integration test_soak
+          EXTRA_ARGS=()
+          if grep -q -- '--gcov-ignore-parse-errors' <<<"$(gcovr --help 2>&1)"; then
+            EXTRA_ARGS+=(--gcov-ignore-parse-errors=negative_hits.warn_once_per_file)
+          fi
+          CORM_ORACLE_DSN="${{ matrix.dsn }}" ./build-cov/test_oracle_integration
+          CORM_ORACLE_DSN="${{ matrix.dsn }}" CORM_SOAK_DSN="${{ matrix.dsn }}" CORM_SOAK_DURATION_SEC=5 CORM_SOAK_OPS=0 ./build-cov/test_soak
+          {
+            echo "### Per-backend coverage gate: oracle"
+            echo '```text'
+            gcovr -r . build-cov --filter 'src/backend/oracle' -j 1 "${EXTRA_ARGS[@]}" \
+              --txt-summary \
+              --fail-under-line 50 \
+              --fail-under-function 70 | tee /tmp/corm-cov-oracle.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/corm-cov-oracle.txt
 
       - name: Run soak test (${{ matrix.backend }})
         env:

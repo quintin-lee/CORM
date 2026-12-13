@@ -739,6 +739,50 @@ typedef struct {
     int64_t     elapsed_ms;
 } kill_query_job_t;
 
+/* Mutex-guarded log capture: the interrupt hook and in-flight query
+ * execution can both fire the logger from different threads. */
+#define LOGCAP_MAX 64
+
+typedef struct {
+    pthread_mutex_t mu;
+    int             count;
+    int             levels[LOGCAP_MAX];
+    char            msgs[LOGCAP_MAX][128];
+} log_capture_t;
+
+static log_capture_t
+log_capture_init(void)
+{
+    log_capture_t cap = {0};
+    cap.mu = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+    return cap;
+}
+
+static void
+log_capture(corm_log_level_t level, const char* sql, uint64_t elapsed_us, void* user_data)
+{
+    (void)elapsed_us;
+    log_capture_t* cap = (log_capture_t*)user_data;
+    pthread_mutex_lock(&cap->mu);
+    if (cap->count < LOGCAP_MAX) {
+        cap->levels[cap->count] = (int)level;
+        snprintf(cap->msgs[cap->count], sizeof(cap->msgs[0]), "%s", sql);
+        cap->count++;
+    }
+    pthread_mutex_unlock(&cap->mu);
+}
+
+static bool
+log_cap_contains(const log_capture_t* cap, int level, const char* needle)
+{
+    for (int i = 0; i < cap->count; i++) {
+        if (cap->levels[i] == level && strstr(cap->msgs[i], needle) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void*
 kill_query_worker(void* arg)
 {
@@ -801,7 +845,9 @@ test_mysql_kill_query(void)
     }
 
     kill_query_job_t job = {.db = conn_a, .sql = "SELECT SLEEP(5)", .rc = CORM_OK, .elapsed_ms = 0};
-    pthread_t        tid;
+    log_capture_t    cap_a = log_capture_init();
+    corm_set_logger(conn_a, log_capture, &cap_a);
+    pthread_t tid;
     if (pthread_create(&tid, NULL, kill_query_worker, &job) != 0) {
         fprintf(stderr, "MySQL KILL QUERY worker spawn failed\n");
         corm_pool_destroy(pool);
@@ -836,6 +882,14 @@ test_mysql_kill_query(void)
         }
         corm_result_release(alive);
     }
+    /* The audit trail must record the issued KILL on the success path. */
+    if (!log_cap_contains(&cap_a, (int)CORM_LOG_INFO, "mysql_interrupt: KILL QUERY")) {
+        fprintf(stderr, "MySQL KILL QUERY success log missing (INFO)\n");
+        corm_set_logger(conn_a, NULL, NULL);
+        corm_pool_destroy(pool);
+        return 0;
+    }
+    corm_set_logger(conn_a, NULL, NULL);
     printf("MySQL KILL QUERY interrupted in %lld ms\n", (long long)job.elapsed_ms);
 
     if (corm_pool_release(pool, conn_a) != CORM_OK || corm_pool_destroy(pool) != CORM_OK) {
@@ -863,7 +917,9 @@ test_mysql_kill_query(void)
         return 0;
     }
     kill_query_job_t job1 = {.db = solo, .sql = "SELECT SLEEP(5)", .rc = CORM_OK, .elapsed_ms = 0};
-    pthread_t        tid1;
+    log_capture_t    cap_b = log_capture_init();
+    corm_set_logger(solo, log_capture, &cap_b);
+    pthread_t tid1;
     if (pthread_create(&tid1, NULL, kill_query_worker, &job1) != 0) {
         fprintf(stderr, "MySQL KILL QUERY mark-only worker spawn failed\n");
         corm_pool_destroy(pool1);
@@ -883,6 +939,14 @@ test_mysql_kill_query(void)
         corm_pool_destroy(pool1);
         return 0;
     }
+    /* The degrade path must be visible to the logger (WARN, no KILL issued). */
+    if (!log_cap_contains(&cap_b, (int)CORM_LOG_WARN, "pool exhausted")) {
+        fprintf(stderr, "MySQL interrupt degrade log missing (WARN pool exhausted)\n");
+        corm_set_logger(solo, NULL, NULL);
+        corm_pool_destroy(pool1);
+        return 0;
+    }
+    corm_set_logger(solo, NULL, NULL);
     printf("MySQL interrupt degraded to mark-only (query completed in %lld ms)\n",
            (long long)job1.elapsed_ms);
 

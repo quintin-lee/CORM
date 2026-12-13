@@ -1,0 +1,15 @@
+# CORM CODEOWNERS — review routing for the maintainer rotation.
+#
+# Policy: docs/MAINTENANCE.md. No self-merge: every PR needs approval from
+# at least one maintainer who is not the author.
+#
+# TODO(1.0 gate G3): add the second maintainer's handle to every line
+# below, and to the roles table in docs/MAINTENANCE.md.
+
+*                        @quintin-lee
+.github/                  @quintin-lee
+CMakeLists.txt            @quintin-lee
+include/corm/             @quintin-lee
+src/                      @quintin-lee
+tests/                    @quintin-lee
+fuzzers/                  @quintin-lee
