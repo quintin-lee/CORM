@@ -12,7 +12,7 @@
 /* ── Internal node allocation ── */
 
 corm_expr_t*
-expr_alloc(void)
+corm__expr_alloc(void)
 {
     return (corm_expr_t*)corm_calloc(1, sizeof(corm_expr_t));
 }
@@ -35,7 +35,7 @@ expr_value_free(corm_value_t* v)
 }
 
 bool
-expr_value_deep_copy(corm_value_t* dst, const corm_value_t* src)
+corm__expr_value_deep_copy(corm_value_t* dst, const corm_value_t* src)
 {
     *dst = *src;
     if (src->is_null) {
@@ -106,7 +106,7 @@ expr_free_payload(corm_expr_t* e)
 }
 
 void
-expr_free_node(corm_expr_t* root)
+corm__expr_free_node(corm_expr_t* root)
 {
     if (!root) {
         return;
@@ -132,12 +132,12 @@ expr_free_node(corm_expr_t* root)
                 if (c1 && sp < 16) {
                     small_buf[sp++] = c1;
                 } else if (c1) {
-                    expr_free_node(c1);
+                    corm__expr_free_node(c1);
                 }
                 if (c2 && sp < 16) {
                     small_buf[sp++] = c2;
                 } else if (c2) {
-                    expr_free_node(c2);
+                    corm__expr_free_node(c2);
                 }
             }
             corm_free(e);
@@ -169,7 +169,7 @@ expr_free_node(corm_expr_t* root)
                         cap = ncap;
                         stack[sp++] = kids[k];
                     } else {
-                        expr_free_node(kids[k]);
+                        corm__expr_free_node(kids[k]);
                     }
                 } else {
                     stack[sp++] = kids[k];
@@ -189,7 +189,7 @@ corm_expr_column(const char* name)
     if (!name || !corm_is_valid_identifier(name)) {
         return NULL;
     }
-    corm_expr_t* e = expr_alloc();
+    corm_expr_t* e = corm__expr_alloc();
     if (!e) {
         return NULL;
     }
@@ -206,7 +206,7 @@ corm_expr_column(const char* name)
 corm_expr_t*
 corm_expr_int(int64_t value)
 {
-    corm_expr_t* e = expr_alloc();
+    corm_expr_t* e = corm__expr_alloc();
     if (!e) {
         return NULL;
     }
@@ -221,7 +221,7 @@ corm_expr_int(int64_t value)
 corm_expr_t*
 corm_expr_double(double value)
 {
-    corm_expr_t* e = expr_alloc();
+    corm_expr_t* e = corm__expr_alloc();
     if (!e) {
         return NULL;
     }
@@ -239,7 +239,7 @@ corm_expr_text(const char* value)
     if (!value) {
         return corm_expr_null();
     }
-    corm_expr_t* e = expr_alloc();
+    corm_expr_t* e = corm__expr_alloc();
     if (!e) {
         return NULL;
     }
@@ -261,7 +261,7 @@ corm_expr_text(const char* value)
 corm_expr_t*
 corm_expr_blob(const void* data, size_t len)
 {
-    corm_expr_t* e = expr_alloc();
+    corm_expr_t* e = corm__expr_alloc();
     if (!e) {
         return NULL;
     }
@@ -288,7 +288,7 @@ corm_expr_blob(const void* data, size_t len)
 corm_expr_t*
 corm_expr_bool(bool value)
 {
-    corm_expr_t* e = expr_alloc();
+    corm_expr_t* e = corm__expr_alloc();
     if (!e) {
         return NULL;
     }
@@ -303,7 +303,7 @@ corm_expr_bool(bool value)
 corm_expr_t*
 corm_expr_null(void)
 {
-    corm_expr_t* e = expr_alloc();
+    corm_expr_t* e = corm__expr_alloc();
     if (!e) {
         return NULL;
     }
@@ -324,7 +324,7 @@ binop(corm_expr_binop_t op, corm_expr_t* l, corm_expr_t* r)
         corm_expr_free(r);
         return NULL;
     }
-    corm_expr_t* e = expr_alloc();
+    corm_expr_t* e = corm__expr_alloc();
     if (!e) {
         corm_expr_free(l);
         corm_expr_free(r);
@@ -381,7 +381,7 @@ corm_expr_in(corm_expr_t* col, const corm_value_t* vals, int count)
         corm_expr_free(col);
         return NULL;
     }
-    corm_expr_t* list = expr_alloc();
+    corm_expr_t* list = corm__expr_alloc();
     if (!list) {
         corm_expr_free(col);
         return NULL;
@@ -397,9 +397,9 @@ corm_expr_in(corm_expr_t* col, const corm_value_t* vals, int count)
             return NULL;
         }
         for (int i = 0; i < count; i++) {
-            if (!expr_value_deep_copy(&list->data.list.items[i], &vals[i])) {
+            if (!corm__expr_value_deep_copy(&list->data.list.items[i], &vals[i])) {
                 list->data.list.count = i;
-                expr_free_node(list);
+                corm__expr_free_node(list);
                 corm_expr_free(col);
                 return NULL;
             }
@@ -424,7 +424,7 @@ corm_expr_or(corm_expr_t* l, corm_expr_t* r)
 corm_expr_t*
 corm_expr_not(corm_expr_t* op)
 {
-    corm_expr_t* e = expr_alloc();
+    corm_expr_t* e = corm__expr_alloc();
     if (!e) {
         corm_expr_free(op);
         return NULL;
@@ -441,7 +441,7 @@ corm_expr_not(corm_expr_t* op)
 static corm_expr_t*
 unop(corm_expr_unop_t op, corm_expr_t* operand)
 {
-    corm_expr_t* e = expr_alloc();
+    corm_expr_t* e = corm__expr_alloc();
     if (!e) {
         corm_expr_free(operand);
         return NULL;
@@ -759,7 +759,7 @@ expr_collect_value(const corm_value_t* v, corm_query_t* q)
         return 0;
     }
     corm_value_t param;
-    if (!expr_value_deep_copy(&param, v)) {
+    if (!corm__expr_value_deep_copy(&param, v)) {
         return -1;
     }
     if (q->param_count >= q->param_cap) {
@@ -825,7 +825,7 @@ expr_collect_params(const corm_expr_t* e, corm_query_t* q, int depth)
         for (int i = 0; i < e->data.subq.param_count; i++) {
             const corm_value_t* v = &e->data.subq.params[i];
             corm_value_t        param;
-            if (!expr_value_deep_copy(&param, v)) {
+            if (!corm__expr_value_deep_copy(&param, v)) {
                 return -1;
             }
             if (q->param_count >= q->param_cap) {
@@ -858,7 +858,7 @@ corm_expr_bind_params(corm_expr_t* expr, corm_query_t* q)
 void
 corm_expr_free(corm_expr_t* expr)
 {
-    expr_free_node(expr);
+    corm__expr_free_node(expr);
 }
 
 /* ── Deep clone ── */
@@ -884,7 +884,7 @@ static bool
 expr_clone_lit(corm_expr_t* dst, const corm_expr_t* src)
 {
     dst->data.lit.type = src->data.lit.type;
-    if (!expr_value_deep_copy(&dst->data.lit.value, &src->data.lit.value)) {
+    if (!corm__expr_value_deep_copy(&dst->data.lit.value, &src->data.lit.value)) {
         corm_free(dst);
         return false;
     }
@@ -905,9 +905,9 @@ expr_clone_list(corm_expr_t* dst, const corm_expr_t* src)
             return false;
         }
         for (int i = 0; i < src->data.list.count; i++) {
-            if (!expr_value_deep_copy(&dst->data.list.items[i], &src->data.list.items[i])) {
+            if (!corm__expr_value_deep_copy(&dst->data.list.items[i], &src->data.list.items[i])) {
                 dst->data.list.count = i;
-                expr_free_node(dst);
+                corm__expr_free_node(dst);
                 return false;
             }
         }
@@ -977,9 +977,9 @@ expr_clone_subq(corm_expr_t* dst, const corm_expr_t* src)
             return false;
         }
         for (int i = 0; i < src->data.subq.param_count; i++) {
-            if (!expr_value_deep_copy(&dst->data.subq.params[i], &src->data.subq.params[i])) {
+            if (!corm__expr_value_deep_copy(&dst->data.subq.params[i], &src->data.subq.params[i])) {
                 dst->data.subq.param_count = i;
-                expr_free_node(dst);
+                corm__expr_free_node(dst);
                 return false;
             }
         }
@@ -993,7 +993,7 @@ expr_clone_depth(const corm_expr_t* src, int depth)
     if (!src || depth > CORM_EXPR_MAX_DEPTH) {
         return NULL;
     }
-    corm_expr_t* dst = expr_alloc();
+    corm_expr_t* dst = corm__expr_alloc();
     if (!dst) {
         return NULL;
     }

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 project(corm
-    VERSION 0.2.0
+    VERSION 1.0.0
     DESCRIPTION "C Database Adapter Layer (GORM-inspired)"
     LANGUAGES C
 )
@@ -8,6 +8,7 @@ project(corm
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+include(GNUInstallDirs)
 
 # ── Source file list(for formatting / linting) ──
 file(GLOB_RECURSE CORM_ALL_SOURCES
@@ -40,6 +41,7 @@ option(CORM_WITH_ORACLE   "Build with Oracle support (ODPI-C)"   ON)
 option(CORM_WITH_REDIS    "Build with Redis cache/lock support"  ON)
 option(CORM_BUILD_TESTS   "Build tests"                          ON)
 option(CORM_BUILD_EXAMPLES "Build examples"                      ON)
+option(CORM_BUILD_TOOLS   "Build CLI tools (corm-gen)"           ON)
 option(CORM_ENABLE_ASAN    "Enable AddressSanitizer"             OFF)
 option(CORM_ENABLE_UBSAN   "Enable UndefinedBehaviorSanitizer"   OFF)
 option(CORM_ENABLE_TSAN    "Enable ThreadSanitizer"              OFF)
@@ -337,62 +339,94 @@ add_library(corm ${CORM_SOURCES})
 add_library(corm::corm ALIAS corm)
 # SOVERSION policy: while 0.x, any minor release may extend or break the
 # ABI (exec2, NOBACKEND, strbuf promotion all landed in 0.1.0), so the
-# shared library ships SOVERSION 0. At the 1.0 tag the ABI freezes and
-# SOVERSION must be 1 (docs/1_0_READINESS.md, gate G1) — enforced here so
-# a version bump without the SOVERSION bump cannot slip through.
+# shared library ships SOVERSION 0. At 1.0+ the ABI freezes and
+# SOVERSION tracks PROJECT_VERSION_MAJOR (1 for 1.x; docs/1_0_READINESS.md, gate G1).
 if(PROJECT_VERSION VERSION_GREATER_EQUAL 1.0.0)
-  set(_corm_soversion 1)
+    set(_corm_soversion ${PROJECT_VERSION_MAJOR})
 else()
-  set(_corm_soversion 0)
+    set(_corm_soversion 0)
 endif()
-set_target_properties(corm PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${_corm_soversion})
-target_link_libraries(corm PUBLIC Threads::Threads ${CORM_EXTRA_LIBS})
+set_target_properties(corm PROPERTIES
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${_corm_soversion}
+    C_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+)
+target_compile_definitions(corm PRIVATE CORM_BUILDING_LIB)
+target_link_libraries(corm PRIVATE Threads::Threads ${CORM_EXTRA_LIBS})
 
 # ── Target includes and definitions ──
 # Public consumers only see include/. src/ is kept PRIVATE; internal tests opt in.
-target_include_directories(corm PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-)
-target_include_directories(corm PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:include>
-)
+set(CORM_BACKEND_DEFS "")
+set(CORM_BACKEND_INCLUDES "")
 if(CORM_WITH_SQLITE3 AND SQLITE3_FOUND)
-    target_compile_definitions(corm PRIVATE CORM_HAVE_SQLITE3)
+    list(APPEND CORM_BACKEND_DEFS CORM_HAVE_SQLITE3)
     if(SQLITE3_INCLUDE_DIRS)
-        target_include_directories(corm PRIVATE ${SQLITE3_INCLUDE_DIRS})
-    else()
-        target_include_directories(corm PRIVATE ${SQLITE3_INCLUDE_DIR})
+        list(APPEND CORM_BACKEND_INCLUDES ${SQLITE3_INCLUDE_DIRS})
+    elseif(SQLITE3_INCLUDE_DIR)
+        list(APPEND CORM_BACKEND_INCLUDES ${SQLITE3_INCLUDE_DIR})
     endif()
 endif()
 if(CORM_WITH_MYSQL AND MYSQL_INCLUDE_DIR AND MYSQL_LIBRARY)
-    target_compile_definitions(corm PRIVATE CORM_HAVE_MYSQL)
-    target_include_directories(corm PRIVATE ${MYSQL_INCLUDE_DIR})
+    list(APPEND CORM_BACKEND_DEFS CORM_HAVE_MYSQL)
+    list(APPEND CORM_BACKEND_INCLUDES ${MYSQL_INCLUDE_DIR})
 endif()
 if(CORM_WITH_POSTGRES AND PostgreSQL_FOUND)
-    target_compile_definitions(corm PRIVATE CORM_HAVE_POSTGRES)
-    target_include_directories(corm PRIVATE ${PostgreSQL_INCLUDE_DIRS})
+    list(APPEND CORM_BACKEND_DEFS CORM_HAVE_POSTGRES)
+    list(APPEND CORM_BACKEND_INCLUDES ${PostgreSQL_INCLUDE_DIRS})
 endif()
 if(CORM_WITH_MONGODB AND MONGODB_FOUND)
-    target_compile_definitions(corm PRIVATE CORM_HAVE_MONGODB)
-    target_include_directories(corm PRIVATE ${MONGOC_INCLUDE_DIRS})
+    list(APPEND CORM_BACKEND_DEFS CORM_HAVE_MONGODB)
+    list(APPEND CORM_BACKEND_INCLUDES ${MONGOC_INCLUDE_DIRS})
 endif()
 if(CORM_WITH_ORACLE AND ORACLE_FOUND)
-    target_compile_definitions(corm PRIVATE CORM_HAVE_ORACLE)
-    target_include_directories(corm PRIVATE ${ODPIC_INCLUDE_DIRS})
+    list(APPEND CORM_BACKEND_DEFS CORM_HAVE_ORACLE)
+    list(APPEND CORM_BACKEND_INCLUDES ${ODPIC_INCLUDE_DIRS})
 endif()
 if(CORM_WITH_REDIS AND REDIS_FOUND)
-    target_compile_definitions(corm PUBLIC CORM_HAVE_REDIS)
-    target_include_directories(corm PRIVATE ${HIREDIS_INCLUDE_DIRS})
+    list(APPEND CORM_BACKEND_DEFS CORM_HAVE_REDIS)
+    list(APPEND CORM_BACKEND_INCLUDES ${HIREDIS_INCLUDE_DIRS})
     if(REDIS_SSL_FOUND)
-        target_compile_definitions(corm PUBLIC CORM_HAVE_REDIS_SSL)
-        target_include_directories(corm PRIVATE ${HIREDIS_SSL_INCLUDE_DIRS})
+        list(APPEND CORM_BACKEND_DEFS CORM_HAVE_REDIS_SSL)
+        list(APPEND CORM_BACKEND_INCLUDES ${HIREDIS_SSL_INCLUDE_DIRS})
     endif()
 endif()
+
+target_include_directories(corm PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CORM_BACKEND_INCLUDES}
+)
+target_include_directories(corm PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+target_compile_definitions(corm PRIVATE ${CORM_BACKEND_DEFS})
 
 # ── Warnings & hardening (library only; third-party backend headers stay unaffected) ──
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(corm PRIVATE -Wall -Wextra -Wformat=2 -Werror=format-security -fstack-protector-strong)
+endif()
+
+# When building shared libs, compile a non-installed static helper archive so
+# white-box unit tests can link against internal hidden symbols without
+# exporting them from libcorm.so.
+if(BUILD_SHARED_LIBS AND CORM_BUILD_TESTS)
+    add_library(corm_internal_testlib STATIC ${CORM_SOURCES})
+    target_link_libraries(corm_internal_testlib PRIVATE Threads::Threads ${CORM_EXTRA_LIBS})
+    target_include_directories(corm_internal_testlib PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CORM_BACKEND_INCLUDES}
+    )
+    target_include_directories(corm_internal_testlib PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    target_compile_definitions(corm_internal_testlib PRIVATE ${CORM_BACKEND_DEFS})
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(corm_internal_testlib PRIVATE -Wall -Wextra -Wformat=2 -Werror=format-security -fstack-protector-strong)
+    endif()
+    set(CORM_INTERNAL_LIB corm_internal_testlib)
+else()
+    set(CORM_INTERNAL_LIB corm)
 endif()
 
 # ── Format else (clang-format not found) ──
@@ -419,7 +453,7 @@ if(CORM_BUILD_TESTS)
     # For tests, we need sqlite3 at minimum
     if(CORM_WITH_SQLITE3 AND SQLITE3_FOUND)
         add_executable(test_core tests/test_core.c)
-        target_link_libraries(test_core corm ${CORM_EXTRA_LIBS})
+        target_link_libraries(test_core ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS})
         target_include_directories(test_core PRIVATE src)
         add_test(NAME test_core COMMAND test_core)
 
@@ -440,7 +474,7 @@ if(CORM_BUILD_TESTS)
         add_test(NAME test_migrator COMMAND test_migrator)
 
         add_executable(test_query tests/test_query.c)
-        target_link_libraries(test_query corm ${CORM_EXTRA_LIBS})
+        target_link_libraries(test_query ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS})
         target_include_directories(test_query PRIVATE src)
         add_test(NAME test_query COMMAND test_query)
 
@@ -449,17 +483,17 @@ if(CORM_BUILD_TESTS)
         add_test(NAME test_sqlite COMMAND test_sqlite)
 
         add_executable(test_oracle tests/test_oracle.c)
-        target_link_libraries(test_oracle corm ${CORM_EXTRA_LIBS})
+        target_link_libraries(test_oracle ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS})
         target_include_directories(test_oracle PRIVATE src)
         add_test(NAME test_oracle COMMAND test_oracle)
 
         add_executable(test_backend_drivers tests/test_backend_drivers.c)
-        target_link_libraries(test_backend_drivers corm ${CORM_EXTRA_LIBS})
+        target_link_libraries(test_backend_drivers ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS})
         target_include_directories(test_backend_drivers PRIVATE src)
         add_test(NAME test_backend_drivers COMMAND test_backend_drivers)
 
         add_executable(test_pool tests/test_pool.c)
-        target_link_libraries(test_pool corm ${CORM_EXTRA_LIBS} pthread)
+        target_link_libraries(test_pool ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS} pthread)
         target_include_directories(test_pool PRIVATE src)
         add_test(NAME test_pool COMMAND test_pool)
 
@@ -468,7 +502,7 @@ if(CORM_BUILD_TESTS)
         add_test(NAME test_pool_torture COMMAND test_pool_torture)
 
         add_executable(test_migration tests/test_migration.c)
-        target_link_libraries(test_migration corm ${CORM_EXTRA_LIBS})
+        target_link_libraries(test_migration ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS})
         target_include_directories(test_migration PRIVATE src)
         add_test(NAME test_migration COMMAND test_migration)
 
@@ -485,7 +519,8 @@ if(CORM_BUILD_TESTS)
         add_test(NAME test_predicates COMMAND test_predicates)
 
         add_executable(test_oom tests/test_oom.c)
-        target_link_libraries(test_oom corm ${CORM_EXTRA_LIBS})
+        target_link_libraries(test_oom ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS})
+        target_include_directories(test_oom PRIVATE src)
         add_test(NAME test_oom COMMAND test_oom)
 
         add_executable(test_preload tests/test_preload.c)
@@ -493,7 +528,7 @@ if(CORM_BUILD_TESTS)
         add_test(NAME test_preload COMMAND test_preload)
 
         add_executable(test_stmt_cache tests/test_stmt_cache.c)
-        target_link_libraries(test_stmt_cache corm ${CORM_EXTRA_LIBS})
+        target_link_libraries(test_stmt_cache ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS})
         target_include_directories(test_stmt_cache PRIVATE src)
         add_test(NAME test_stmt_cache COMMAND test_stmt_cache)
 
@@ -502,7 +537,7 @@ if(CORM_BUILD_TESTS)
         add_test(NAME test_soft_delete COMMAND test_soft_delete)
 
         add_executable(test_logger tests/test_logger.c)
-        target_link_libraries(test_logger corm ${CORM_EXTRA_LIBS})
+        target_link_libraries(test_logger ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS})
         target_include_directories(test_logger PRIVATE src)
         add_test(NAME test_logger COMMAND test_logger)
 
@@ -511,7 +546,7 @@ if(CORM_BUILD_TESTS)
         add_test(NAME test_corm_api COMMAND test_corm_api)
 
         add_executable(test_optimization tests/test_optimization.c)
-        target_link_libraries(test_optimization corm ${CORM_EXTRA_LIBS})
+        target_link_libraries(test_optimization ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS})
         target_include_directories(test_optimization PRIVATE src)
         add_test(NAME test_optimization COMMAND test_optimization)
 
@@ -523,7 +558,7 @@ if(CORM_BUILD_TESTS)
             src/memory/arena_query.c
             src/memory/arena_result.c
         )
-        target_link_libraries(test_arena corm ${CORM_EXTRA_LIBS})
+        target_link_libraries(test_arena ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS})
         target_include_directories(test_arena PRIVATE src)
         add_test(NAME test_arena COMMAND test_arena)
 
@@ -532,21 +567,27 @@ if(CORM_BUILD_TESTS)
         add_test(NAME test_model_schema COMMAND test_model_schema)
 
         add_executable(test_structured_backend tests/test_structured_backend.c)
-        target_link_libraries(test_structured_backend corm ${CORM_EXTRA_LIBS} pthread)
+        target_link_libraries(test_structured_backend ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS} pthread)
         target_include_directories(test_structured_backend PRIVATE src)
         add_test(NAME test_structured_backend COMMAND test_structured_backend)
 
         add_executable(test_cache tests/test_cache.c)
-        target_link_libraries(test_cache corm ${CORM_EXTRA_LIBS} pthread)
+        target_link_libraries(test_cache ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS} pthread)
+        target_include_directories(test_cache PRIVATE src)
+        if(CORM_WITH_REDIS AND REDIS_FOUND)
+            target_compile_definitions(test_cache PRIVATE CORM_HAVE_REDIS)
+        endif()
         add_test(NAME test_cache COMMAND test_cache)
 
         add_executable(test_async tests/test_async.c)
-        target_link_libraries(test_async corm ${CORM_EXTRA_LIBS} pthread)
+        target_link_libraries(test_async ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS} pthread)
+        target_include_directories(test_async PRIVATE src)
         set_target_properties(test_async PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         add_test(NAME test_async COMMAND test_async)
 
         add_executable(test_security tests/test_security.c)
-        target_link_libraries(test_security corm ${CORM_EXTRA_LIBS} pthread)
+        target_link_libraries(test_security ${CORM_INTERNAL_LIB} ${CORM_EXTRA_LIBS} pthread)
+        target_include_directories(test_security PRIVATE src)
         add_test(NAME test_security COMMAND test_security)
 
         # ── Hour-level soak test (SQLite only, no external server) ──
@@ -576,7 +617,7 @@ endif()
 
 if(CORM_WITH_MONGODB AND MONGODB_FOUND)
     add_executable(test_mongodb_integration tests/test_mongodb_integration.c)
-    target_link_libraries(test_mongodb_integration corm ${MONGOC_LIBS_USED} m pthread)
+    target_link_libraries(test_mongodb_integration ${CORM_INTERNAL_LIB} ${MONGOC_LIBS_USED} m pthread)
     target_include_directories(test_mongodb_integration PRIVATE src ${MONGOC_INCLUDE_DIRS})
 endif()
 
@@ -661,7 +702,9 @@ endif()
 
 
 # ── Code generator ──
-add_subdirectory(tools/corm-gen)
+if(CORM_BUILD_TOOLS)
+    add_subdirectory(tools/corm-gen)
+endif()
 # ── Benchmarks ──
 if(CORM_ENABLE_BENCHMARKS)
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}/fuzzers)
@@ -732,26 +775,28 @@ if(REDIS_SSL_FOUND)
     set(CORM_CONFIG_FIND_DEPS "find_dependency(OpenSSL)")
 endif()
 
-configure_file(corm.pc.in corm.pc @ONLY)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/corm.pc DESTINATION lib/pkgconfig)
+file(RELATIVE_PATH CORM_PC_PREFIX_REL "/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/")
+string(REGEX REPLACE "/$" "" CORM_PC_PREFIX_REL "${CORM_PC_PREFIX_REL}")
 
-install(TARGETS corm EXPORT cormTargets DESTINATION lib)
-install(DIRECTORY include/corm DESTINATION include
-    PATTERN "arena.h" EXCLUDE
-    PATTERN "arena_query.h" EXCLUDE
-    PATTERN "arena_result.h" EXCLUDE
-    PATTERN "pool_alloc.h" EXCLUDE
-    PATTERN "slab.h" EXCLUDE
+configure_file(corm.pc.in corm.pc @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/corm.pc DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
+install(TARGETS corm EXPORT cormTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
+install(DIRECTORY include/corm DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 install(EXPORT cormTargets
     FILE cormTargets.cmake
-    DESTINATION lib/cmake/corm
+    NAMESPACE corm::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/corm
 )
 
 configure_package_config_file(cormConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/cormConfig.cmake
-    INSTALL_DESTINATION lib/cmake/corm
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/corm
 )
 write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/cormConfigVersion.cmake
@@ -761,5 +806,5 @@ write_basic_package_version_file(
 install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/cormConfig.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/cormConfigVersion.cmake
-    DESTINATION lib/cmake/corm
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/corm
 )

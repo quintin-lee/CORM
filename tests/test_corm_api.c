@@ -653,11 +653,24 @@ test_returning_clear(void)
         return;
     }
 
-    corm_query_t* q = corm_query_new(db, NULL);
+    corm_field_t  ret_col = {.name = "id", .type = CORM_INT, .flags = CORM_FLAG_PRIMARY};
+    corm_model_t  ret_m = {.table_name = "items",
+                           .struct_size = sizeof(int),
+                           .fields = &ret_col,
+                           .field_count = 1,
+                           .primary_key = &ret_col};
+    corm_query_t* q = corm_query_new(db, &ret_m);
+    corm_query_op(q, CORM_OP_DELETE);
     corm_query_returning(q, "id");
-    assert(q->returning.len > 0);
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "RETURNING") != NULL);
     corm_query_returning(q, NULL);
-    assert(q->returning.len == 0);
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "RETURNING") == NULL);
+    corm_strbuf_free(&sql);
     corm_query_free(q);
     corm_close(db);
     PASS();

@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <assert.h>
 #include <hiredis/hiredis.h>
 #include <pthread.h>
@@ -82,7 +82,7 @@ run_redis_core_suite(corm_cache_t* cache)
                                .lock_ttl_ms = 5000,
                                .key_prefix = "corm_it_q",
                                .fail_open = false};
-    assert(corm_attach_cache(db, cache, cfg) == CORM_OK);
+    assert(corm_attach_cache(db, cache, &cfg) == CORM_OK);
 
     redis_user_t u = {.name = "RedisOne"};
     assert(corm_create_one(db, &ru_model, &u, NULL) == CORM_OK);
@@ -90,14 +90,16 @@ run_redis_core_suite(corm_cache_t* cache)
     corm_query_t*  q = corm_query_new(db, &ru_model);
     corm_result_t* res = NULL;
     assert(corm_find(q, &res) == CORM_OK);
-    assert(res->row_count == 1 && strcmp(corm_result_string(res, 0, 1), "RedisOne") == 0);
+    assert(corm_result_row_count(res) == 1 &&
+           strcmp(corm_result_string(res, 0, 1), "RedisOne") == 0);
     corm_result_release(res);
 
     /* Bypass ORM -> cached hit returns stale "RedisOne" proving Redis served it */
     assert(corm_exec(db, "UPDATE redis_integ_users SET name = 'RawChange'") == CORM_OK);
     res = NULL;
     assert(corm_find(q, &res) == CORM_OK);
-    assert(res->row_count == 1 && strcmp(corm_result_string(res, 0, 1), "RedisOne") == 0);
+    assert(corm_result_row_count(res) == 1 &&
+           strcmp(corm_result_string(res, 0, 1), "RedisOne") == 0);
     corm_result_release(res);
 
     /* ORM update increments table version -> fresh read returns "OrmTwo" */
@@ -108,7 +110,7 @@ run_redis_core_suite(corm_cache_t* cache)
 
     res = NULL;
     assert(corm_find(q, &res) == CORM_OK);
-    assert(res->row_count == 1 && strcmp(corm_result_string(res, 0, 1), "OrmTwo") == 0);
+    assert(corm_result_row_count(res) == 1 && strcmp(corm_result_string(res, 0, 1), "OrmTwo") == 0);
     corm_result_release(res);
     corm_query_free(q);
 
@@ -172,7 +174,7 @@ redis_pool_worker(void* arg)
         } else {
             atomic_store(w->last_fencing, tok.fencing_token);
         }
-        if (corm_lock_renew_lease(w->cache, &tok, 2500) != CORM_OK) {
+        if (corm_lock_renew(w->cache, &tok, 2500) != CORM_OK) {
             atomic_fetch_add(w->failures, 1);
         }
         atomic_fetch_add(w->shared_counter, 1);

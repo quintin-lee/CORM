@@ -18,7 +18,7 @@ _Static_assert(1, "postgres_schema has no symbols without CORM_HAVE_POSTGRES");
 #ifdef CORM_HAVE_POSTGRES
 
 int64_t
-pg_last_id(corm_t* db)
+corm__pg_last_id(corm_t* db)
 {
     if (!db) {
         return 0;
@@ -27,7 +27,7 @@ pg_last_id(corm_t* db)
 }
 
 corm_err_t
-pg_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, int* count)
+corm__pg_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, int* count)
 {
     if (!db || !table_name || !out || !count) {
         return CORM_ERR_NULL;
@@ -91,7 +91,7 @@ pg_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, 
 }
 
 int
-pg_affected(corm_t* db)
+corm__pg_affected(corm_t* db)
 {
     if (!db || !db->conn) {
         return 0;
@@ -100,7 +100,7 @@ pg_affected(corm_t* db)
 }
 
 corm_err_t
-pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out, int* count)
+corm__pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out, int* count)
 {
     if (!db || !table_name || !out || !count) {
         return CORM_ERR_NULL;
@@ -192,23 +192,23 @@ pg_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out,
 }
 
 corm_err_t
-pg_advisory_lock(corm_t* db, int64_t lock_id)
+corm__pg_advisory_lock(corm_t* db, int64_t lock_id)
 {
     char buf[128];
     snprintf(buf, sizeof(buf), "SELECT pg_advisory_lock(%" PRId64 ")", lock_id);
     corm_result_t* res = NULL;
-    corm_err_t     err = pg_query(db, buf, NULL, 0, &res);
+    corm_err_t     err = corm__pg_query(db, buf, NULL, 0, &res);
     corm_result_release(res);
     return err;
 }
 
 corm_err_t
-pg_advisory_unlock(corm_t* db, int64_t lock_id)
+corm__pg_advisory_unlock(corm_t* db, int64_t lock_id)
 {
     char buf[128];
     snprintf(buf, sizeof(buf), "SELECT pg_advisory_unlock(%" PRId64 ")", lock_id);
     corm_result_t* res = NULL;
-    corm_err_t     err = pg_query(db, buf, NULL, 0, &res);
+    corm_err_t     err = corm__pg_query(db, buf, NULL, 0, &res);
     if (err != CORM_OK) {
         corm_result_release(res);
         return err;
@@ -220,7 +220,7 @@ pg_advisory_unlock(corm_t* db, int64_t lock_id)
 }
 
 corm_err_t
-pg_create_index(
+corm__pg_create_index(
     corm_t* db, const char* table, const char* column, const char* name, unsigned int flags)
 {
     if (!db || !db->conn || !table || !column) {
@@ -270,13 +270,13 @@ pg_create_index(
         return sb_err;
     }
 
-    corm_err_t err = pg_exec(db, corm_strbuf_cstr(&sql), NULL, 0);
+    corm_err_t err = corm__pg_exec(db, corm_strbuf_cstr(&sql), NULL, 0);
     corm_strbuf_free(&sql);
     return err;
 }
 
 corm_err_t
-pg_drop_index(corm_t* db, const char* table, const char* name)
+corm__pg_drop_index(corm_t* db, const char* table, const char* name)
 {
     if (!db || !db->conn || !name) {
         return CORM_ERR_NULL;
@@ -297,7 +297,7 @@ pg_drop_index(corm_t* db, const char* table, const char* name)
         return sb_err;
     }
 
-    corm_err_t err = pg_exec(db, corm_strbuf_cstr(&sql), NULL, 0);
+    corm_err_t err = corm__pg_exec(db, corm_strbuf_cstr(&sql), NULL, 0);
     corm_strbuf_free(&sql);
     return err;
 }

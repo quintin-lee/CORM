@@ -22,7 +22,7 @@
 #ifndef __APPLE__
 #define _POSIX_C_SOURCE 200809L
 #endif
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <dirent.h>
 #include <inttypes.h>
 #ifdef __APPLE__
@@ -183,7 +183,7 @@ query_db_connections_on_conn(corm_t* db, soak_backend_kind_t kind)
               "WHERE username = USER AND status <> 'KILLED'";
     }
     int64_t conns = -1;
-    if (corm_raw(db, sql, &res) == CORM_OK && res && res->row_count > 0) {
+    if (corm_raw(db, sql, &res) == CORM_OK && res && corm_result_row_count(res) > 0) {
         if (kind == SOAK_MYSQL && corm_result_col_count(res) >= 2) {
             const char* val = corm_result_string(res, 0, 1);
             if (val) {
@@ -268,7 +268,7 @@ soak_run_one_op(soak_worker_arg_t* w, corm_t* db, int64_t seq)
     corm_query_limit(q, 1);
     corm_result_t* res = NULL;
     corm_err_t     ferr = corm_find(q, &res);
-    bool           found = (ferr == CORM_OK && res && res->row_count == 1);
+    bool           found = (ferr == CORM_OK && res && corm_result_row_count(res) == 1);
     corm_result_release(res);
     corm_query_free(q);
     if (!found) {
@@ -420,7 +420,7 @@ main(void)
     cfg.timeout_ms = 10000;
 
     corm_pool_t* pool = NULL;
-    if (corm_pool_create(dsn, cfg, &pool) != CORM_OK || !pool) {
+    if (corm_pool_create(dsn, &cfg, &pool) != CORM_OK || !pool) {
         fprintf(stderr, "soak: pool create failed\n");
         return 1;
     }

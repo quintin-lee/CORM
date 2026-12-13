@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "internal/corm_internal.h"
 #include <assert.h>
 #include <pthread.h>
@@ -256,6 +256,7 @@ mock_drop_index(corm_t* db, const char* table, const char* name)
 }
 
 static corm_backend_t mock_structured_backend = {
+    CORM_BACKEND_HEADER,
     .name = "mock_doc",
     .type = CORM_BACKEND_MONGODB,
     .open = mock_open,
@@ -283,9 +284,8 @@ static corm_backend_t mock_structured_backend = {
 static void
 test_dsn_and_abi(void)
 {
-    /* ABI 3: struct corm_result gained the internal _alloc_ctx owner field
-     * (per-connection allocator routing) — see CHANGELOG.md [Unreleased]. */
-    assert(CORM_ABI_VERSION == 3);
+    /* ABI 4: 1.0.0 opaque handles, struct_size descriptors, and vtable headers. */
+    assert(CORM_ABI_VERSION == 4);
 
     corm_backend_type_t bt;
     const char*         body = NULL;

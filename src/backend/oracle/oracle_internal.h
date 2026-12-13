@@ -5,7 +5,7 @@
 #ifndef CORM_ORACLE_INTERNAL_H
 #define CORM_ORACLE_INTERNAL_H
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "internal/corm_internal.h"
 
 /* Stable ODPI-C / Oracle type numbers mirrored for header-independent mapping tests. */

@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -39,7 +39,7 @@ table_exists(corm_t* db, const char* name)
         corm_result_release(res);
         return -1;
     }
-    int found = (res && res->row_count > 0) ? 1 : 0;
+    int found = (res && corm_result_row_count(res) > 0) ? 1 : 0;
     corm_result_release(res);
     return found;
 }
@@ -85,7 +85,7 @@ test_migrator_up_single(void)
         .up_sql = "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)",
         .down_sql = "DROP TABLE IF EXISTS items",
     };
-    corm_migrator_add(m, mig);
+    corm_migrator_add(m, &mig);
 
     assert(table_exists(db, "items") == 0);
 
@@ -131,8 +131,8 @@ test_migrator_up_multiple(void)
         .up_sql = "CREATE TABLE t2 (id INTEGER PRIMARY KEY, ref INTEGER)",
         .down_sql = "DROP TABLE IF EXISTS t2",
     };
-    corm_migrator_add(m, m1);
-    corm_migrator_add(m, m2);
+    corm_migrator_add(m, &m1);
+    corm_migrator_add(m, &m2);
 
     corm_err_t err = corm_migrator_up(m, 0);
     assert(err == CORM_OK);
@@ -159,7 +159,7 @@ test_migrator_idempotent(void)
         .up_sql = "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
         .down_sql = "DROP TABLE IF EXISTS users",
     };
-    corm_migrator_add(m, mig);
+    corm_migrator_add(m, &mig);
 
     /* First run */
     corm_migrator_up(m, 0);
@@ -201,7 +201,7 @@ test_migrator_down(void)
         .up_sql = "CREATE TABLE tmp (id INTEGER PRIMARY KEY)",
         .down_sql = "DROP TABLE IF EXISTS tmp",
     };
-    corm_migrator_add(m, mig);
+    corm_migrator_add(m, &mig);
 
     corm_migrator_up(m, 0);
     assert(table_exists(db, "tmp") == 1);
@@ -240,7 +240,7 @@ test_migrator_down_none(void)
         .up_sql = "CREATE TABLE dummy (id INTEGER PRIMARY KEY)",
         .down_sql = "DROP TABLE IF EXISTS dummy",
     };
-    corm_migrator_add(m, mig);
+    corm_migrator_add(m, &mig);
 
     /* Down with nothing applied — should succeed */
     corm_err_t err = corm_migrator_down(m, 1);
@@ -266,7 +266,7 @@ test_migrator_down_irreversible(void)
         .up_sql = "CREATE TABLE irr (id INTEGER PRIMARY KEY)",
         .down_sql = NULL, /* irreversible */
     };
-    corm_migrator_add(m, mig);
+    corm_migrator_add(m, &mig);
     corm_migrator_up(m, 0);
 
     /* Attempting to roll back should fail */
@@ -297,9 +297,9 @@ test_migrator_steps(void)
     corm_migration_t m3 = {.name = "003_c",
                            .up_sql = "CREATE TABLE c (id INTEGER PRIMARY KEY)",
                            .down_sql = "DROP TABLE IF EXISTS c"};
-    corm_migrator_add(m, m1);
-    corm_migrator_add(m, m2);
-    corm_migrator_add(m, m3);
+    corm_migrator_add(m, &m1);
+    corm_migrator_add(m, &m2);
+    corm_migrator_add(m, &m3);
 
     /* Only apply 2 out of 3 */
     corm_err_t err = corm_migrator_up(m, 2);
@@ -339,8 +339,8 @@ test_migrator_down_steps(void)
     corm_migration_t m2 = {.name = "002_y",
                            .up_sql = "CREATE TABLE y (id INTEGER PRIMARY KEY)",
                            .down_sql = "DROP TABLE IF EXISTS y"};
-    corm_migrator_add(m, m1);
-    corm_migrator_add(m, m2);
+    corm_migrator_add(m, &m1);
+    corm_migrator_add(m, &m2);
     corm_migrator_up(m, 0);
 
     assert(table_exists(db, "x") == 1);
@@ -372,7 +372,7 @@ test_migrator_reset(void)
     corm_migration_t m1 = {.name = "001_reset_a",
                            .up_sql = "CREATE TABLE reset_a (id INTEGER PRIMARY KEY)",
                            .down_sql = "DROP TABLE IF EXISTS reset_a"};
-    corm_migrator_add(m, m1);
+    corm_migrator_add(m, &m1);
     corm_migrator_up(m, 0);
     assert(table_exists(db, "reset_a") == 1);
 
@@ -411,8 +411,8 @@ test_migrator_down_lifo_order(void)
                   "INSERT INTO child VALUES (10, 1);",
         .down_sql = "DROP TABLE child",
     };
-    corm_migrator_add(m, m1);
-    corm_migrator_add(m, m2);
+    corm_migrator_add(m, &m1);
+    corm_migrator_add(m, &m2);
     assert(corm_migrator_up(m, 0) == CORM_OK);
     assert(table_exists(db, "parent") == 1);
     assert(table_exists(db, "child") == 1);
@@ -446,7 +446,7 @@ test_prod24_migrator_empty_status_and_bigint(void)
     corm_result_t* res = NULL;
     assert(corm_raw(db, "SELECT sql FROM sqlite_master WHERE name='_corm_migrations'", &res) ==
            CORM_OK);
-    assert(res && res->row_count == 1 &&
+    assert(res && corm_result_row_count(res) == 1 &&
            strstr(corm_result_string(res, 0, 0), "applied_at BIGINT NOT NULL") != NULL);
     corm_result_release(res);
 

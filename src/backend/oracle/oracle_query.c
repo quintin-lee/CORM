@@ -7,7 +7,7 @@
 #endif
 
 #include "backend/oracle/oracle_internal.h"
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "internal/corm_internal.h"
 
 #include <limits.h>

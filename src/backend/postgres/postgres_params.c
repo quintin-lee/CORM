@@ -143,12 +143,12 @@ pg_bind_params(const corm_value_t* params, int count, pg_prepared_params_t* out)
 }
 
 corm_err_t
-pg_run_param_stmt(corm_t*       db,
-                  pg_conn_t*    pconn,
-                  const char*   sql,
-                  corm_value_t* params,
-                  int           param_count,
-                  PGresult**    out_pgres)
+corm__pg_run_param_stmt(corm_t*       db,
+                        pg_conn_t*    pconn,
+                        const char*   sql,
+                        corm_value_t* params,
+                        int           param_count,
+                        PGresult**    out_pgres)
 {
     if (!params) {
         return CORM_ERR_NULL;
@@ -161,7 +161,7 @@ pg_run_param_stmt(corm_t*       db,
     PGresult* pgres = NULL;
     if (db->stmt_cache) {
         const char* stmt_name = NULL;
-        corm_err_t  perr = pg_get_or_prepare_stmt(db, pconn, sql, param_count, &stmt_name);
+        corm_err_t  perr = corm__pg_get_or_prepare_stmt(db, pconn, sql, param_count, &stmt_name);
         if (perr != CORM_OK) {
             pg_free_params(&p);
             return perr;
@@ -178,7 +178,7 @@ pg_run_param_stmt(corm_t*       db,
 }
 
 corm_err_t
-pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
+corm__pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 {
     if (!db || !sql) {
         return CORM_ERR_NULL;
@@ -196,7 +196,7 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 
     if (param_count > 0) {
         PGresult*  pgres = NULL;
-        corm_err_t rerr = pg_run_param_stmt(db, pconn, sql, params, param_count, &pgres);
+        corm_err_t rerr = corm__pg_run_param_stmt(db, pconn, sql, params, param_count, &pgres);
         if (rerr != CORM_OK) {
             return rerr;
         }
@@ -209,7 +209,7 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
                                      : corm_map_pg_sqlstate(sqlstate);
             corm_set_err_msg(db, "%s", PQerrorMessage(handle));
             corm_set_err_sql(db, sql);
-            pg_handle_exec_failure(db, pconn, pgres, sql);
+            corm__pg_handle_exec_failure(db, pconn, pgres, sql);
             PQclear(pgres);
             return mapped;
         }
@@ -256,7 +256,7 @@ pg_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 }
 
 corm_err_t
-pg_extract_cell(PGresult* pgres, int row, int col, corm_value_t* v)
+corm__pg_extract_cell(PGresult* pgres, int row, int col, corm_value_t* v)
 {
     const char* raw = PQgetvalue(pgres, row, col);
     switch (v->type) {

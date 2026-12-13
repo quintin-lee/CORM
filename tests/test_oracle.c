@@ -16,7 +16,7 @@
  *      - Batch insert (row-wise parameterized INSERT inside batch tx)
  */
 #include "backend/oracle/oracle_internal.h"
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "corm/expr.h"
 #include "internal/corm_internal.h"
 
@@ -753,6 +753,7 @@ test_mock_oracle_tx_migrate_and_migrator(void)
 
     corm_backend_t* orig_ora = corm_get_backend(CORM_BACKEND_ORACLE);
     corm_backend_t  mock_ora = {
+        CORM_BACKEND_HEADER,
          .name = "mock_oracle_full",
          .type = CORM_BACKEND_ORACLE,
          .open = mock_ora_open,
@@ -827,7 +828,7 @@ test_mock_oracle_tx_migrate_and_migrator(void)
         .up_sql = "CREATE TABLE \"ora_m_v1\" (\"id\" NUMBER(19) PRIMARY KEY)",
         .down_sql = "DROP TABLE \"ora_m_v1\"",
     };
-    assert(corm_migrator_add(migr, m_v1) == CORM_OK);
+    assert(corm_migrator_add(migr, &m_v1) == CORM_OK);
     assert(corm_migrator_up(migr, 0) == CORM_OK);
     assert(mock_ora_any_sql_contains("CREATE TABLE \"_corm_migrations\""));
     assert(mock_ora_any_sql_contains(

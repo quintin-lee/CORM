@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,7 +62,7 @@ main(void)
         corm_query_limit(q, 10);
         corm_result_t* res = NULL;
         if (corm_find(q, &res) == CORM_OK && res) {
-            printf("Found %d rows\n", res->row_count);
+            printf("Found %d rows\n", corm_result_row_count(res));
             corm_result_release(res);
         }
         corm_query_free(q);

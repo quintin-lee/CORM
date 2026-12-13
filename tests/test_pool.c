@@ -10,9 +10,12 @@
 void
 test_connection_pool(void)
 {
-    corm_config_t cfg = {.max_open_conns = 2, .max_idle_conns = 2, .timeout_ms = 5000};
+    corm_config_t cfg = {.struct_size = sizeof(corm_config_t),
+                         .max_open_conns = 2,
+                         .max_idle_conns = 2,
+                         .timeout_ms = 5000};
     corm_pool_t*  pool = NULL;
-    corm_err_t    err = corm_pool_create("sqlite3://:memory:", cfg, &pool);
+    corm_err_t    err = corm_pool_create("sqlite3://:memory:", &cfg, &pool);
     assert(err == CORM_OK);
 
     corm_t *db1 = NULL, *db2 = NULL;
@@ -29,9 +32,12 @@ test_connection_pool(void)
 void
 test_pool_timeout(void)
 {
-    corm_config_t cfg = {.max_open_conns = 1, .max_idle_conns = 1, .timeout_ms = 100};
+    corm_config_t cfg = {.struct_size = sizeof(corm_config_t),
+                         .max_open_conns = 1,
+                         .max_idle_conns = 1,
+                         .timeout_ms = 100};
     corm_pool_t*  pool = NULL;
-    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+    assert(corm_pool_create("sqlite3://:memory:", &cfg, &pool) == CORM_OK);
 
     corm_t *db1 = NULL, *db2 = NULL;
     assert(corm_pool_acquire(pool, &db1) == CORM_OK);
@@ -48,10 +54,13 @@ test_pool_timeout(void)
 void
 test_pool_idle_limit(void)
 {
-    corm_config_t cfg = {
-        .max_open_conns = 0, .max_idle_conns = 2, .conn_max_lifetime_ms = 0, .timeout_ms = 5000};
-    corm_pool_t* pool = NULL;
-    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+    corm_config_t cfg = {.struct_size = sizeof(corm_config_t),
+                         .max_open_conns = 0,
+                         .max_idle_conns = 2,
+                         .conn_max_lifetime_ms = 0,
+                         .timeout_ms = 5000};
+    corm_pool_t*  pool = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", &cfg, &pool) == CORM_OK);
 
     corm_t* dbs[5];
     for (int i = 0; i < 5; i++) {
@@ -73,10 +82,13 @@ test_pool_idle_limit(void)
 void
 test_pool_conn_max_lifetime(void)
 {
-    corm_config_t cfg = {
-        .max_open_conns = 0, .max_idle_conns = 2, .conn_max_lifetime_ms = 50, .timeout_ms = 5000};
-    corm_pool_t* pool = NULL;
-    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+    corm_config_t cfg = {.struct_size = sizeof(corm_config_t),
+                         .max_open_conns = 0,
+                         .max_idle_conns = 2,
+                         .conn_max_lifetime_ms = 50,
+                         .timeout_ms = 5000};
+    corm_pool_t*  pool = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", &cfg, &pool) == CORM_OK);
 
     corm_t* db = NULL;
     assert(corm_pool_acquire(pool, &db) == CORM_OK);
@@ -114,9 +126,12 @@ test_raii_db(void)
 void
 test_raii_pool(void)
 {
-    corm_config_t cfg = {.max_open_conns = 2, .max_idle_conns = 2, .timeout_ms = 5000};
+    corm_config_t cfg = {.struct_size = sizeof(corm_config_t),
+                         .max_open_conns = 2,
+                         .max_idle_conns = 2,
+                         .timeout_ms = 5000};
     corm_pool_t*  pool = NULL;
-    corm_err_t    err = corm_pool_create("sqlite3://:memory:", cfg, &pool);
+    corm_err_t    err = corm_pool_create("sqlite3://:memory:", &cfg, &pool);
     assert(err == CORM_OK);
     assert(pool != NULL);
 
@@ -129,9 +144,12 @@ test_raii_pool(void)
 void
 test_pool_stats(void)
 {
-    corm_config_t cfg = {.max_open_conns = 4, .max_idle_conns = 2, .timeout_ms = 5000};
+    corm_config_t cfg = {.struct_size = sizeof(corm_config_t),
+                         .max_open_conns = 4,
+                         .max_idle_conns = 2,
+                         .timeout_ms = 5000};
     corm_pool_t*  pool = NULL;
-    corm_err_t    err = corm_pool_create("sqlite3://:memory:", cfg, &pool);
+    corm_err_t    err = corm_pool_create("sqlite3://:memory:", &cfg, &pool);
     assert(err == CORM_OK);
 
     /* Initially all zeros */
@@ -177,9 +195,12 @@ test_pool_dirty_tx_cleanup(void)
     const char* db_path = "/tmp/corm_test_pool_sec18.db";
     remove(db_path);
 
-    corm_config_t cfg = {.max_open_conns = 1, .max_idle_conns = 1, .timeout_ms = 5000};
+    corm_config_t cfg = {.struct_size = sizeof(corm_config_t),
+                         .max_open_conns = 1,
+                         .max_idle_conns = 1,
+                         .timeout_ms = 5000};
     corm_pool_t*  pool = NULL;
-    assert(corm_pool_create(db_path, cfg, &pool) == CORM_OK);
+    assert(corm_pool_create(db_path, &cfg, &pool) == CORM_OK);
 
     corm_t* db1 = NULL;
     assert(corm_pool_acquire(pool, &db1) == CORM_OK);
@@ -234,7 +255,7 @@ test_pool_destroy_waiter_drain(void)
         cfg.max_open_conns = 1;
         cfg.timeout_ms = 0;
         corm_pool_t* pool = NULL;
-        assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+        assert(corm_pool_create("sqlite3://:memory:", &cfg, &pool) == CORM_OK);
 
         corm_t* owner_db = NULL;
         assert(corm_pool_acquire(pool, &owner_db) == CORM_OK);
@@ -278,9 +299,12 @@ sec55_dummy_logger(corm_log_level_t lvl, const char* sql, uint64_t us, void* ud)
 static void
 test_sec55_release_busy_and_scrub(void)
 {
-    corm_config_t cfg = {.max_open_conns = 1, .max_idle_conns = 1, .timeout_ms = 5000};
+    corm_config_t cfg = {.struct_size = sizeof(corm_config_t),
+                         .max_open_conns = 1,
+                         .max_idle_conns = 1,
+                         .timeout_ms = 5000};
     corm_pool_t*  pool = NULL;
-    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+    assert(corm_pool_create("sqlite3://:memory:", &cfg, &pool) == CORM_OK);
 
     corm_t* db1 = NULL;
     assert(corm_pool_acquire(pool, &db1) == CORM_OK);
@@ -288,7 +312,7 @@ test_sec55_release_busy_and_scrub(void)
     corm_cache_t* cache = NULL;
     assert(corm_cache_memory_open(&cache) == CORM_OK);
     corm_cache_config_t ccfg = CORM_CACHE_DEFAULT_CONFIG;
-    assert(corm_attach_cache(db1, cache, ccfg) == CORM_OK);
+    assert(corm_attach_cache(db1, cache, &ccfg) == CORM_OK);
     corm_set_logger(db1, sec55_dummy_logger, (void*)0x1234);
     assert(corm_exec(db1, "INVALID SQL SYNTAX") != CORM_OK);
     assert(corm_get_error(db1)->code != CORM_OK);
@@ -345,9 +369,12 @@ fail_rollback_mock(corm_t* db)
 static void
 test_pool_failed_commit_no_poison(void)
 {
-    corm_config_t cfg = {.max_open_conns = 1, .max_idle_conns = 1, .timeout_ms = 1000};
+    corm_config_t cfg = {.struct_size = sizeof(corm_config_t),
+                         .max_open_conns = 1,
+                         .max_idle_conns = 1,
+                         .timeout_ms = 1000};
     corm_pool_t*  pool = NULL;
-    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+    assert(corm_pool_create("sqlite3://:memory:", &cfg, &pool) == CORM_OK);
 
     /* Case 1: SQL commit failure keeps tx_depth > 0 so pool_release rolls back cleanly */
     corm_t* db1 = NULL;
@@ -439,7 +466,7 @@ test_prod20_pool_monotonic_waiters_tail_evict_and_long_dsn(void)
     cfg.max_idle_conns = 2;
     cfg.timeout_ms = 5000;
     corm_pool_t* pool = NULL;
-    assert(corm_pool_create(long_dsn, cfg, &pool) == CORM_OK);
+    assert(corm_pool_create(long_dsn, &cfg, &pool) == CORM_OK);
 #if !defined(__APPLE__) && !defined(_WIN32)
     assert(pool->cond_monotonic);
 #else
@@ -476,7 +503,7 @@ test_prod20_pool_monotonic_waiters_tail_evict_and_long_dsn(void)
     cfg2.max_open_conns = 4;
     cfg2.max_idle_conns = 4;
     cfg2.idle_timeout_ms = 60;
-    assert(corm_pool_create("sqlite3://:memory:", cfg2, &pool) == CORM_OK);
+    assert(corm_pool_create("sqlite3://:memory:", &cfg2, &pool) == CORM_OK);
 
     corm_t *a = NULL, *b = NULL;
     assert(corm_pool_acquire(pool, &a) == CORM_OK);
@@ -541,7 +568,7 @@ test_pool_fifo_order_no_barging(void)
     cfg.max_idle_conns = 1;
     cfg.timeout_ms = 5000;
     corm_pool_t* pool = NULL;
-    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+    assert(corm_pool_create("sqlite3://:memory:", &cfg, &pool) == CORM_OK);
 
     corm_t* owner = NULL;
     assert(corm_pool_acquire(pool, &owner) == CORM_OK);
@@ -603,7 +630,7 @@ test_pool_fair_under_contention(void)
     cfg.max_idle_conns = 1;
     cfg.timeout_ms = 2000;
     corm_pool_t* pool = NULL;
-    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+    assert(corm_pool_create("sqlite3://:memory:", &cfg, &pool) == CORM_OK);
 
     enum { W = 4 };
     atomic_int failures = 0;
@@ -643,7 +670,7 @@ test_pool_dead_conn_evict_and_recover(void)
     cfg.timeout_ms = 2000;
 
     corm_pool_t* pool = NULL;
-    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+    assert(corm_pool_create("sqlite3://:memory:", &cfg, &pool) == CORM_OK);
 
     corm_t* db1 = NULL;
     assert(corm_pool_acquire(pool, &db1) == CORM_OK && db1 != NULL);
@@ -683,7 +710,7 @@ test_pool_try_acquire(void)
     cfg.max_idle_conns = 1;
     cfg.timeout_ms = 5000;
     corm_pool_t* pool = NULL;
-    assert(corm_pool_create("sqlite3://:memory:", cfg, &pool) == CORM_OK);
+    assert(corm_pool_create("sqlite3://:memory:", &cfg, &pool) == CORM_OK);
 
     corm_t* owner = NULL;
     assert(corm_pool_acquire(pool, &owner) == CORM_OK && owner != NULL);

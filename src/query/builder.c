@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "corm/expr.h"
 #include "internal/corm_internal.h"
 

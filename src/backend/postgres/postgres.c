@@ -14,7 +14,7 @@
 #include <stdatomic.h>
 #endif
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 
 #include "internal/corm_internal.h"
 #include "postgres_internal.h"
@@ -115,7 +115,7 @@ pg_destroy_cached_stmt(void* p)
 }
 
 void
-pg_handle_exec_failure(corm_t* db, pg_conn_t* pconn, PGresult* pgres, const char* sql)
+corm__pg_handle_exec_failure(corm_t* db, pg_conn_t* pconn, PGresult* pgres, const char* sql)
 {
     if (!db->stmt_cache) {
         return;
@@ -141,7 +141,7 @@ pg_handle_exec_failure(corm_t* db, pg_conn_t* pconn, PGresult* pgres, const char
 }
 
 corm_err_t
-pg_get_or_prepare_stmt(
+corm__pg_get_or_prepare_stmt(
     corm_t* db, pg_conn_t* pconn, const char* sql, int param_count, const char** out_name)
 {
     pg_flush_pending_dealloc(pconn);
@@ -350,7 +350,7 @@ pg_build_result(PGresult* pgres, corm_result_t** out)
                 v->is_null = true;
                 continue;
             }
-            corm_err_t cerr = pg_extract_cell(pgres, r, i, v);
+            corm_err_t cerr = corm__pg_extract_cell(pgres, r, i, v);
             if (cerr != CORM_OK) {
                 corm_result_release(res);
                 return cerr;
@@ -363,7 +363,8 @@ pg_build_result(PGresult* pgres, corm_result_t** out)
 }
 
 corm_err_t
-pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out)
+corm__pg_query(
+    corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out)
 {
     if (!db || !sql || !out) {
         return CORM_ERR_NULL;
@@ -380,7 +381,7 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
     PGresult* pgres;
 
     if (param_count > 0) {
-        corm_err_t rerr = pg_run_param_stmt(db, pconn, sql, params, param_count, &pgres);
+        corm_err_t rerr = corm__pg_run_param_stmt(db, pconn, sql, params, param_count, &pgres);
         if (rerr != CORM_OK) {
             return rerr;
         }
@@ -396,7 +397,7 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
         corm_set_err_msg(db, "%s", PQerrorMessage(handle));
         corm_set_err_sql(db, sql);
         if (param_count > 0) {
-            pg_handle_exec_failure(db, pconn, pgres, sql);
+            corm__pg_handle_exec_failure(db, pconn, pgres, sql);
         }
         PQclear(pgres);
         return mapped;
@@ -410,13 +411,13 @@ pg_query(corm_t* db, const char* sql, corm_value_t* params, int param_count, cor
 static corm_err_t
 pg_begin(corm_t* db)
 {
-    return pg_exec(db, "BEGIN", NULL, 0);
+    return corm__pg_exec(db, "BEGIN", NULL, 0);
 }
 
 static corm_err_t
 pg_commit(corm_t* db)
 {
-    corm_err_t err = pg_exec(db, "COMMIT", NULL, 0);
+    corm_err_t err = corm__pg_exec(db, "COMMIT", NULL, 0);
     if (db && db->conn) {
         pg_flush_pending_dealloc((pg_conn_t*)db->conn);
     }
@@ -426,7 +427,7 @@ pg_commit(corm_t* db)
 static corm_err_t
 pg_rollback(corm_t* db)
 {
-    corm_err_t err = pg_exec(db, "ROLLBACK", NULL, 0);
+    corm_err_t err = corm__pg_exec(db, "ROLLBACK", NULL, 0);
     if (db && db->conn) {
         pg_flush_pending_dealloc((pg_conn_t*)db->conn);
     }
@@ -472,39 +473,40 @@ pg_exec2(corm_t*       db,
          int64_t*      out_last_id,
          int*          out_affected)
 {
-    corm_err_t err = pg_exec(db, sql, params, param_count);
+    corm_err_t err = corm__pg_exec(db, sql, params, param_count);
     if (err == CORM_OK) {
         if (out_last_id != NULL) {
-            *out_last_id = pg_last_id(db);
+            *out_last_id = corm__pg_last_id(db);
         }
         if (out_affected != NULL) {
-            *out_affected = pg_affected(db);
+            *out_affected = corm__pg_affected(db);
         }
     }
     return err;
 }
 
 static corm_backend_t postgres_backend = {
+    CORM_BACKEND_HEADER,
     .name = "postgres",
     .type = CORM_BACKEND_POSTGRES,
     .open = pg_open,
     .close = pg_close,
     .ping = pg_ping,
-    .exec = pg_exec,
-    .query = pg_query,
+    .exec = corm__pg_exec,
+    .query = corm__pg_query,
     .begin = pg_begin,
     .commit = pg_commit,
     .rollback = pg_rollback,
     .escape_string = pg_escape,
-    .last_insert_id = pg_last_id,
-    .rows_affected = pg_affected,
-    .describe_table = pg_describe_table,
-    .describe_indexes = pg_describe_indexes,
-    .advisory_lock = pg_advisory_lock,
-    .advisory_unlock = pg_advisory_unlock,
+    .last_insert_id = corm__pg_last_id,
+    .rows_affected = corm__pg_affected,
+    .describe_table = corm__pg_describe_table,
+    .describe_indexes = corm__pg_describe_indexes,
+    .advisory_lock = corm__pg_advisory_lock,
+    .advisory_unlock = corm__pg_advisory_unlock,
     .exec2 = pg_exec2,
-    .create_index = pg_create_index,
-    .drop_index = pg_drop_index,
+    .create_index = corm__pg_create_index,
+    .drop_index = corm__pg_drop_index,
     .interrupt = pg_interrupt,
 };
 
@@ -523,6 +525,7 @@ corm_register_postgres_backend(void)
 #else  /* CORM_HAVE_POSTGRES */
 
 static corm_backend_t postgres_stub_backend = {
+    CORM_BACKEND_HEADER,
     .name = "postgres (unavailable)",
     .type = CORM_BACKEND_POSTGRES,
 };

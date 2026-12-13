@@ -18,7 +18,7 @@
  */
 
 #define _POSIX_C_SOURCE 200809L
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <assert.h>
 #include <inttypes.h>
 #include <pthread.h>
@@ -96,7 +96,7 @@ rf_worker(void* arg)
         }
 
         /* Renew the lease to simulate a long critical section. */
-        if (corm_lock_renew_lease(w->cache, &tok, 2000) != CORM_OK) {
+        if (corm_lock_renew(w->cache, &tok, 2000) != CORM_OK) {
             atomic_fetch_add(w->failures, 1);
         }
 

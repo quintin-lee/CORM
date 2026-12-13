@@ -91,17 +91,20 @@ jobs:
           cmake_minimum_required(VERSION 3.10)
           project(corm_consumer C)
           set(CMAKE_C_STANDARD 11)
-          find_package(corm 0.2 CONFIG REQUIRED)
+          find_package(corm 1.0 CONFIG REQUIRED)
           add_executable(consumer main.c)
-          target_link_libraries(consumer PRIVATE corm)
+          target_link_libraries(consumer PRIVATE corm::corm)
           EOF
           cat > /tmp/corm-consumer/main.c <<'EOF'
-          #include "corm/corm_pub.h"
+          #include "corm/corm.h"
           #include <assert.h>
+          #include <string.h>
           int main(void) {
+              assert(strcmp(corm_version(), "1.0.0") == 0);
               assert(corm_init() == CORM_OK);
               corm_t* db = NULL;
               assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+              assert(corm_check_abi(db) == CORM_OK);
               assert(corm_ping(db) == CORM_OK);
               assert(corm_close(db) == CORM_OK);
               return 0;

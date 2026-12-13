@@ -1,7 +1,7 @@
 /* fuzzers/fuzz_cache_codec.c — fuzz entry point for binary cache result wire decoder */
 
 #include "../src/cache/cache_internal.h"
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 
 #include <stddef.h>
 #include <stdint.h>

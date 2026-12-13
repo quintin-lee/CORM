@@ -3,7 +3,7 @@
  * @brief Oracle Database backend driver via ODPI-C (connection, tx, introspection, advisory locks).
  */
 #include "backend/oracle/oracle_internal.h"
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "internal/corm_internal.h"
 
 #include <limits.h>
@@ -466,6 +466,7 @@ oracle_advisory_unlock(corm_t* db, int64_t lock_id)
 /* ── Backend Registration ── */
 
 static corm_backend_t oracle_backend = {
+    CORM_BACKEND_HEADER,
     .name = "oracle",
     .type = CORM_BACKEND_ORACLE,
     .open = oracle_open,
@@ -515,6 +516,7 @@ oracle_stub_open(corm_t* db, const char* dsn)
 }
 
 static corm_backend_t oracle_stub_backend = {
+    CORM_BACKEND_HEADER,
     .name = "oracle (unavailable)",
     .type = CORM_BACKEND_ORACLE,
     .open = oracle_stub_open,

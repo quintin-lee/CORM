@@ -16,7 +16,7 @@
 #include <unistd.h>
 #endif
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 
 #include "internal/corm_internal.h"
 #include "mongodb_internal.h"
@@ -158,7 +158,7 @@ corm_mongo_validate_filter_query(corm_t* db, const corm_query_t* q)
         }
         return CORM_ERR_UNSUPPORTED;
     }
-    if (q->preload_rel[0] != '\0') {
+    if (q->preload_count > 0) {
         if (db) {
             corm_set_err_msg(db, "MongoDB backend does not support relation preload");
         }
@@ -855,6 +855,7 @@ corm_mongo_build_filter(corm_t* db, const corm_query_t* q, bson_t* filter)
 }
 
 static corm_backend_t mongodb_backend = {
+    CORM_BACKEND_HEADER,
     .name = "mongodb",
     .type = CORM_BACKEND_MONGODB,
     .open = mongo_open,
@@ -897,6 +898,7 @@ corm_register_mongodb_backend(void)
 #else  /* CORM_HAVE_MONGODB */
 
 static corm_backend_t mongodb_stub_backend = {
+    CORM_BACKEND_HEADER,
     .name = "mongodb (unavailable)",
     .type = CORM_BACKEND_MONGODB,
 };

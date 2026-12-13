@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "internal/corm_internal.h"
 
 /* ── PostgreSQL DSN & OID Mapping Types ── */

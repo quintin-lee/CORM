@@ -2,7 +2,7 @@
  * @file dialect.c
  * @brief Dialect-specific SQL placeholders, identifier quoting, autoinc, and DDL column types.
  */
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "internal/corm_internal.h"
 #include <limits.h>
 #include <locale.h>

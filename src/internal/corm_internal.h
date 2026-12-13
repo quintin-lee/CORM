@@ -5,15 +5,12 @@
 #ifndef CORM_INTERNAL_H
 #define CORM_INTERNAL_H
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
+#include "corm_result_internal.h"
+#include "corm_expr_internal.h"
+#include "corm_query_internal.h"
 
 #define CORM_EXPR_MAX_DEPTH 64
-
-void* corm_malloc(size_t size);
-void* corm_realloc(void* ptr, size_t size);
-void  corm_free(void* ptr);
-char* corm_strdup(const char* s);
-void* corm_calloc(size_t num, size_t size);
 
 /* Per-connection (ctx) allocator routing: use the connection's hooks when
  * set, else the global atomic hooks. NULL ctx = global behavior. */
@@ -22,18 +19,6 @@ void* corm_ctx_realloc(corm_t* ctx, void* ptr, size_t size);
 void  corm_ctx_free(corm_t* ctx, void* ptr);
 char* corm_ctx_strdup(corm_t* ctx, const char* s);
 void* corm_ctx_calloc(corm_t* ctx, size_t num, size_t size);
-
-/* Store the four process-wide atomic hooks into a connection's per-connection
- * fields (alloc.c). Lock-free: both sides are _Atomic, so it may run with or
- * without db->backend_lock. Used at open time and when a setter argument is
- * NULL. */
-void corm_db_snapshot_allocators(corm_t* db);
-
-/* Create a result whose payload allocations (and their frees at release) run
- * through @p owner's per-connection hooks; NULL owner = global allocator,
- * which is what backend drivers that fill results in themselves must use
- * (they hand memory to the global allocator on both sides). */
-corm_result_t* corm_result_new_ctx(corm_t* owner, int column_count, int row_count);
 
 #include "hash.h"
 #include "stmt_cache.h"
@@ -106,14 +91,6 @@ struct corm {
     corm_stmt_cache_t*      stmt_cache;
     int64_t                 created_at_ms; /**< Monotonic timestamp at open, for
                              conn_max_lifetime_ms */
-
-    /* Custom memory allocator per connection. Atomic so the ctx routing
-     * helpers (alloc.c) read them without taking backend_lock on the
-     * allocation hot path; NULL falls back to the global default. */
-    _Atomic(corm_malloc_fn)  malloc_fn;
-    _Atomic(corm_realloc_fn) realloc_fn;
-    _Atomic(corm_free_fn)    free_fn;
-    _Atomic(corm_strdup_fn)  strdup_fn;
 
     /* Track which pool owns this connection (for deadlock detection) */
     corm_pool_t* owning_pool;
@@ -300,10 +277,6 @@ corm_query_drop_expr_params(corm_query_t* q)
     q->expr_bound_count = 0;
 }
 
-/** Bind parameter values from an expression tree into query params.
- *  Returns number of params bound, or -1 on OOM. */
-int corm_expr_bind_params(corm_expr_t* expr, corm_query_t* q);
-
 /** Return true if expr contains any CORM_EXPR_SUBQUERY or CORM_EXPR_EXISTS node. */
 bool corm_expr_has_subquery(const corm_expr_t* expr);
 
@@ -323,8 +296,8 @@ void corm_result_free_dt_cache(corm_result_t* r);
 corm_err_t corm_index_info_add_column(corm_index_info_t* info, const char* col);
 
 /* expression.c internals shared with expression_subq.c */
-corm_expr_t* expr_alloc(void);
-void         expr_free_node(struct corm_expr* root);
-bool         expr_value_deep_copy(corm_value_t* dst, const corm_value_t* src);
+corm_expr_t* corm__expr_alloc(void);
+void         corm__expr_free_node(struct corm_expr* root);
+bool         corm__expr_value_deep_copy(corm_value_t* dst, const corm_value_t* src);
 
 #endif

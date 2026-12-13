@@ -6,7 +6,7 @@
 #ifndef CORM_BACKEND_INTERNAL_H
 #define CORM_BACKEND_INTERNAL_H
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 
 #include <limits.h>
 #include <stdint.h>

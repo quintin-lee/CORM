@@ -2,7 +2,7 @@
  * @file model.c
  * @brief Model registry, DDL default/FK validation, and struct field offset read/write helpers.
  */
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <stdlib.h>
 #include <string.h>
 

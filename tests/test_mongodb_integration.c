@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "internal/corm_internal.h"
 #include <assert.h>
 #include <math.h>
@@ -102,7 +102,7 @@ run_mongo_core_suite(void)
     corm_config_t lock_cfg = CORM_DEFAULT_CONFIG;
     lock_cfg.timeout_ms = 200;
     corm_t* db2 = NULL;
-    assert(corm_open_with_config(uri, lock_cfg, &db2) == CORM_OK && db2 != NULL);
+    assert(corm_open_with_config(uri, &lock_cfg, &db2) == CORM_OK && db2 != NULL);
     assert(mbe->advisory_lock(db2, 0x434F524D) == CORM_ERR_LOCK);
     assert(mbe->advisory_unlock(db, 0x434F524D) == CORM_OK);
     assert(mbe->advisory_unlock(db, 0x434F524D) == CORM_ERR_LOCK);
@@ -157,7 +157,7 @@ run_mongo_core_suite(void)
 
     corm_result_t* res = NULL;
     assert(corm_find(q, &res) == CORM_OK);
-    assert(res != NULL && res->row_count == 2);
+    assert(res != NULL && corm_result_row_count(res) == 2);
     assert(strcmp(corm_result_string(res, 0, 0), "C-003") == 0);
     assert(strcmp(corm_result_string(res, 1, 0), "C-002") == 0);
     corm_result_release(res);
@@ -274,7 +274,7 @@ mongo_pool_worker(void* arg)
             corm_query_where_expr(fq,
                                   corm_expr_eq(corm_expr_column("code"), corm_expr_text(rec.code)));
             corm_result_t* fres = NULL;
-            if (corm_find(fq, &fres) != CORM_OK || !fres || fres->row_count != 1) {
+            if (corm_find(fq, &fres) != CORM_OK || !fres || corm_result_row_count(fres) != 1) {
                 atomic_fetch_add(w->failures, 1);
             }
             corm_result_release(fres);
@@ -298,7 +298,7 @@ test_mongo_pool_concurrency(const char* uri)
     cfg.timeout_ms = 5000;
 
     corm_pool_t* pool = NULL;
-    assert(corm_pool_create(uri, cfg, &pool) == CORM_OK && pool != NULL);
+    assert(corm_pool_create(uri, &cfg, &pool) == CORM_OK && pool != NULL);
 
     corm_t* setup = NULL;
     assert(corm_pool_acquire(pool, &setup) == CORM_OK);

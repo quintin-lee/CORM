@@ -91,12 +91,12 @@ test_relation_preload(void)
     corm_result_t* res = NULL;
     corm_err_t     err = corm_find(q, &res);
     assert(err == CORM_OK);
-    assert(res->row_count == 1);
+    assert(corm_result_row_count(res) == 1);
 
     /* Verify preloaded orders for the first user */
     corm_result_t* orders = corm_result_preloaded(res, 0);
     assert(orders != NULL);
-    assert(orders->row_count == 2);
+    assert(corm_result_row_count(orders) == 2);
     assert(strcmp(corm_result_string(orders, 0, 1), "Book") == 0);
     assert(strcmp(corm_result_string(orders, 1, 1), "Pen") == 0);
 
@@ -108,11 +108,11 @@ test_relation_preload(void)
     corm_query_preload(q2, "preload_user");
     corm_result_t* res2 = NULL;
     assert(corm_find(q2, &res2) == CORM_OK);
-    assert(res2->row_count == 2);
+    assert(corm_result_row_count(res2) == 2);
     corm_result_t* u0 = corm_result_preloaded(res2, 0);
     corm_result_t* u1 = corm_result_preloaded(res2, 1);
-    assert(u0 != NULL && u0->row_count == 1);
-    assert(u1 != NULL && u1->row_count == 1);
+    assert(u0 != NULL && corm_result_row_count(u0) == 1);
+    assert(u1 != NULL && corm_result_row_count(u1) == 1);
     assert(strcmp(corm_result_string(u0, 0, 1), "Alice") == 0);
     assert(strcmp(corm_result_string(u1, 0, 1), "Alice") == 0);
     corm_result_release(res2);
@@ -210,11 +210,12 @@ test_prod21_preload_coercion_chunking_and_soft_delete(void)
     corm_query_preload(q, "children");
     corm_result_t* res = NULL;
     assert(corm_find(q, &res) == CORM_OK);
-    assert(res && res->row_count == 520);
+    assert(res && corm_result_row_count(res) == 520);
     corm_result_t* r0 = corm_result_preloaded(res, 0);
     corm_result_t* r519 = corm_result_preloaded(res, 519);
-    assert(r0 && r0->row_count == 1 && strcmp(corm_result_string(r0, 0, 2), "c_first") == 0);
-    assert(r519 && r519->row_count == 1 &&
+    assert(r0 && corm_result_row_count(r0) == 1 &&
+           strcmp(corm_result_string(r0, 0, 2), "c_first") == 0);
+    assert(r519 && corm_result_row_count(r519) == 1 &&
            strcmp(corm_result_string(r519, 0, 2), "c_last_live") == 0);
     corm_result_release(res);
     corm_query_free(q);
@@ -227,9 +228,9 @@ test_prod21_preload_coercion_chunking_and_soft_delete(void)
     corm_query_preload(q, "children");
     res = NULL;
     assert(corm_find(q, &res) == CORM_OK);
-    assert(res && res->row_count == 1);
+    assert(res && corm_result_row_count(res) == 1);
     corm_result_t* ru = corm_result_preloaded(res, 0);
-    assert(ru && ru->row_count == 2);
+    assert(ru && corm_result_row_count(ru) == 2);
     corm_result_release(res);
     corm_query_free(q);
 
@@ -371,22 +372,22 @@ test_multi_scoped_and_nested_preload(void)
     corm_query_preload_scoped(q, "posts.comments", m4_comment_order_scope, NULL);
 
     corm_result_t* res = NULL;
-    assert(corm_find(q, &res) == CORM_OK && res && res->row_count == 1);
+    assert(corm_find(q, &res) == CORM_OK && res && corm_result_row_count(res) == 1);
 
     /* Legacy slot-0 accessor returns profile */
     corm_result_t* prof = corm_result_preloaded(res, 0);
-    assert(prof && prof->row_count == 1);
+    assert(prof && corm_result_row_count(prof) == 1);
     assert(strcmp(corm_result_string(prof, 0, 2), "Systems eng") == 0);
 
     /* Named accessor returns scoped posts (only published=1 -> id=11) */
     corm_result_t* posts = corm_result_preloaded_by_name(res, 0, "posts");
-    assert(posts && posts->row_count == 1);
+    assert(posts && corm_result_row_count(posts) == 1);
     assert(corm_result_int(posts, 0, 0) == 11);
     assert(strcmp(corm_result_string(posts, 0, 2), "Live") == 0);
 
     /* Nested 3rd level: comments under post 11, ordered DESC by scope */
     corm_result_t* comments = corm_result_preloaded_by_name(posts, 0, "comments");
-    assert(comments && comments->row_count == 2);
+    assert(comments && corm_result_row_count(comments) == 2);
     assert(corm_result_int(comments, 0, 0) == 101);
     assert(strcmp(corm_result_string(comments, 0, 2), "second") == 0);
     assert(corm_result_int(comments, 1, 0) == 100);
@@ -487,9 +488,9 @@ test_scoped_preload_isolation(void)
     corm_query_where(q1, "id = 1");
     corm_query_preload_scoped(q1, "posts", m4_or_where_scope, NULL);
     corm_result_t* r1 = NULL;
-    assert(corm_find(q1, &r1) == CORM_OK && r1 && r1->row_count == 1);
+    assert(corm_find(q1, &r1) == CORM_OK && r1 && corm_result_row_count(r1) == 1);
     corm_result_t* p1 = corm_result_preloaded_by_name(r1, 0, "posts");
-    assert(p1 && p1->row_count == 1 && corm_result_int(p1, 0, 0) == 11);
+    assert(p1 && corm_result_row_count(p1) == 1 && corm_result_int(p1, 0, 0) == 11);
     corm_result_release(r1);
     corm_query_free(q1);
 
@@ -498,9 +499,9 @@ test_scoped_preload_isolation(void)
     corm_query_where(q2, "id = 1");
     corm_query_preload_scoped(q2, "posts", m4_expr_where_scope, NULL);
     corm_result_t* r2 = NULL;
-    assert(corm_find(q2, &r2) == CORM_OK && r2 && r2->row_count == 1);
+    assert(corm_find(q2, &r2) == CORM_OK && r2 && corm_result_row_count(r2) == 1);
     corm_result_t* p2 = corm_result_preloaded_by_name(r2, 0, "posts");
-    assert(p2 && p2->row_count == 1 && corm_result_int(p2, 0, 0) == 11);
+    assert(p2 && corm_result_row_count(p2) == 1 && corm_result_int(p2, 0, 0) == 11);
     corm_result_release(r2);
     corm_query_free(q2);
 
@@ -600,14 +601,13 @@ trk_strdup(const char* s)
 static void
 test_preload_allocator_pairing(void)
 {
-    /* Preloaded sub-results are created by CORM (not the driver), so every
-     * allocation and every free on their path must run through the same
-     * per-connection hooks. Backend-created parents keep the global
-     * allocator on both sides. */
+    /* Verify process-wide custom allocator pairing across preloaded child
+     * results AND safe release of res after corm_close(db). */
     trk_reset();
+    corm_set_allocator(trk_malloc, trk_realloc, trk_free, trk_strdup);
+
     corm_t* db = NULL;
     assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
-    corm_set_connection_allocator(db, trk_malloc, trk_realloc, trk_free, trk_strdup);
 
     corm_register_model(db, &user_model);
     corm_register_model(db, &order_model);
@@ -626,18 +626,21 @@ test_preload_allocator_pairing(void)
     corm_query_preload(q, "preload_orders");
     corm_result_t* res = NULL;
     assert(corm_find(q, &res) == CORM_OK);
-    assert(res->row_count == 1);
+    assert(corm_result_row_count(res) == 1);
+
+    corm_query_free(q);
+    /* Close DB BEFORE reading & releasing the preloaded result tree */
+    corm_close(db);
 
     corm_result_t* orders = corm_result_preloaded(res, 0);
-    assert(orders != NULL && orders->row_count == 2);
+    assert(orders != NULL && corm_result_row_count(orders) == 2);
     assert(strcmp(corm_result_string(orders, 0, 1), "Book") == 0);
 
     corm_result_release(res);
-    corm_query_free(q);
-    corm_close(db);
 
-    /* Nothing handed out by the hooks may survive the close. */
+    /* Nothing handed out by the hooks may survive release. */
     assert(trk_count == 0);
+    corm_set_allocator(NULL, NULL, NULL, NULL);
     printf("test_preload_allocator_pairing PASSED\n");
 }
 

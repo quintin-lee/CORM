@@ -5,7 +5,7 @@
 #ifndef CORM_MONGODB_INTERNAL_H
 #define CORM_MONGODB_INTERNAL_H
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 
 #include "internal/corm_internal.h"
 

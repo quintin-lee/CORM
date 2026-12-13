@@ -22,7 +22,7 @@
  */
 
 #define _POSIX_C_SOURCE 200809L
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -300,7 +300,7 @@ main(void)
     cfg.timeout_ms = 5000;
 
     corm_pool_t* pool = NULL;
-    if (corm_pool_create("sqlite3://:memory:", cfg, &pool) != CORM_OK || !pool) {
+    if (corm_pool_create("sqlite3://:memory:", &cfg, &pool) != CORM_OK || !pool) {
         fprintf(stderr, "bridge: pool create failed\n");
         close(listen_fd);
         return 1;

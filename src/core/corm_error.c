@@ -2,7 +2,7 @@
  * @file corm_error.c
  * @brief Structured error capture/retrieval, SQL context tracking, and corm_sanitize_sql().
  */
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -419,36 +419,6 @@ corm_get_error(const corm_t* db)
     e->os_errno = db->os_errno;
     pthread_mutex_unlock((pthread_mutex_t*)&db->backend_lock);
     return e;
-}
-
-corm_err_t
-corm_last_error(corm_t* db, char* buf, size_t bufsz)
-{
-    if (!db || !buf) {
-        return CORM_ERR_NULL;
-    }
-    if (bufsz == 0) {
-        return CORM_ERR_BOUNDS;
-    }
-    const corm_error_t* e = corm_get_error(db);
-    if (!e) {
-        snprintf(buf, bufsz, "NULL database handle");
-        return CORM_ERR_NULL;
-    }
-    const char* sql_str = e->sql ? e->sql : "none";
-    const char* msg = e->message ? e->message : "no details";
-    if (e->os_errno) {
-        snprintf(buf,
-                 bufsz,
-                 "%s: %s (errno: %d, SQL: %s)",
-                 err_code_name(e->code),
-                 msg,
-                 e->os_errno,
-                 sql_str);
-    } else {
-        snprintf(buf, bufsz, "%s: %s (SQL: %s)", err_code_name(e->code), msg, sql_str);
-    }
-    return e->code;
 }
 
 const char*

@@ -1,7 +1,7 @@
 /* fuzzers/fuzz_validate.c — fuzz entry point for SQL clause validators and ISO datetime parser */
 
 #include "../src/internal/corm_internal.h"
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 
 #include <stddef.h>
 #include <stdint.h>

@@ -5,7 +5,7 @@
 #ifndef CORM_CACHE_PRIVATE_H
 #define CORM_CACHE_PRIVATE_H
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 
 #include <stdbool.h>
 #include <stddef.h>

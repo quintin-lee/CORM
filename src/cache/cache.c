@@ -169,6 +169,49 @@ cache_release(corm_cache_t* cache)
 
 /* ── Public Cache & Lock Wrapper API ── */
 
+void
+corm_cache_config_init(corm_cache_config_t* cfg)
+{
+    if (!cfg) {
+        return;
+    }
+    corm_cache_config_t def = CORM_CACHE_DEFAULT_CONFIG;
+    *cfg = def;
+}
+
+corm_err_t
+corm_cache_custom_open(const char*             name,
+                       const corm_cache_ops_t* ops,
+                       void*                   impl,
+                       corm_cache_t**          out)
+{
+    if (!ops || !out) {
+        return CORM_ERR_NULL;
+    }
+    if (ops->struct_size < sizeof(size_t)) {
+        return CORM_ERR_MISMATCH;
+    }
+    if (ops->abi_version != 0 && ops->abi_version != CORM_ABI_VERSION) {
+        return CORM_ERR_MISMATCH;
+    }
+    corm_cache_t* c = (corm_cache_t*)corm_calloc(1, sizeof(corm_cache_t));
+    if (!c) {
+        return CORM_ERR_NOMEM;
+    }
+    size_t copy_sz =
+        ops->struct_size < sizeof(c->ops_copy) ? ops->struct_size : sizeof(c->ops_copy);
+    memcpy(&c->ops_copy, ops, copy_sz);
+    c->ops_copy.struct_size = sizeof(c->ops_copy);
+    c->ops_copy.abi_version = CORM_ABI_VERSION;
+    c->name = name ? name : "custom";
+    c->ops = &c->ops_copy;
+    c->impl = impl;
+    c->owns_ops = true;
+    corm_cache_lifecycle_init(c);
+    *out = c;
+    return CORM_OK;
+}
+
 corm_err_t
 corm_cache_ping(corm_cache_t* cache)
 {
@@ -251,6 +294,26 @@ corm_cache_del(corm_cache_t* cache, const char* key)
 }
 
 corm_err_t
+corm_cache_incr(corm_cache_t* cache, const char* key, int64_t* out_val)
+{
+    if (!cache || !cache->ops || !key) {
+        return CORM_ERR_NULL;
+    }
+    if (!key[0]) {
+        return CORM_ERR_BOUNDS;
+    }
+    if (!cache->ops->incr) {
+        return CORM_ERR_UNSUPPORTED;
+    }
+    if (!cache_retain(cache)) {
+        return CORM_ERR_CLOSED;
+    }
+    corm_err_t err = cache->ops->incr(cache->impl, key, out_val);
+    cache_release(cache);
+    return err;
+}
+
+corm_err_t
 corm_lock_acquire(corm_cache_t*      cache,
                   const char*        key,
                   int64_t            ttl_ms,
@@ -274,23 +337,14 @@ corm_lock_acquire(corm_cache_t*      cache,
         cache_release(cache);
         return CORM_ERR_GENERIC;
     }
-    corm_err_t err = cache->ops->lock_acquire(cache->impl, key, tok, lease);
+    uint64_t   fence = 0;
+    corm_err_t err = cache->ops->lock_acquire(cache->impl, key, tok, lease, &fence);
     if (err == CORM_OK) {
         snprintf(out_token->key, sizeof(out_token->key), "%s", key);
         snprintf(out_token->token, sizeof(out_token->token), "%s", tok);
         out_token->acquired_at_ms = corm_cache_now_ms();
         out_token->lease_ms = lease;
-        out_token->fencing_token = 0;
-        if (cache->ops->incr) {
-            char fkey[300];
-            int  fn = snprintf(fkey, sizeof(fkey), "fence:%s", key);
-            if (fn > 0 && (size_t)fn < sizeof(fkey)) {
-                int64_t fval = 0;
-                if (cache->ops->incr(cache->impl, fkey, &fval) == CORM_OK && fval > 0) {
-                    out_token->fencing_token = (uint64_t)fval;
-                }
-            }
-        }
+        out_token->fencing_token = fence;
     } else if (err == CORM_ERR_CONN || err == CORM_ERR_TIMEOUT) {
         /* Preserve key/token so caller can release a lock that may have committed on timeout */
         snprintf(out_token->key, sizeof(out_token->key), "%s", key);
@@ -319,7 +373,7 @@ corm_lock_release(corm_cache_t* cache, const corm_lock_token_t* token)
 }
 
 corm_err_t
-corm_lock_renew(corm_cache_t* cache, const corm_lock_token_t* token, int64_t ttl_ms)
+corm_lock_renew(corm_cache_t* cache, corm_lock_token_t* token, int64_t ttl_ms)
 {
     if (!cache || !cache->ops || !cache->ops->lock_renew || !token || !token->key[0] ||
         !token->token[0]) {
@@ -330,19 +384,11 @@ corm_lock_renew(corm_cache_t* cache, const corm_lock_token_t* token, int64_t ttl
     }
     int64_t    lease = ttl_ms > 0 ? ttl_ms : 10000;
     corm_err_t err = cache->ops->lock_renew(cache->impl, token->key, token->token, lease);
-    cache_release(cache);
-    return err;
-}
-
-corm_err_t
-corm_lock_renew_lease(corm_cache_t* cache, corm_lock_token_t* token, int64_t ttl_ms)
-{
-    int64_t    lease = ttl_ms > 0 ? ttl_ms : 10000;
-    corm_err_t err = corm_lock_renew(cache, token, lease);
-    if (err == CORM_OK && token) {
+    if (err == CORM_OK) {
         token->acquired_at_ms = corm_cache_now_ms();
         token->lease_ms = lease;
     }
+    cache_release(cache);
     return err;
 }
 
@@ -477,12 +523,23 @@ cache_invalidate_with_snapshot(corm_cache_t* c,
 /* ── DB Attachment & Lifecycle Hooks ── */
 
 corm_err_t
-corm_attach_cache(corm_t* db, corm_cache_t* cache, corm_cache_config_t cfg)
+corm_attach_cache(corm_t* db, corm_cache_t* cache, const corm_cache_config_t* cfg)
 {
     if (!db || !cache || !cache->ops) {
         return CORM_ERR_NULL;
     }
-    const char* pfx = (cfg.key_prefix && cfg.key_prefix[0]) ? cfg.key_prefix : "corm";
+    corm_cache_config_t local_cfg = CORM_CACHE_DEFAULT_CONFIG;
+    if (cfg) {
+        if (cfg->struct_size < sizeof(size_t)) {
+            return CORM_ERR_MISMATCH;
+        }
+        size_t copy_sz =
+            cfg->struct_size < sizeof(local_cfg) ? cfg->struct_size : sizeof(local_cfg);
+        memcpy(&local_cfg, cfg, copy_sz);
+        local_cfg.struct_size = sizeof(local_cfg);
+    }
+    const char* pfx =
+        (local_cfg.key_prefix && local_cfg.key_prefix[0]) ? local_cfg.key_prefix : "corm";
     if (strlen(pfx) >= sizeof(db->cache_prefix)) {
         return CORM_ERR_BOUNDS;
     }
@@ -491,7 +548,7 @@ corm_attach_cache(corm_t* db, corm_cache_t* cache, corm_cache_config_t cfg)
     }
     pthread_mutex_lock(&db->backend_lock);
     db->cache = cache;
-    db->cache_cfg = cfg;
+    db->cache_cfg = local_cfg;
     if (db->cache_cfg.default_ttl_ms <= 0) {
         db->cache_cfg.default_ttl_ms = 60000;
     }

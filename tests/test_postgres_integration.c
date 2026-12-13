@@ -3,7 +3,7 @@
  * localhost:5432 */
 
 #define _POSIX_C_SOURCE 200809L
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -85,11 +85,11 @@ test_pg_simple_query(void)
     const char*    insert = "INSERT INTO test_integ(name) VALUES ('integration_test') RETURNING id";
     corm_result_t* res = NULL;
     err = corm_raw(db, insert, &res);
-    if (err != CORM_OK || !res || res->row_count == 0) {
+    if (err != CORM_OK || !res || corm_result_row_count(res) == 0) {
         fprintf(stderr,
                 "PG INSERT failed: err=%s, rows=%d\n",
                 corm_err_string(err),
-                res ? res->row_count : 0);
+                res ? corm_result_row_count(res) : 0);
         corm_result_release(res);
         corm_close(db);
         return 0;
@@ -102,7 +102,7 @@ test_pg_simple_query(void)
     /* Verify by selecting it back with parameter binding */
     corm_value_t id_p = {.type = CORM_INT64, .is_null = false, .v.i = id};
     err = corm_raw_params(db, "SELECT id, name FROM test_integ WHERE id = $1", &id_p, 1, &res);
-    if (err != CORM_OK || !res || res->row_count == 0) {
+    if (err != CORM_OK || !res || corm_result_row_count(res) == 0) {
         fprintf(stderr, "PG SELECT after insert failed: err=%s\n", corm_err_string(err));
         corm_result_release(res);
         corm_close(db);
@@ -147,7 +147,7 @@ test_pg_simple_query(void)
                  "SELECT amt, ts, raw, SUM(amt) OVER (), AVG(amt) OVER () "
                  "FROM test_types_prod08 ORDER BY id DESC LIMIT 1",
                  &tres) != CORM_OK ||
-        !tres || tres->row_count != 1) {
+        !tres || corm_result_row_count(tres) != 1) {
         fprintf(stderr, "PG SELECT test_types_prod08 failed\n");
         corm_result_release(tres);
         corm_close(db);
@@ -276,7 +276,7 @@ pg_pool_worker(void* arg)
         if (corm_raw_params(
                 db, "SELECT id FROM test_pg_stress WHERE worker = $1 AND seq = $2", ins, 2, &res) !=
                 CORM_OK ||
-            !res || res->row_count != 1) {
+            !res || corm_result_row_count(res) != 1) {
             atomic_fetch_add(w->failures, 1);
         }
         corm_result_release(res);
@@ -309,7 +309,7 @@ test_pg_pool_concurrency_and_observability(void)
     cfg.timeout_ms = 5000;
 
     corm_pool_t* pool = NULL;
-    if (corm_pool_create(dsn, cfg, &pool) != CORM_OK || !pool) {
+    if (corm_pool_create(dsn, &cfg, &pool) != CORM_OK || !pool) {
         fprintf(stderr, "PG pool create failed\n");
         return 0;
     }
@@ -382,7 +382,8 @@ test_pg_pool_concurrency_and_observability(void)
     int            ok = 0;
     if (corm_pool_acquire(pool, &chk) == CORM_OK &&
         corm_raw(chk, "SELECT COUNT(*) FROM test_pg_stress", &cnt_res) == CORM_OK && cnt_res &&
-        cnt_res->row_count == 1 && corm_result_int(cnt_res, 0, 0) == N_THREADS * N_ITERS) {
+        corm_result_row_count(cnt_res) == 1 &&
+        corm_result_int(cnt_res, 0, 0) == N_THREADS * N_ITERS) {
         ok = 1;
         printf("PG pool concurrency & observability passed (%d rows, info=%d, err=%d)\n",
                N_THREADS * N_ITERS,
@@ -428,7 +429,7 @@ test_pg_fault_recovery(void)
     cfg.timeout_ms = 5000;
 
     corm_pool_t* pool = NULL;
-    if (corm_pool_create(dsn, cfg, &pool) != CORM_OK || !pool) {
+    if (corm_pool_create(dsn, &cfg, &pool) != CORM_OK || !pool) {
         return 0;
     }
 
@@ -436,7 +437,8 @@ test_pg_fault_recovery(void)
     corm_t*        db1 = NULL;
     corm_result_t* r1 = NULL;
     if (corm_pool_acquire(pool, &db1) != CORM_OK ||
-        corm_raw(db1, "SELECT pg_backend_pid()", &r1) != CORM_OK || !r1 || r1->row_count != 1) {
+        corm_raw(db1, "SELECT pg_backend_pid()", &r1) != CORM_OK || !r1 ||
+        corm_result_row_count(r1) != 1) {
         corm_result_release(r1);
         if (db1) {
             corm_pool_release(pool, db1);
@@ -457,7 +459,8 @@ test_pg_fault_recovery(void)
     corm_t*        db2 = NULL;
     corm_result_t* r2 = NULL;
     if (corm_pool_acquire(pool, &db2) != CORM_OK ||
-        corm_raw(db2, "SELECT pg_backend_pid()", &r2) != CORM_OK || !r2 || r2->row_count != 1) {
+        corm_raw(db2, "SELECT pg_backend_pid()", &r2) != CORM_OK || !r2 ||
+        corm_result_row_count(r2) != 1) {
         fprintf(stderr, "PG idle recovery acquire/query failed\n");
         corm_result_release(r2);
         if (db2) {
@@ -497,7 +500,8 @@ test_pg_fault_recovery(void)
     corm_t*        db3 = NULL;
     corm_result_t* r3 = NULL;
     if (corm_pool_acquire(pool, &db3) != CORM_OK ||
-        corm_raw(db3, "SELECT pg_backend_pid()", &r3) != CORM_OK || !r3 || r3->row_count != 1) {
+        corm_raw(db3, "SELECT pg_backend_pid()", &r3) != CORM_OK || !r3 ||
+        corm_result_row_count(r3) != 1) {
         fprintf(stderr, "PG active recovery acquire/query failed\n");
         corm_result_release(r3);
         if (db3) {
@@ -538,7 +542,7 @@ test_pg_tls(void)
         return 0;
     }
     corm_result_t* qres = NULL;
-    if (corm_raw(db, "SELECT 1", &qres) != CORM_OK || !qres || qres->row_count != 1) {
+    if (corm_raw(db, "SELECT 1", &qres) != CORM_OK || !qres || corm_result_row_count(qres) != 1) {
         corm_result_release(qres);
         corm_close(db);
         return 0;

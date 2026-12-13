@@ -18,7 +18,7 @@ _Static_assert(1, "sqlite3_schema has no symbols without CORM_HAVE_SQLITE3");
 #ifdef CORM_HAVE_SQLITE3
 
 size_t
-sqlite_escape(corm_t* db, char* dst, const char* src, size_t len)
+corm__sqlite_escape(corm_t* db, char* dst, const char* src, size_t len)
 {
     (void)db;
     if (!src) {
@@ -66,7 +66,10 @@ sqlite_prepare_mprintf(sqlite3* handle, char* sql, sqlite3_stmt** out_stmt)
 }
 
 corm_err_t
-sqlite_describe_table(corm_t* db, const char* table_name, corm_column_info_t** out, int* count)
+corm__sqlite_describe_table(corm_t*              db,
+                            const char*          table_name,
+                            corm_column_info_t** out,
+                            int*                 count)
 {
     if (!db || !db->conn || !table_name || !out || !count) {
         return CORM_ERR_NULL;
@@ -90,7 +93,7 @@ sqlite_describe_table(corm_t* db, const char* table_name, corm_column_info_t** o
     int step_rc;
     while ((step_rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         if (n >= cap) {
-            err = sqlite_grow_array((void**)out, &cap, sizeof(corm_column_info_t));
+            err = corm__sqlite_grow_array((void**)out, &cap, sizeof(corm_column_info_t));
             if (err != CORM_OK) {
                 goto fail;
             }
@@ -156,7 +159,10 @@ sqlite_populate_index_columns(sqlite3* handle, corm_index_info_t* infos, int n)
 }
 
 corm_err_t
-sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** out, int* count)
+corm__sqlite_describe_indexes(corm_t*             db,
+                              const char*         table_name,
+                              corm_index_info_t** out,
+                              int*                count)
 {
     if (!db || !db->conn || !table_name || !out || !count) {
         return CORM_ERR_NULL;
@@ -186,7 +192,7 @@ sqlite_describe_indexes(corm_t* db, const char* table_name, corm_index_info_t** 
     int step_rc;
     while ((step_rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         if (n >= cap) {
-            err = sqlite_grow_array((void**)out, &cap, sizeof(corm_index_info_t));
+            err = corm__sqlite_grow_array((void**)out, &cap, sizeof(corm_index_info_t));
             if (err != CORM_OK) {
                 goto fail;
             }
@@ -235,7 +241,7 @@ fail:
 }
 
 corm_err_t
-sqlite_create_index(
+corm__sqlite_create_index(
     corm_t* db, const char* table, const char* column, const char* name, unsigned int flags)
 {
     if (!db || !db->conn || !table || !column) {
@@ -273,13 +279,13 @@ sqlite_create_index(
         return sb_err;
     }
 
-    corm_err_t err = sqlite_exec(db, corm_strbuf_cstr(&sql), NULL, 0);
+    corm_err_t err = corm__sqlite_exec(db, corm_strbuf_cstr(&sql), NULL, 0);
     corm_strbuf_free(&sql);
     return err;
 }
 
 corm_err_t
-sqlite_drop_index(corm_t* db, const char* table, const char* name)
+corm__sqlite_drop_index(corm_t* db, const char* table, const char* name)
 {
     if (!db || !db->conn || !name) {
         return CORM_ERR_NULL;
@@ -298,7 +304,7 @@ sqlite_drop_index(corm_t* db, const char* table, const char* name)
         return sb_err;
     }
 
-    corm_err_t err = sqlite_exec(db, corm_strbuf_cstr(&sql), NULL, 0);
+    corm_err_t err = corm__sqlite_exec(db, corm_strbuf_cstr(&sql), NULL, 0);
     corm_strbuf_free(&sql);
     return err;
 }

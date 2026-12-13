@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,19 +106,19 @@ test_sqlite_insert_select(void)
     PASS();
 
     TEST("result has correct row count");
-    assert(res->row_count == 1);
+    assert(corm_result_row_count(res) == 1);
     PASS();
 
     TEST("result has correct column count");
-    assert(res->column_count == 3);
+    assert(corm_result_col_count(res) == 3);
     PASS();
 
     TEST("column names are correct");
-    if (res->column_names[0]) {
+    if (corm_result_col_name(res, 0)) {
         /* Names might be empty strings if not set — check what we got */
         PASS();
     } else {
-        FAIL("column_names[0] is NULL");
+        FAIL("corm_result_col_name(res, 0) is NULL");
     }
 
     TEST("corm_result_next iteration");
@@ -232,47 +232,47 @@ test_sqlite_types(void)
     err = corm_raw(db, "SELECT * FROM type_test ORDER BY id", &res);
     assert(err == CORM_OK);
     assert(res != NULL);
-    assert(res->row_count == 4);
+    assert(corm_result_row_count(res) == 4);
     PASS();
 
     /* Row 1: fully populated */
     TEST("Row 1 - column types inferred correctly");
     corm_result_reset(res);
     assert(corm_result_next(res) == true);
-    assert(res->column_types[0] == CORM_INT64); /* id */
-    assert(res->column_types[1] == CORM_INT64); /* ival */
+    assert(corm_result_col_type(res, 0) == CORM_INT64); /* id */
+    assert(corm_result_col_type(res, 1) == CORM_INT64); /* ival */
     PASS();
 
     TEST("Row 1 - INTEGER value correct");
-    corm_value_t* v = &res->rows[0][0];
+    corm_value_t* v = corm_result_value(res, 0, 0);
     assert(!v->is_null);
     assert(v->v.i == 1);
-    v = &res->rows[0][1];
+    v = corm_result_value(res, 0, 1);
     assert(!v->is_null);
     assert(v->v.i == 42);
     PASS();
 
     TEST("Row 1 - BOOL (stored as INTEGER 1)");
-    v = &res->rows[0][2];
+    v = corm_result_value(res, 0, 2);
     assert(!v->is_null);
     assert(v->v.i == 1);
     PASS();
 
     TEST("Row 1 - TEXT value");
-    v = &res->rows[0][3];
+    v = corm_result_value(res, 0, 3);
     assert(!v->is_null);
     assert(strcmp(v->v.s, "hello") == 0);
     PASS();
 
     TEST("Row 1 - BLOB value");
-    v = &res->rows[0][4];
+    v = corm_result_value(res, 0, 4);
     assert(!v->is_null);
     assert(v->v.blob.len == 4);
     assert(memcmp(v->v.blob.data, "\xde\xad\xbe\xef", 4) == 0);
     PASS();
 
     TEST("Row 1 - REAL value");
-    v = &res->rows[0][5];
+    v = corm_result_value(res, 0, 5);
     assert(!v->is_null);
     /* Use a tolerance check for float comparison */
     assert(v->v.f > 3.13 && v->v.f < 3.15);
@@ -281,27 +281,27 @@ test_sqlite_types(void)
     /* Row 2: NULL row */
     TEST("Row 2 - NULL INTEGER");
     assert(corm_result_next(res) == true);
-    v = &res->rows[1][1];
+    v = corm_result_value(res, 1, 1);
     assert(v->is_null);
     PASS();
 
     TEST("Row 2 - NULL TEXT");
-    v = &res->rows[1][3];
+    v = corm_result_value(res, 1, 3);
     assert(v->is_null);
     PASS();
 
     TEST("Row 2 - NULL BLOB");
-    v = &res->rows[1][4];
+    v = corm_result_value(res, 1, 4);
     assert(v->is_null);
     PASS();
 
     TEST("Row 2 - NULL REAL");
-    v = &res->rows[1][5];
+    v = corm_result_value(res, 1, 5);
     assert(v->is_null);
     PASS();
 
     TEST("Row 2 - BOOL (stored as INTEGER 0)");
-    v = &res->rows[1][2];
+    v = corm_result_value(res, 1, 2);
     assert(!v->is_null);
     assert(v->v.i == 0);
     PASS();
@@ -309,7 +309,7 @@ test_sqlite_types(void)
     /* Row 3: large 64-bit */
     TEST("Row 3 - large 64-bit integer (3000000000)");
     assert(corm_result_next(res) == true);
-    v = &res->rows[2][1];
+    v = corm_result_value(res, 2, 1);
     assert(!v->is_null);
     assert(v->v.i == 3000000000LL);
     PASS();
@@ -317,7 +317,7 @@ test_sqlite_types(void)
     /* Row 4: BLOB */
     TEST("Row 4 - BLOB data (6 bytes)");
     assert(corm_result_next(res) == true);
-    v = &res->rows[3][4];
+    v = corm_result_value(res, 3, 4);
     assert(!v->is_null);
     assert(v->v.blob.len == 6);
     unsigned char expected_blob[] = {0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6};
@@ -362,12 +362,13 @@ test_sqlite_row0_null_and_datetime_and_empty_blob(void)
 
     corm_result_t* res = NULL;
     assert(corm_raw(db, "SELECT id, iv, rv, bv, tv FROM ntest ORDER BY id", &res) == CORM_OK);
-    assert(res && res->row_count == 2);
-    assert(res->column_types[1] == CORM_INT64);
-    assert(res->column_types[2] == CORM_DOUBLE);
-    assert(res->column_types[3] == CORM_BLOB);
-    assert(res->column_types[4] == CORM_TEXT);
-    assert(corm_result_is_null(res, 0, 1) && res->rows[0][1].type == CORM_INT64);
+    assert(res && corm_result_row_count(res) == 2);
+    assert(corm_result_col_type(res, 1) == CORM_INT64);
+    assert(corm_result_col_type(res, 2) == CORM_DOUBLE);
+    assert(corm_result_col_type(res, 3) == CORM_BLOB);
+    assert(corm_result_col_type(res, 4) == CORM_TEXT);
+    corm_value_t* nv = corm_result_value(res, 0, 1);
+    assert(corm_result_is_null(res, 0, 1) && nv && nv->type == CORM_INT64);
     assert(corm_result_int(res, 1, 1) == 123456);
     assert(corm_result_double(res, 1, 2) > 7.49 && corm_result_double(res, 1, 2) < 7.51);
     corm_value_t* bv = corm_result_value(res, 1, 3);
@@ -395,10 +396,11 @@ test_sqlite_row0_null_and_datetime_and_empty_blob(void)
     assert(corm_exec_params(db, "INSERT INTO eblob (b) VALUES (?)", &eb, 1) == CORM_OK);
     corm_result_t* bres = NULL;
     assert(corm_raw(db, "SELECT b FROM eblob", &bres) == CORM_OK);
-    assert(bres && bres->row_count == 1);
-    assert(!bres->rows[0][0].is_null);
-    assert(bres->rows[0][0].type == CORM_BLOB);
-    assert(bres->rows[0][0].v.blob.len == 0);
+    assert(bres && corm_result_row_count(bres) == 1);
+    corm_value_t* bval = corm_result_value(bres, 0, 0);
+    assert(bval && !bval->is_null);
+    assert(bval->type == CORM_BLOB);
+    assert(bval->v.blob.len == 0);
     corm_result_release(bres);
 
     corm_close(db);
@@ -441,7 +443,7 @@ test_sqlite_multi_stmt_reset_uri_and_null_guards(void)
     assert(corm_exec(u1, "INSERT INTO shared_t VALUES (42)") == CORM_OK);
     corm_result_t* r = NULL;
     assert(corm_raw(u2, "SELECT x FROM shared_t", &r) == CORM_OK);
-    assert(r && r->row_count == 1 && corm_result_int(r, 0, 0) == 42);
+    assert(r && corm_result_row_count(r) == 1 && corm_result_int(r, 0, 0) == 42);
     corm_result_release(r);
     corm_close(u2);
     corm_close(u1);
@@ -573,7 +575,7 @@ test_sqlite_disabled_stmt_cache(void)
     cfg.stmt_cache_size = -1;
 
     corm_t* db = NULL;
-    assert(corm_open_with_config("sqlite3://:memory:", cfg, &db) == CORM_OK);
+    assert(corm_open_with_config("sqlite3://:memory:", &cfg, &db) == CORM_OK);
     assert(corm_exec(db, "CREATE TABLE no_cache(id INTEGER PRIMARY KEY, name TEXT)") == CORM_OK);
 
     corm_value_t ins[2] = {
@@ -585,7 +587,7 @@ test_sqlite_disabled_stmt_cache(void)
     corm_value_t   sel = {.type = CORM_INT, .v.i = 1};
     corm_result_t* res = NULL;
     assert(corm_raw_params(db, "SELECT name FROM no_cache WHERE id = ?", &sel, 1, &res) == CORM_OK);
-    assert(res && res->row_count == 1);
+    assert(res && corm_result_row_count(res) == 1);
     assert(strcmp(corm_result_string(res, 0, 0), "alpha") == 0);
     corm_result_release(res);
 

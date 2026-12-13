@@ -1,6 +1,6 @@
 /* fuzzers/fuzz_dialect.c — fuzz entry point for dialect helpers and JSON decoding */
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>

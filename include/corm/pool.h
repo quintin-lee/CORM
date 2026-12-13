@@ -2,18 +2,16 @@
  * @file pool.h
  * @brief Thread-safe connection pool lifecycle, acquire/release API, and pool statistics.
  */
-#ifndef CORM_PUBLIC_POOL_H
-#define CORM_PUBLIC_POOL_H
+#ifndef CORM_POOL_H
+#define CORM_POOL_H
+
+#include "corm/config.h"
+#include "corm/types.h"
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#include <stdatomic.h>
-#include <stdint.h>
-
-#include "config.h"
-#include "types.h"
 
 struct corm;
 struct corm_pool;
@@ -23,19 +21,22 @@ typedef struct corm_pool corm_pool_t;
 
 /** Pool statistics — lock-free snapshot for Prometheus / observability. */
 typedef struct corm_pool_stats {
-    int total;   /**< Total open connections (active + idle) */
-    int idle;    /**< Idle connections available for reuse */
-    int active;  /**< Connections currently in use */
-    int waiters; /**< Number of threads blocked waiting for a connection */
+    int      total;        /**< Total open connections (active + idle) */
+    int      idle;         /**< Idle connections available for reuse */
+    int      active;       /**< Connections currently in use */
+    int      waiters;      /**< Number of threads blocked waiting for a connection */
+    uint64_t _reserved[4]; /**< Reserved for 1.x ABI stability */
 } corm_pool_stats_t;
 
 /** Create a connection pool for the given DSN.
  *
  * @param dsn      Database DSN (e.g. "sqlite3://:memory:")
- * @param config   Pool configuration (max connections, timeouts, etc.)
+ * @param config   Pool configuration pointer (NULL = CORM_DEFAULT_CONFIG)
  * @param out_pool Receives the new pool handle
  * @return CORM_OK on success, or an error code */
-extern corm_err_t corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool);
+CORM_API corm_err_t corm_pool_create(const char*          dsn,
+                                     const corm_config_t* config,
+                                     corm_pool_t**        out_pool);
 
 /** Acquire a connection from the pool. Blocks up to config.timeout_ms.
  *
@@ -47,7 +48,7 @@ extern corm_err_t corm_pool_create(const char* dsn, corm_config_t config, corm_p
  * @param out_db Receives a borrowed corm_t pointer (do NOT call corm_close)
  * @return CORM_OK on success; CORM_ERR_TIMEOUT when no connection became
  *         available within timeout_ms; CORM_ERR_GENERIC during shutdown */
-extern corm_err_t corm_pool_acquire(corm_pool_t* pool, struct corm** out_db);
+CORM_API corm_err_t corm_pool_acquire(corm_pool_t* pool, struct corm** out_db);
 
 /** Acquire an idle connection WITHOUT opening a new one or blocking.
  *
@@ -64,20 +65,20 @@ extern corm_err_t corm_pool_acquire(corm_pool_t* pool, struct corm** out_db);
  * @return CORM_OK on success; CORM_ERR_NULL on NULL arguments;
  *         CORM_ERR_BUSY when no idle connection is available;
  *         CORM_ERR_GENERIC during shutdown */
-extern corm_err_t corm_pool_try_acquire(corm_pool_t* pool, struct corm** out_db);
+CORM_API corm_err_t corm_pool_try_acquire(corm_pool_t* pool, struct corm** out_db);
 
 /** Return a connection to the pool for reuse.
  *
  * @param pool Pool handle
  * @param db   Connection previously acquired via corm_pool_acquire() */
-extern corm_err_t corm_pool_release(corm_pool_t* pool, struct corm* db);
+CORM_API corm_err_t corm_pool_release(corm_pool_t* pool, struct corm* db);
 
 /** Get a snapshot of pool statistics — all reads are lock-free except
  * `idle` which is read under the pool mutex for consistency.
  *
  * @param pool      Pool handle
  * @param out_stats Receives the snapshot (never NULL) */
-extern void corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_stats);
+CORM_API void corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_stats);
 
 /** Destroy the pool and all idle connections.
  *
@@ -87,10 +88,9 @@ extern void corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_
  *
  * @param pool Pool handle (may be NULL, returns CORM_OK)
  * @return CORM_OK on success, CORM_ERR_BUSY if connections are checked out */
-extern corm_err_t corm_pool_destroy(corm_pool_t* pool);
+CORM_API corm_err_t corm_pool_destroy(corm_pool_t* pool);
 
-/* ── RAII Scope-Guard Macros ── */
-
+#if defined(__GNUC__) || defined(__clang__)
 /** RAII scope guard cleanup function for corm_pool_t pointers. */
 static inline void
 corm_auto_pool_cleanup(corm_pool_t** pp)
@@ -100,8 +100,6 @@ corm_auto_pool_cleanup(corm_pool_t** pp)
         *pp = NULL;
     }
 }
-
-#if defined(__GNUC__) || defined(__clang__)
 /** Automatic RAII cleanup macro for pool handles. */
 #define CORM_AUTO_POOL corm_pool_t* __attribute__((cleanup(corm_auto_pool_cleanup)))
 #endif
@@ -110,4 +108,4 @@ corm_auto_pool_cleanup(corm_pool_t** pp)
 }
 #endif
 
-#endif /* CORM_PUBLIC_POOL_H */
+#endif /* CORM_POOL_H */

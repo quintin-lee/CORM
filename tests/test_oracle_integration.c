@@ -3,7 +3,7 @@
  * Requires CORM_ORACLE_DSN (e.g. oracle://system:oracle@127.0.0.1:1521/FREEPDB1).
  * Skips cleanly with exit code 0 when CORM_ORACLE_DSN is unset.
  */
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "corm/expr.h"
 
 #include <assert.h>
@@ -89,7 +89,7 @@ test_crud_pagination_and_upsert(corm_t* db)
     corm_query_limit(q, 2);
     corm_result_t* res = NULL;
     assert(corm_find(q, &res) == CORM_OK);
-    assert(res != NULL && res->row_count == 2);
+    assert(res != NULL && corm_result_row_count(res) == 2);
     corm_result_release(res);
     corm_query_free(q);
 
@@ -141,7 +141,7 @@ test_tx_isolation_and_migrator(corm_t* db)
     corm_query_where_expr(q, corm_expr_eq(corm_expr_column("name"), corm_expr_text("rollback_me")));
     corm_result_t* res = NULL;
     assert(corm_find(q, &res) == CORM_OK);
-    assert(res != NULL && res->row_count == 0);
+    assert(res != NULL && corm_result_row_count(res) == 0);
     corm_result_release(res);
     corm_query_free(q);
 
@@ -188,7 +188,8 @@ ora_pool_worker_fn(void* arg)
             break;
         }
         corm_result_t* res = NULL;
-        if (corm_raw(conn, "SELECT 1 FROM DUAL", &res) != CORM_OK || !res || res->row_count != 1) {
+        if (corm_raw(conn, "SELECT 1 FROM DUAL", &res) != CORM_OK || !res ||
+            corm_result_row_count(res) != 1) {
             w->ok = 0;
         }
         corm_result_release(res);
@@ -207,7 +208,7 @@ test_pool_concurrency(const char* dsn)
     cfg.timeout_ms = 10000;
 
     corm_pool_t* pool = NULL;
-    assert(corm_pool_create(dsn, cfg, &pool) == CORM_OK && pool != NULL);
+    assert(corm_pool_create(dsn, &cfg, &pool) == CORM_OK && pool != NULL);
 
     pthread_t         th[4];
     ora_pool_worker_t args[4];
@@ -232,7 +233,7 @@ test_pool_disconnect_recovery(const char* dsn)
     cfg.timeout_ms = 10000;
 
     corm_pool_t* pool = NULL;
-    assert(corm_pool_create(dsn, cfg, &pool) == CORM_OK && pool != NULL);
+    assert(corm_pool_create(dsn, &cfg, &pool) == CORM_OK && pool != NULL);
 
     corm_t*        c1 = NULL;
     corm_result_t* r1 = NULL;
@@ -240,7 +241,7 @@ test_pool_disconnect_recovery(const char* dsn)
     assert(corm_raw(c1,
                     "SELECT sid, serial# FROM v$session WHERE sid = SYS_CONTEXT('USERENV', 'SID')",
                     &r1) == CORM_OK &&
-           r1 && r1->row_count == 1);
+           r1 && corm_result_row_count(r1) == 1);
     int64_t sid1 = corm_result_int(r1, 0, 0);
     int64_t ser1 = corm_result_int(r1, 0, 1);
     corm_result_release(r1);
@@ -265,7 +266,7 @@ test_pool_disconnect_recovery(const char* dsn)
     assert(corm_raw(c2,
                     "SELECT sid, serial# FROM v$session WHERE sid = SYS_CONTEXT('USERENV', 'SID')",
                     &r2) == CORM_OK &&
-           r2 && r2->row_count == 1);
+           r2 && corm_result_row_count(r2) == 1);
     int64_t sid2 = corm_result_int(r2, 0, 0);
     int64_t ser2 = corm_result_int(r2, 0, 1);
     corm_result_release(r2);

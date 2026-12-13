@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "internal/corm_internal.h"
 #include <string.h>
 
@@ -150,22 +150,31 @@ corm_migrator_create(corm_t* db, corm_migrator_t** out)
 }
 
 corm_err_t
-corm_migrator_add(corm_migrator_t* m, corm_migration_t migration)
+corm_migrator_add(corm_migrator_t* m, const corm_migration_t* migration)
 {
-    if (!m || !migration.name || !migration.up_sql) {
+    if (!m || !migration || !migration->name || !migration->up_sql) {
         return CORM_ERR_NULL;
+    }
+    if (migration->struct_size != 0 &&
+        migration->struct_size < offsetof(corm_migration_t, up_sql) + sizeof(const char*)) {
+        return CORM_ERR_MISMATCH;
     }
     if (m->count >= MAX_MIGRATIONS) {
         return CORM_ERR_BOUNDS;
     }
 
+    const char* down_sql =
+        (migration->struct_size == 0 || migration->struct_size >= sizeof(corm_migration_t))
+            ? migration->down_sql
+            : NULL;
     int idx = m->count;
-    m->migrations[idx].name = corm_strdup(migration.name);
-    m->migrations[idx].up_sql = corm_strdup(migration.up_sql);
-    m->migrations[idx].down_sql = migration.down_sql ? corm_strdup(migration.down_sql) : NULL;
+    m->migrations[idx].struct_size = sizeof(corm_migration_t);
+    m->migrations[idx].name = corm_strdup(migration->name);
+    m->migrations[idx].up_sql = corm_strdup(migration->up_sql);
+    m->migrations[idx].down_sql = down_sql ? corm_strdup(down_sql) : NULL;
 
     if (!m->migrations[idx].name || !m->migrations[idx].up_sql ||
-        (migration.down_sql && !m->migrations[idx].down_sql)) {
+        (down_sql && !m->migrations[idx].down_sql)) {
         corm_free((void*)m->migrations[idx].name);
         corm_free((void*)m->migrations[idx].up_sql);
         corm_free((void*)m->migrations[idx].down_sql);

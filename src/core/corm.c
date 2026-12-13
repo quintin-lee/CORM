@@ -2,7 +2,7 @@
  * @file corm.c
  * @brief Core handle lifecycle (open/close/ping), DSN routing, allocators, and raw SQL execution.
  */
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <ctype.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -208,11 +208,21 @@ corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_
 
 /* ── Core API ── */
 
+void
+corm_config_init(corm_config_t* cfg)
+{
+    if (!cfg) {
+        return;
+    }
+    corm_config_t def = CORM_DEFAULT_CONFIG;
+    *cfg = def;
+}
+
 corm_err_t
 corm_open(const char* dsn, corm_t** out)
 {
     corm_config_t config = CORM_DEFAULT_CONFIG;
-    return corm_open_with_config(dsn, config, out);
+    return corm_open_with_config(dsn, &config, out);
 }
 
 /* Serialize backend traffic on one handle: async workers and sync callers
@@ -458,7 +468,14 @@ static void
 corm_init_locked_backend_ops(corm_t* db)
 {
     db->backend_real = db->backend;
-    db->backend_ops = *db->backend;
+    memset(&db->backend_ops, 0, sizeof(db->backend_ops));
+    size_t copy_sz = db->backend->struct_size;
+    if (copy_sz == 0 || copy_sz > sizeof(db->backend_ops)) {
+        copy_sz = sizeof(db->backend_ops);
+    }
+    memcpy(&db->backend_ops, db->backend, copy_sz);
+    db->backend_ops.struct_size = sizeof(db->backend_ops);
+    db->backend_ops.abi_version = CORM_ABI_VERSION;
     db->backend_ops.exec = db->backend_real->exec ? corm_locked_exec : NULL;
     db->backend_ops.exec2 = db->backend_real->exec2 ? corm_locked_exec2 : NULL;
     db->backend_ops.query = db->backend_real->query ? corm_locked_query : NULL;
@@ -492,24 +509,47 @@ corm_init_locked_backend_ops(corm_t* db)
     db->backend = &db->backend_ops;
 }
 
-/* Populate a freshly calloc'd handle with its config, ABI tag, default
- * allocators and DSN fingerprint. Cannot fail. */
-static void
-corm_open_init_fields(corm_t* db, const char* dsn, corm_config_t config)
+/* Validate and bounded-copy caller config into dst (defaulting on NULL). */
+static corm_err_t
+corm_copy_config(const corm_config_t* src, corm_config_t* dst)
 {
-    db->config = config;
+    corm_config_t def = CORM_DEFAULT_CONFIG;
+    *dst = def;
+    if (!src) {
+        return CORM_OK;
+    }
+    if (src->struct_size < sizeof(size_t)) {
+        return CORM_ERR_MISMATCH;
+    }
+    size_t copy_sz = src->struct_size < sizeof(*dst) ? src->struct_size : sizeof(*dst);
+    memcpy(dst, src, copy_sz);
+    dst->struct_size = sizeof(*dst);
+    return CORM_OK;
+}
+
+/* Populate a freshly calloc'd handle with its config, ABI tag and DSN
+ * fingerprint. Cannot fail. */
+static void
+corm_open_init_fields(corm_t* db, const char* dsn, const corm_config_t* config)
+{
+    db->config = *config;
     db->abi_version = CORM_ABI_VERSION;
     db->last_err = CORM_OK;
-    corm_db_snapshot_allocators(db);
     corm_sha256_bytes(dsn, strlen(dsn), db->dsn_hash);
 }
 
 corm_err_t
-corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
+corm_open_with_config(const char* dsn, const corm_config_t* config, corm_t** out)
 {
     if (!dsn || !out) {
         corm_error_set_open_msg("NULL dsn or output pointer");
         return CORM_ERR_NULL;
+    }
+
+    corm_config_t local_cfg;
+    if (corm_copy_config(config, &local_cfg) != CORM_OK) {
+        corm_error_set_open_msg("Invalid config->struct_size (call corm_config_init)");
+        return CORM_ERR_MISMATCH;
     }
 
     corm_t*    db = NULL;
@@ -536,7 +576,7 @@ corm_open_with_config(const char* dsn, corm_config_t config, corm_t** out)
     pthread_mutexattr_destroy(&attr);
     lock_init = true;
 
-    corm_open_init_fields(db, dsn, config);
+    corm_open_init_fields(db, dsn, &local_cfg);
 
     err = corm_model_registry_init(&db->registry);
     if (err != CORM_OK) {
@@ -697,7 +737,7 @@ corm_ping(corm_t* db)
 }
 
 bool
-corm_backend_supports_interrupt(corm_t* db)
+corm_backend_supports_interrupt(const corm_t* db)
 {
     return db != NULL && db->backend != NULL && db->backend->interrupt != NULL;
 }
@@ -970,6 +1010,18 @@ corm_raw_params(
 
 /* ── Utility ── */
 
+const char*
+corm_version(void)
+{
+    return CORM_VERSION_STRING;
+}
+
+uint32_t
+corm_library_abi_version(void)
+{
+    return CORM_ABI_VERSION;
+}
+
 uint32_t
 corm_abi_version(const corm_t* db)
 {
@@ -977,46 +1029,15 @@ corm_abi_version(const corm_t* db)
 }
 
 corm_err_t
-corm_check_abi(const corm_t* db)
+corm_check_abi_version(const corm_t* db, uint32_t expected_abi)
 {
     if (!db) {
         return CORM_ERR_NULL;
     }
-    return db->abi_version == CORM_ABI_VERSION ? CORM_OK : CORM_ERR_MISMATCH;
-}
-
-/** Set custom memory allocator for a specific connection.
- *  Deprecated and not applied: values are stored but never read by any
- *  allocation path (see corm.h). If any function is NULL, the corresponding
- *  global default is stored. */
-void
-corm_set_connection_allocator(corm_t*         db,
-                              corm_malloc_fn  malloc_fn,
-                              corm_realloc_fn realloc_fn,
-                              corm_free_fn    free_fn,
-                              corm_strdup_fn  strdup_fn)
-{
-    if (!db) {
-        return;
+    if (expected_abi != CORM_ABI_VERSION || db->abi_version != CORM_ABI_VERSION) {
+        return CORM_ERR_MISMATCH;
     }
-    /* Snapshot first so NULL arguments keep the current global defaults,
-     * then override per-hook. Stores are atomic; the lock only keeps the
-     * four updates grouped against concurrent readers. */
-    pthread_mutex_lock(&db->backend_lock);
-    corm_db_snapshot_allocators(db);
-    if (malloc_fn) {
-        atomic_store_explicit(&db->malloc_fn, malloc_fn, memory_order_release);
-    }
-    if (realloc_fn) {
-        atomic_store_explicit(&db->realloc_fn, realloc_fn, memory_order_release);
-    }
-    if (free_fn) {
-        atomic_store_explicit(&db->free_fn, free_fn, memory_order_release);
-    }
-    if (strdup_fn) {
-        atomic_store_explicit(&db->strdup_fn, strdup_fn, memory_order_release);
-    }
-    pthread_mutex_unlock(&db->backend_lock);
+    return CORM_OK;
 }
 
 /* ── Backend initialization ── */

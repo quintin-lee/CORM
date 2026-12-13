@@ -15,7 +15,7 @@
  */
 
 #define _POSIX_C_SOURCE 200809L
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <assert.h>
 #include <inttypes.h>
 #include <pthread.h>
@@ -96,7 +96,7 @@ pgb_txn_worker(void* arg)
         corm_value_t   sel_param = {.type = CORM_TEXT, .v.s = code};
         corm_result_t* res = NULL;
         if (corm_raw_params(db, sel_sql, &sel_param, 1, &res) != CORM_OK || !res ||
-            res->row_count != 1 || corm_result_int(res, 0, 0) != w->worker_id ||
+            corm_result_row_count(res) != 1 || corm_result_int(res, 0, 0) != w->worker_id ||
             corm_result_int(res, 0, 1) != i) {
             fprintf(stderr,
                     "pgb worker %d select failed: %s\n",
@@ -144,7 +144,7 @@ run_pgb_pool_suite(const char* label, const char* dsn, const char* table_name, i
     cfg.stmt_cache_size = stmt_cache_size;
 
     corm_pool_t* pool = NULL;
-    corm_err_t   err = corm_pool_create(dsn, cfg, &pool);
+    corm_err_t   err = corm_pool_create(dsn, &cfg, &pool);
     if (err != CORM_OK || !pool) {
         fprintf(stderr, "%s: pool create failed (%s)\n", label, corm_err_string(err));
         return 0;
@@ -201,7 +201,7 @@ run_pgb_pool_suite(const char* label, const char* dsn, const char* table_name, i
     char cnt_sql[256];
     snprintf(cnt_sql, sizeof(cnt_sql), "SELECT COUNT(*) FROM %s", table_name);
     corm_result_t* res = NULL;
-    assert(corm_raw(verify, cnt_sql, &res) == CORM_OK && res && res->row_count == 1);
+    assert(corm_raw(verify, cnt_sql, &res) == CORM_OK && res && corm_result_row_count(res) == 1);
     int64_t row_cnt = corm_result_int(res, 0, 0);
     corm_result_release(res);
 

@@ -1,9 +1,9 @@
-#include "corm/corm_pub.h"
-#include "corm/arena.h"
-#include "corm/arena_query.h"
-#include "corm/arena_result.h"
-#include "corm/pool_alloc.h"
-#include "corm/slab.h"
+#include "corm/corm.h"
+#include "memory/arena.h"
+#include "memory/arena_query.h"
+#include "memory/arena_result.h"
+#include "memory/pool_alloc.h"
+#include "memory/slab.h"
 #include "corm/expr.h"
 #include <assert.h>
 #include <stdio.h>

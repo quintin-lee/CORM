@@ -2,10 +2,10 @@
  * @file pool.h
  * @brief Internal connection pool state, LRU idle/active lists, waiter condvar, and health thread.
  */
-#ifndef CORM_POOL_H
-#define CORM_POOL_H
+#ifndef CORM_POOL_INTERNAL_H
+#define CORM_POOL_INTERNAL_H
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -59,4 +59,4 @@ struct corm_pool {
     pthread_t    health_tid;
 };
 
-#endif
+#endif /* CORM_POOL_INTERNAL_H */

@@ -5,7 +5,22 @@
 #ifndef CORM_CACHE_INTERNAL_H
 #define CORM_CACHE_INTERNAL_H
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
+#include <pthread.h>
+
+/** Internal read-through & lock cache handle. */
+struct corm_cache {
+    const char*             name;
+    const corm_cache_ops_t* ops;
+    void*                   impl;
+    bool                    life_init;
+    bool                    closing;
+    int                     inflight;
+    pthread_mutex_t         life_mu;
+    pthread_cond_t          life_cond;
+    bool                    owns_ops;
+    corm_cache_ops_t        ops_copy;
+};
 
 /* ── Internal query cache hooks ── */
 void corm_cache_lifecycle_init(corm_cache_t* cache);

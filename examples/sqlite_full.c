@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -165,9 +165,9 @@ main(void)
         corm_raw(db, "SELECT * FROM users ORDER BY score DESC", &res);
         if (res) {
             corm_result_reset(res);
-            while (corm_result_next(res)) {
-                const char* name = corm_result_string(res, res->current_row, 1);
-                double      score = corm_result_double(res, res->current_row, 3);
+            for (int r = 0; corm_result_next(res); r++) {
+                const char* name = corm_result_string(res, r, 1);
+                double      score = corm_result_double(res, r, 3);
                 printf("   %-8s → %.1f\n", name ? name : "?", score);
             }
         }
@@ -202,10 +202,10 @@ main(void)
         corm_raw(db, "SELECT id, title, deleted_at FROM articles", &res);
         if (res) {
             corm_result_reset(res);
-            while (corm_result_next(res)) {
-                int         id = (int)corm_result_int(res, res->current_row, 0);
-                const char* title = corm_result_string(res, res->current_row, 1);
-                const char* del = corm_result_string(res, res->current_row, 2);
+            for (int r = 0; corm_result_next(res); r++) {
+                int         id = (int)corm_result_int(res, r, 0);
+                const char* title = corm_result_string(res, r, 1);
+                const char* del = corm_result_string(res, r, 2);
                 printf("   [%d] %s — deleted_at=%s\n",
                        id,
                        title ? title : "?",

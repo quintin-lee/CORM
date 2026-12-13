@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "corm/expr.h"
 #include <assert.h>
 #include <stdio.h>
@@ -24,6 +24,17 @@ static int tests_failed = 0;
 
 /* ── Helpers ── */
 
+static corm_field_t pred_fields[] = {
+    {.name = "id", .type = CORM_INT, .flags = CORM_FLAG_PRIMARY},
+};
+static corm_model_t pred_model = {
+    .table_name = "items",
+    .struct_size = sizeof(int),
+    .fields = pred_fields,
+    .field_count = 1,
+    .primary_key = &pred_fields[0],
+};
+
 /* Create a bare query on :memory: for SQL-generation tests.
  * Cleaned up via query_free + close. */
 static corm_t*
@@ -43,22 +54,28 @@ test_where_in(void)
     TEST("corm_query_where_in generates correct SQL");
     corm_t* db = open_test_db();
 
-    corm_query_t* q = corm_query_new(db, NULL);
+    corm_query_t* q = corm_query_new(db, &pred_model);
     corm_value_t  vals[3] = {
         {.type = CORM_INT, .v.i = 10},
         {.type = CORM_INT, .v.i = 20},
         {.type = CORM_INT, .v.i = 30},
     };
     corm_query_where_in(q, "age", vals, 3);
-    assert(strstr(corm_strbuf_cstr(&q->where), "age IN (?, ?, ?)") != NULL);
-    assert(q->param_count == 3);
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "age IN (?, ?, ?)") != NULL);
+    assert(corm_query_param_count(q) == 3);
 
     corm_value_t min_v = {.type = CORM_INT, .v.i = 1};
     corm_value_t max_v = {.type = CORM_INT, .v.i = 100};
     corm_query_where_between(q, "score", min_v, max_v);
-    assert(strstr(corm_strbuf_cstr(&q->where), "score BETWEEN ? AND ?") != NULL);
-    assert(q->param_count == 5);
+    corm_strbuf_clear(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "score BETWEEN ? AND ?") != NULL);
+    assert(corm_query_param_count(q) == 5);
 
+    corm_strbuf_free(&sql);
     corm_query_free(q);
     corm_close(db);
     PASS();
@@ -70,15 +87,19 @@ test_where_not_in(void)
     TEST("corm_query_where_not_in generates correct SQL");
     corm_t* db = open_test_db();
 
-    corm_query_t* q = corm_query_new(db, NULL);
+    corm_query_t* q = corm_query_new(db, &pred_model);
     corm_value_t  vals[2] = {
         {.type = CORM_INT, .v.i = 1},
         {.type = CORM_INT, .v.i = 2},
     };
     corm_query_where_not_in(q, "id", vals, 2);
-    assert(strstr(corm_strbuf_cstr(&q->where), "id NOT IN (?, ?)") != NULL);
-    assert(q->param_count == 2);
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "id NOT IN (?, ?)") != NULL);
+    assert(corm_query_param_count(q) == 2);
 
+    corm_strbuf_free(&sql);
     corm_query_free(q);
     corm_close(db);
     PASS();
@@ -90,7 +111,7 @@ test_or_where_in(void)
     TEST("corm_query_or_where_in uses OR conjunction");
     corm_t* db = open_test_db();
 
-    corm_query_t* q = corm_query_new(db, NULL);
+    corm_query_t* q = corm_query_new(db, &pred_model);
     corm_query_where(q, "active = ?");
     corm_query_bind(q, ((corm_value_t){.type = CORM_INT, .v.i = 1}));
 
@@ -100,11 +121,15 @@ test_or_where_in(void)
     };
     corm_query_or_where_in(q, "dept", vals, 2);
 
-    const char* sql = corm_strbuf_cstr(&q->where);
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_SQLITE) == CORM_OK);
+    const char* sql = corm_strbuf_cstr(&sb);
     assert(strstr(sql, "active = ?") != NULL);
     assert(strstr(sql, " OR dept IN (?, ?)") != NULL);
-    assert(q->param_count == 3);
+    assert(corm_query_param_count(q) == 3);
 
+    corm_strbuf_free(&sb);
     corm_query_free(q);
     corm_close(db);
     PASS();
@@ -116,7 +141,7 @@ test_or_where_not_in(void)
     TEST("corm_query_or_where_not_in uses OR + NOT IN");
     corm_t* db = open_test_db();
 
-    corm_query_t* q = corm_query_new(db, NULL);
+    corm_query_t* q = corm_query_new(db, &pred_model);
     corm_query_where(q, "status = ?");
     corm_query_bind(q, ((corm_value_t){.type = CORM_STRING, .v.s = "active"}));
 
@@ -126,10 +151,14 @@ test_or_where_not_in(void)
     };
     corm_query_or_where_not_in(q, "category", vals, 2);
 
-    const char* sql = corm_strbuf_cstr(&q->where);
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_SQLITE) == CORM_OK);
+    const char* sql = corm_strbuf_cstr(&sb);
     assert(strstr(sql, " OR category NOT IN (?, ?)") != NULL);
-    assert(q->param_count == 3);
+    assert(corm_query_param_count(q) == 3);
 
+    corm_strbuf_free(&sb);
     corm_query_free(q);
     corm_close(db);
     PASS();
@@ -141,15 +170,19 @@ test_or_where_null(void)
     TEST("corm_query_or_where_null uses OR IS NULL");
     corm_t* db = open_test_db();
 
-    corm_query_t* q = corm_query_new(db, NULL);
+    corm_query_t* q = corm_query_new(db, &pred_model);
     corm_query_where(q, "age > ?");
     corm_query_bind(q, ((corm_value_t){.type = CORM_INT, .v.i = 18}));
     corm_query_or_where_null(q, "nickname");
 
-    const char* sql = corm_strbuf_cstr(&q->where);
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_SQLITE) == CORM_OK);
+    const char* sql = corm_strbuf_cstr(&sb);
     assert(strstr(sql, "nickname IS NULL") != NULL);
     assert(strstr(sql, " OR ") != NULL);
 
+    corm_strbuf_free(&sb);
     corm_query_free(q);
     corm_close(db);
     PASS();
@@ -161,15 +194,19 @@ test_or_where_not_null(void)
     TEST("corm_query_or_where_not_null uses OR IS NOT NULL");
     corm_t* db = open_test_db();
 
-    corm_query_t* q = corm_query_new(db, NULL);
+    corm_query_t* q = corm_query_new(db, &pred_model);
     corm_query_where(q, "age < ?");
     corm_query_bind(q, ((corm_value_t){.type = CORM_INT, .v.i = 65}));
     corm_query_or_where_not_null(q, "retired_at");
 
-    const char* sql = corm_strbuf_cstr(&q->where);
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_SQLITE) == CORM_OK);
+    const char* sql = corm_strbuf_cstr(&sb);
     assert(strstr(sql, "retired_at IS NOT NULL") != NULL);
     assert(strstr(sql, " OR ") != NULL);
 
+    corm_strbuf_free(&sb);
     corm_query_free(q);
     corm_close(db);
     PASS();
@@ -181,7 +218,7 @@ test_or_where_between(void)
     TEST("corm_query_or_where_between uses OR BETWEEN");
     corm_t* db = open_test_db();
 
-    corm_query_t* q = corm_query_new(db, NULL);
+    corm_query_t* q = corm_query_new(db, &pred_model);
     corm_query_where(q, "name = ?");
     corm_query_bind(q, ((corm_value_t){.type = CORM_STRING, .v.s = "test"}));
 
@@ -189,10 +226,14 @@ test_or_where_between(void)
     corm_value_t hi = {.type = CORM_INT, .v.i = 20};
     corm_query_or_where_between(q, "score", lo, hi);
 
-    const char* sql = corm_strbuf_cstr(&q->where);
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_SQLITE) == CORM_OK);
+    const char* sql = corm_strbuf_cstr(&sb);
     assert(strstr(sql, " OR score BETWEEN ? AND ?") != NULL);
-    assert(q->param_count == 3);
+    assert(corm_query_param_count(q) == 3);
 
+    corm_strbuf_free(&sb);
     corm_query_free(q);
     corm_close(db);
     PASS();
@@ -204,15 +245,21 @@ test_or_where_first_clause(void)
     TEST("OR variant as first clause omits prefix");
     corm_t* db = open_test_db();
 
-    corm_query_t* q = corm_query_new(db, NULL);
+    corm_query_t* q = corm_query_new(db, &pred_model);
     corm_query_or_where_null(q, "deleted_at");
     /* First clause: no OR prefix, just "field IS NULL" */
-    assert(strcmp(corm_strbuf_cstr(&q->where), "deleted_at IS NULL") == 0);
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sb), "WHERE deleted_at IS NULL") != NULL);
 
     /* Second clause: adds OR */
     corm_query_or_where_null(q, "archived_at");
-    assert(strstr(corm_strbuf_cstr(&q->where), " OR archived_at IS NULL") != NULL);
+    corm_strbuf_clear(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sb), " OR archived_at IS NULL") != NULL);
 
+    corm_strbuf_free(&sb);
     corm_query_free(q);
     corm_close(db);
     PASS();
@@ -224,7 +271,7 @@ test_combined_and_or(void)
     TEST("AND + OR clauses compose correctly");
     corm_t* db = open_test_db();
 
-    corm_query_t* q = corm_query_new(db, NULL);
+    corm_query_t* q = corm_query_new(db, &pred_model);
     corm_query_where(q, "active = ?");
     corm_query_bind(q, ((corm_value_t){.type = CORM_INT, .v.i = 1}));
 
@@ -235,11 +282,15 @@ test_combined_and_or(void)
                              ((corm_value_t){.type = CORM_INT, .v.i = 50}),
                              ((corm_value_t){.type = CORM_INT, .v.i = 100}));
 
-    const char* sql = corm_strbuf_cstr(&q->where);
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_SQLITE) == CORM_OK);
+    const char* sql = corm_strbuf_cstr(&sb);
     assert(strstr(sql, "active = ?") != NULL);
     assert(strstr(sql, " OR deleted_at IS NULL") != NULL);
     assert(strstr(sql, " AND score BETWEEN ? AND ?") != NULL);
 
+    corm_strbuf_free(&sb);
     corm_query_free(q);
     corm_close(db);
     PASS();
@@ -251,11 +302,15 @@ test_not_in_empty(void)
     TEST("where_not_in with count=0 is no-op");
     corm_t* db = open_test_db();
 
-    corm_query_t* q = corm_query_new(db, NULL);
+    corm_query_t* q = corm_query_new(db, &pred_model);
     corm_query_where_not_in(q, "id", NULL, 0);
-    assert(corm_strbuf_cstr(&q->where)[0] == '\0');
-    assert(q->param_count == 0);
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sb), "WHERE") == NULL);
+    assert(corm_query_param_count(q) == 0);
 
+    corm_strbuf_free(&sb);
     corm_query_free(q);
     corm_close(db);
     PASS();
@@ -264,17 +319,20 @@ test_not_in_empty(void)
 static void
 test_null_helpers_invalid_identifier(void)
 {
-    TEST("IS NULL helpers reject invalid identifiers silently");
+    TEST("IS NULL helpers reject invalid identifiers with CORM_ERR_TYPE");
     corm_t* db = open_test_db();
 
-    corm_query_t* q = corm_query_new(db, NULL);
+    corm_query_t* q = corm_query_new(db, &pred_model);
     corm_query_where(q, "1 = 1");
 
     corm_query_or_where_null(q, "bad id");
     corm_query_or_where_not_null(q, "DROP TABLE users");
-    /* WHERE clause unchanged — no extra clauses appended */
-    assert(strcmp(corm_strbuf_cstr(&q->where), "1 = 1") == 0);
+    assert(corm_query_error(q) == CORM_ERR_TYPE);
+    corm_strbuf_t sb;
+    corm_strbuf_init(&sb);
+    assert(corm_build_sql(q, &sb, CORM_BACKEND_SQLITE) == CORM_ERR_TYPE);
 
+    corm_strbuf_free(&sb);
     corm_query_free(q);
     corm_close(db);
     PASS();
@@ -447,7 +505,13 @@ test_expr_ast_all_ops_clone_and_dialects(void)
     /* Null / empty guards */
     assert(corm_expr_column(NULL) == NULL);
     corm_expr_t* null_txt = corm_expr_text(NULL);
-    assert(null_txt != NULL && null_txt->data.lit.value.is_null);
+    assert(null_txt != NULL);
+    corm_strbuf_t null_sb;
+    corm_strbuf_init(&null_sb);
+    int null_pidx = 0;
+    assert(corm_expr_render(null_txt, &null_sb, CORM_BACKEND_SQLITE, &null_pidx) == CORM_OK);
+    assert(strcmp(corm_strbuf_cstr(&null_sb), "NULL") == 0);
+    corm_strbuf_free(&null_sb);
     corm_expr_free(null_txt);
     assert(corm_expr_in(NULL, NULL, 0) == NULL);
 
@@ -514,8 +578,7 @@ test_subquery_and_cte(void)
     corm_expr_t*  sub_expr = corm_expr_subquery(sub);
     assert(sub_expr != NULL);
     /* Build: dept_id IN (SELECT ...) via a raw binop node */
-    extern corm_expr_t* corm_expr_in_subquery(corm_expr_t * col, corm_expr_t * subq);
-    corm_expr_t*        bin = corm_expr_in_subquery(corm_expr_column("dept_id"), sub_expr);
+    corm_expr_t* bin = corm_expr_in_subquery(corm_expr_column("dept_id"), sub_expr);
     assert(bin != NULL);
     corm_query_where_expr(q, bin);
     corm_query_free(sub); /* caller may free subquery after snapshot */
@@ -636,8 +699,7 @@ test_subquery_and_cte(void)
     corm_expr_t* int_sub_expr = corm_expr_subquery(int_sub);
     corm_query_free(int_sub);
 
-    corm_query_t*       qi = corm_query_new(db, &sq_emp_model);
-    extern corm_expr_t* corm_expr_in_subquery(corm_expr_t * col, corm_expr_t * subq);
+    corm_query_t* qi = corm_query_new(db, &sq_emp_model);
     corm_query_where_expr(qi,
                           corm_expr_in_subquery(corm_expr_column("sq_emps.dept_id"), int_sub_expr));
 
@@ -682,16 +744,28 @@ test_subquery_and_cte(void)
     assert(strstr(corm_strbuf_cstr(&sql), ":2") != NULL);
     assert(strstr(corm_strbuf_cstr(&sql), ":3") != NULL);
 
-    /* Simulate pre-rendered dialect snapshots ($1 / :1) inside ctes[] */
-    corm_free(pg_q->ctes[0].sql);
-    corm_free(pg_q->ctes[1].sql);
-    pg_q->ctes[0].sql = corm_strdup("SELECT \"id\" FROM \"sq_depts\" WHERE id = $1");
-    pg_q->ctes[1].sql = corm_strdup("SELECT \"id\" FROM \"sq_depts\" WHERE id = $1");
+    /* Verify dialect snapshots containing $1 inside CTEs renumber to $1/$2/$3 */
+    corm_query_t* pg_q2 = corm_query_new(db, &sq_emp_model);
+    corm_query_t* pg_d1 = corm_query_new(db, &sq_dept_model);
+    corm_query_select(pg_d1, "id");
+    corm_query_where(pg_d1, "id = $1");
+    corm_query_bind(pg_d1, (corm_value_t){.type = CORM_INT, .v.i = 1});
+    corm_query_t* pg_d2 = corm_query_new(db, &sq_dept_model);
+    corm_query_select(pg_d2, "id");
+    corm_query_where(pg_d2, "id = $1");
+    corm_query_bind(pg_d2, (corm_value_t){.type = CORM_INT, .v.i = 2});
+    corm_query_with(pg_q2, "c1", pg_d1);
+    corm_query_with(pg_q2, "c2", pg_d2);
+    corm_query_where(pg_q2, "id > ?");
+    corm_query_bind(pg_q2, (corm_value_t){.type = CORM_INT, .v.i = 0});
     corm_strbuf_clear(&sql);
-    assert(corm_build_sql(pg_q, &sql, CORM_BACKEND_POSTGRES) == CORM_OK);
+    assert(corm_build_sql(pg_q2, &sql, CORM_BACKEND_POSTGRES) == CORM_OK);
     assert(strstr(corm_strbuf_cstr(&sql), "$1") != NULL);
     assert(strstr(corm_strbuf_cstr(&sql), "$2") != NULL);
     assert(strstr(corm_strbuf_cstr(&sql), "$3") != NULL);
+    corm_query_free(pg_d1);
+    corm_query_free(pg_d2);
+    corm_query_free(pg_q2);
 
     corm_strbuf_free(&sql);
     corm_query_free(pg_c1);

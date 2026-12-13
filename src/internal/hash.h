@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 
 #ifdef __cplusplus
 extern "C" {

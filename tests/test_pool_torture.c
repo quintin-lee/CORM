@@ -3,7 +3,7 @@
  * on a shared pool, checking for errors and deadlocks.
  */
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,6 +50,7 @@ main(void)
     pthread_t     threads[NUM_THREADS];
     thread_arg_t  thread_args[NUM_THREADS];
     corm_config_t config = {
+        .struct_size = sizeof(corm_config_t),
         .max_open_conns = POOL_SIZE,
         .max_idle_conns = POOL_SIZE,
         .conn_max_lifetime_ms = 0,
@@ -58,7 +59,7 @@ main(void)
     };
 
     /* Create a single shared pool (using SQLite in-memory as backend) */
-    corm_err_t err = corm_pool_create("sqlite3://:memory:", config, &shared_pool);
+    corm_err_t err = corm_pool_create("sqlite3://:memory:", &config, &shared_pool);
     if (err != CORM_OK) {
         fprintf(stderr, "Failed to create pool: %s\n", corm_err_string(err));
         return 1;

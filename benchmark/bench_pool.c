@@ -60,7 +60,7 @@ bench_run_pool(int iterations)
     config.max_idle_conns = 2;
 
     corm_pool_t* pool = NULL;
-    corm_pool_create("sqlite3://:memory:", config, &pool);
+    corm_pool_create("sqlite3://:memory:", &config, &pool);
 
     bench_seed_pool(pool);
     bench_pool_queries(pool, iterations, &t);

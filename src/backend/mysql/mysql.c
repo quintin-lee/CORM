@@ -673,6 +673,7 @@ mysql_interrupt(corm_t* db)
 }
 
 static corm_backend_t mysql_backend = {
+    CORM_BACKEND_HEADER,
     .name = "mysql",
     .type = CORM_BACKEND_MYSQL,
     .open = mysql_open,
@@ -711,6 +712,7 @@ corm_register_mysql_backend(void)
 #else  /* CORM_HAVE_MYSQL */
 
 static corm_backend_t mysql_stub_backend = {
+    CORM_BACKEND_HEADER,
     .name = "mysql (unavailable)",
     .type = CORM_BACKEND_MYSQL,
 };

@@ -5,7 +5,7 @@
 #ifndef CORM_UTIL_H
 #define CORM_UTIL_H
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 
 #include <errno.h>
 #include <limits.h>

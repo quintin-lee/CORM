@@ -301,7 +301,7 @@ test_async_sec23_hardening(void)
     assert(corm_cache_memory_open(&cache) == CORM_OK);
     corm_cache_config_t ccfg = CORM_CACHE_DEFAULT_CONFIG;
     ccfg.key_prefix = "sec23";
-    assert(corm_attach_cache(db, cache, ccfg) == CORM_OK);
+    assert(corm_attach_cache(db, cache, &ccfg) == CORM_OK);
 
     q = corm_query_new(db, &test_user_model);
     corm_query_op(q, CORM_OP_SELECT);
@@ -396,6 +396,7 @@ test_async_prod25_clone_fields_and_structured(void)
     printf("test_async_prod25_clone_fields_and_structured\n");
 
     corm_backend_t mock_be = {
+        CORM_BACKEND_HEADER,
         .name = "p25_async_doc",
         .type = CORM_BACKEND_MONGODB,
         .find_query = p25_async_mock_find,
@@ -415,10 +416,10 @@ test_async_prod25_clone_fields_and_structured(void)
 
     corm_future_wait(f);
     assert(corm_future_get_error(f) == CORM_OK);
-    const corm_result_t* res = corm_future_get_result(f);
-    assert(res && res->row_count == 1 &&
-           strcmp(corm_result_string((corm_result_t*)res, 0, 0), "structured_ok") == 0);
-    corm_result_release((corm_result_t*)res);
+    corm_result_t* res = corm_future_get_result(f);
+    assert(res && corm_result_row_count(res) == 1 &&
+           strcmp(corm_result_string(res, 0, 0), "structured_ok") == 0);
+    corm_result_release(res);
     corm_future_free(f);
 
     /* Query with build_err propagates cleanly */

@@ -2,7 +2,7 @@
 /* Requires CORM_WITH_MYSQL=ON and a running MySQL server on localhost:3306 */
 
 #define _POSIX_C_SOURCE 200809L
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -83,11 +83,11 @@ test_mysql_simple_query(void)
 
     corm_result_t* res = NULL;
     err = corm_raw(db, "SELECT id, name FROM test_integ ORDER BY id DESC LIMIT 1", &res);
-    if (err != CORM_OK || !res || res->row_count == 0) {
+    if (err != CORM_OK || !res || corm_result_row_count(res) == 0) {
         fprintf(stderr,
                 "MySQL SELECT failed or no rows: err=%s, rows=%d\n",
                 corm_err_string(err),
-                res ? res->row_count : 0);
+                res ? corm_result_row_count(res) : 0);
         corm_result_release(res);
         corm_close(db);
         return 0;
@@ -111,7 +111,7 @@ test_mysql_simple_query(void)
     corm_value_t   dt_param = {.type = CORM_DATETIME, .is_null = false, .v.i = 1700000000LL};
     corm_result_t* dt_res = NULL;
     err = corm_raw_params(db, "SELECT ? AS ts_col", &dt_param, 1, &dt_res);
-    if (err != CORM_OK || !dt_res || dt_res->row_count != 1 ||
+    if (err != CORM_OK || !dt_res || corm_result_row_count(dt_res) != 1 ||
         corm_result_int(dt_res, 0, 0) != 1700000000LL) {
         fprintf(stderr, "MySQL DATETIME parameterized query failed: %s\n", corm_err_string(err));
         corm_result_release(dt_res);
@@ -151,7 +151,7 @@ test_mysql_simple_query(void)
                         &(corm_value_t){.type = CORM_INT, .v.i = 0},
                         1,
                         &tres) != CORM_OK ||
-        !tres || tres->row_count != 1) {
+        !tres || corm_result_row_count(tres) != 1) {
         fprintf(stderr, "MySQL SELECT test_types_prod06 failed\n");
         corm_result_release(tres);
         corm_close(db);
@@ -172,8 +172,8 @@ test_mysql_simple_query(void)
 
     corm_result_t* agg_res = NULL;
     if (corm_raw(db, "SELECT SUM(amt), AVG(amt) FROM test_types_prod06", &agg_res) != CORM_OK ||
-        !agg_res || agg_res->row_count != 1 || corm_result_double(agg_res, 0, 0) < 100.0 ||
-        corm_result_double(agg_res, 0, 1) < 100.0) {
+        !agg_res || corm_result_row_count(agg_res) != 1 ||
+        corm_result_double(agg_res, 0, 0) < 100.0 || corm_result_double(agg_res, 0, 1) < 100.0) {
         fprintf(stderr, "MySQL DECIMAL SUM/AVG failed\n");
         corm_result_release(agg_res);
         corm_close(db);
@@ -223,7 +223,7 @@ test_mysql_simple_query(void)
                           &id_p,
                           1,
                           &lres);
-    if (err != CORM_OK || !lres || lres->row_count != 1) {
+    if (err != CORM_OK || !lres || corm_result_row_count(lres) != 1) {
         fprintf(stderr, "MySQL SELECT test_large failed: %s\n", corm_err_string(err));
         corm_result_release(lres);
         corm_close(db);
@@ -249,7 +249,7 @@ test_mysql_simple_query(void)
                           &id_p,
                           1,
                           &lres2);
-    if (err != CORM_OK || !lres2 || lres2->row_count != 1) {
+    if (err != CORM_OK || !lres2 || corm_result_row_count(lres2) != 1) {
         fprintf(stderr, "MySQL cached SELECT test_large failed: %s\n", corm_err_string(err));
         corm_result_release(lres2);
         corm_close(db);
@@ -290,7 +290,7 @@ test_mysql_simple_query(void)
     }
     corm_result_t* after_res = NULL;
     if (corm_raw(db, "SELECT 2 AS n", &after_res) != CORM_OK || !after_res ||
-        after_res->row_count != 1 || corm_result_int(after_res, 0, 0) != 2) {
+        corm_result_row_count(after_res) != 1 || corm_result_int(after_res, 0, 0) != 2) {
         fprintf(stderr, "MySQL post-exec query failed (possible Commands out of sync)\n");
         corm_result_release(after_res);
         corm_close(db);
@@ -421,7 +421,7 @@ mysql_pool_worker(void* arg)
                             ins,
                             2,
                             &res) != CORM_OK ||
-            !res || res->row_count != 1) {
+            !res || corm_result_row_count(res) != 1) {
             atomic_fetch_add(w->failures, 1);
         }
         corm_result_release(res);
@@ -454,7 +454,7 @@ test_mysql_pool_concurrency_and_observability(void)
     cfg.timeout_ms = 5000;
 
     corm_pool_t* pool = NULL;
-    if (corm_pool_create(dsn, cfg, &pool) != CORM_OK || !pool) {
+    if (corm_pool_create(dsn, &cfg, &pool) != CORM_OK || !pool) {
         fprintf(stderr, "MySQL pool create failed\n");
         return 0;
     }
@@ -528,7 +528,8 @@ test_mysql_pool_concurrency_and_observability(void)
     int            ok = 0;
     if (corm_pool_acquire(pool, &chk) == CORM_OK &&
         corm_raw(chk, "SELECT COUNT(*) FROM test_mysql_stress", &cnt_res) == CORM_OK && cnt_res &&
-        cnt_res->row_count == 1 && corm_result_int(cnt_res, 0, 0) == N_THREADS * N_ITERS) {
+        corm_result_row_count(cnt_res) == 1 &&
+        corm_result_int(cnt_res, 0, 0) == N_THREADS * N_ITERS) {
         ok = 1;
         printf("MySQL pool concurrency & observability passed (%d rows, info=%d, err=%d)\n",
                N_THREADS * N_ITERS,
@@ -573,7 +574,7 @@ test_mysql_fault_recovery(void)
     cfg.timeout_ms = 5000;
 
     corm_pool_t* pool = NULL;
-    if (corm_pool_create(dsn, cfg, &pool) != CORM_OK || !pool) {
+    if (corm_pool_create(dsn, &cfg, &pool) != CORM_OK || !pool) {
         return 0;
     }
 
@@ -581,7 +582,8 @@ test_mysql_fault_recovery(void)
     corm_t*        db1 = NULL;
     corm_result_t* r1 = NULL;
     if (corm_pool_acquire(pool, &db1) != CORM_OK ||
-        corm_raw(db1, "SELECT CONNECTION_ID()", &r1) != CORM_OK || !r1 || r1->row_count != 1) {
+        corm_raw(db1, "SELECT CONNECTION_ID()", &r1) != CORM_OK || !r1 ||
+        corm_result_row_count(r1) != 1) {
         corm_result_release(r1);
         if (db1) {
             corm_pool_release(pool, db1);
@@ -602,7 +604,8 @@ test_mysql_fault_recovery(void)
     corm_t*        db2 = NULL;
     corm_result_t* r2 = NULL;
     if (corm_pool_acquire(pool, &db2) != CORM_OK ||
-        corm_raw(db2, "SELECT CONNECTION_ID()", &r2) != CORM_OK || !r2 || r2->row_count != 1) {
+        corm_raw(db2, "SELECT CONNECTION_ID()", &r2) != CORM_OK || !r2 ||
+        corm_result_row_count(r2) != 1) {
         fprintf(stderr, "MySQL idle recovery acquire/query failed\n");
         corm_result_release(r2);
         if (db2) {
@@ -642,7 +645,8 @@ test_mysql_fault_recovery(void)
     corm_t*        db3 = NULL;
     corm_result_t* r3 = NULL;
     if (corm_pool_acquire(pool, &db3) != CORM_OK ||
-        corm_raw(db3, "SELECT CONNECTION_ID()", &r3) != CORM_OK || !r3 || r3->row_count != 1) {
+        corm_raw(db3, "SELECT CONNECTION_ID()", &r3) != CORM_OK || !r3 ||
+        corm_result_row_count(r3) != 1) {
         fprintf(stderr, "MySQL active recovery acquire/query failed\n");
         corm_result_release(r3);
         if (db3) {
@@ -685,7 +689,7 @@ test_mysql_tls(void)
     }
     corm_result_t* sres = NULL;
     if (corm_raw(db, "SHOW STATUS LIKE 'Ssl_cipher'", &sres) != CORM_OK || !sres ||
-        sres->row_count != 1) {
+        corm_result_row_count(sres) != 1) {
         fprintf(stderr, "MySQL SHOW STATUS Ssl_cipher failed\n");
         corm_result_release(sres);
         corm_close(db);
@@ -702,7 +706,7 @@ test_mysql_tls(void)
     corm_result_release(sres);
 
     corm_result_t* qres = NULL;
-    if (corm_raw(db, "SELECT 1", &qres) != CORM_OK || !qres || qres->row_count != 1) {
+    if (corm_raw(db, "SELECT 1", &qres) != CORM_OK || !qres || corm_result_row_count(qres) != 1) {
         corm_result_release(qres);
         corm_close(db);
         return 0;
@@ -819,7 +823,7 @@ test_mysql_kill_query(void)
      * MYSQL_OPT_READ_TIMEOUT, and a 5 s cap would race the query itself. */
     cfg.timeout_ms = 30000;
     corm_pool_t* pool = NULL;
-    if (corm_pool_create(dsn_buf, cfg, &pool) != CORM_OK || !pool) {
+    if (corm_pool_create(dsn_buf, &cfg, &pool) != CORM_OK || !pool) {
         fprintf(stderr, "MySQL KILL QUERY pool create failed\n");
         return 0;
     }
@@ -872,7 +876,8 @@ test_mysql_kill_query(void)
      * stays usable for subsequent queries. */
     {
         corm_result_t* alive = NULL;
-        if (corm_raw(conn_a, "SELECT 1", &alive) != CORM_OK || !alive || alive->row_count != 1) {
+        if (corm_raw(conn_a, "SELECT 1", &alive) != CORM_OK || !alive ||
+            corm_result_row_count(alive) != 1) {
             fprintf(stderr,
                     "MySQL KILL QUERY left conn_a unusable: %s\n",
                     corm_get_error(conn_a)->message);
@@ -906,7 +911,7 @@ test_mysql_kill_query(void)
      * MYSQL_OPT_READ_TIMEOUT, and a 5 s cap would race the query itself. */
     cfg1.timeout_ms = 30000;
     corm_pool_t* pool1 = NULL;
-    if (corm_pool_create(dsn_buf, cfg1, &pool1) != CORM_OK || !pool1) {
+    if (corm_pool_create(dsn_buf, &cfg1, &pool1) != CORM_OK || !pool1) {
         fprintf(stderr, "MySQL KILL QUERY single-conn pool create failed\n");
         return 0;
     }

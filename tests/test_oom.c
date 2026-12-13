@@ -11,7 +11,7 @@
 #include "../src/cache/cache_internal.h"
 #include "../src/internal/corm_internal.h"
 #include "corm/cache.h"
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "corm/expr.h"
 #include "corm/future.h"
 #include "corm/pool.h"
@@ -335,12 +335,13 @@ scenario_pool(void* ctx)
 {
     (void)ctx;
     corm_config_t cfg = {
+        .struct_size = sizeof(corm_config_t),
         .max_open_conns = 2,
         .max_idle_conns = 1,
         .timeout_ms = 5000,
     };
     corm_pool_t* pool = NULL;
-    if (corm_pool_create("sqlite3://:memory:", cfg, &pool) != CORM_OK || !pool) {
+    if (corm_pool_create("sqlite3://:memory:", &cfg, &pool) != CORM_OK || !pool) {
         return;
     }
     corm_t* conn = NULL;
@@ -365,7 +366,7 @@ scenario_migrator(void* ctx)
         .up_sql = "CREATE TABLE IF NOT EXISTS oom_mig (id INTEGER PRIMARY KEY, v TEXT)",
         .down_sql = "DROP TABLE IF EXISTS oom_mig",
     };
-    if (corm_migrator_add(m, mig) == CORM_OK) {
+    if (corm_migrator_add(m, &mig) == CORM_OK) {
         (void)corm_migrator_up(m, 0);
         (void)corm_migrator_down(m, 1);
     }

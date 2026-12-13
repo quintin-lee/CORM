@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../src/internal/corm_internal.h"
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <assert.h>
 #include <limits.h>
 #include <pthread.h>
@@ -132,6 +132,8 @@ failing_ping(void* impl)
 }
 
 static const corm_cache_ops_t g_failing_ops = {
+    .struct_size = sizeof(corm_cache_ops_t),
+    .abi_version = CORM_ABI_VERSION,
     .get = failing_get,
     .set = failing_set,
     .del = failing_del,
@@ -149,9 +151,12 @@ test_query_caching_and_invalidation(void)
 
     corm_cache_t* cache = NULL;
     assert(corm_cache_memory_open(&cache) == CORM_OK);
-    corm_cache_config_t cfg = {
-        .default_ttl_ms = 5000, .lock_ttl_ms = 5000, .key_prefix = "utest", .fail_open = true};
-    assert(corm_attach_cache(db, cache, cfg) == CORM_OK);
+    corm_cache_config_t cfg = {.struct_size = sizeof(corm_cache_config_t),
+                               .default_ttl_ms = 5000,
+                               .lock_ttl_ms = 5000,
+                               .key_prefix = "utest",
+                               .fail_open = true};
+    assert(corm_attach_cache(db, cache, &cfg) == CORM_OK);
 
     cache_user_t u1 = {.name = "Alice", .score = 9.25, .active = true};
     assert(corm_create_one(db, &cu_model, &u1, NULL) == CORM_OK);
@@ -242,21 +247,23 @@ test_query_caching_and_invalidation(void)
     corm_query_free(q);
 
     /* fail_open=true falls back on cache failure; fail_open=false surfaces error */
-    corm_cache_t bad_cache = {.name = "failing", .ops = &g_failing_ops, .impl = &cfg};
-    assert(corm_attach_cache(db, &bad_cache, cfg) == CORM_OK);
+    corm_cache_t* bad_cache = NULL;
+    assert(corm_cache_custom_open("failing", &g_failing_ops, &cfg, &bad_cache) == CORM_OK);
+    assert(corm_attach_cache(db, bad_cache, &cfg) == CORM_OK);
     q = corm_query_new(db, &cu_model);
     res = NULL;
     assert(corm_find(q, &res) == CORM_OK);
-    assert(res->row_count == 3);
+    assert(corm_result_row_count(res) == 3);
     corm_result_release(res);
 
     cfg.fail_open = false;
-    assert(corm_attach_cache(db, &bad_cache, cfg) == CORM_OK);
+    assert(corm_attach_cache(db, bad_cache, &cfg) == CORM_OK);
     res = NULL;
     assert(corm_find(q, &res) == CORM_ERR_CONN);
     corm_query_free(q);
 
     corm_detach_cache(db);
+    corm_cache_close(bad_cache);
     corm_cache_close(cache);
     corm_close(db);
     printf("  TEST: query read-through cache, O(1) invalidation, tx, fail_open ... PASS\n");
@@ -409,7 +416,7 @@ sec43_worker(void* arg)
             corm_detach_cache(ctx->db);
             corm_cache_config_t cfg = CORM_CACHE_DEFAULT_CONFIG;
             cfg.key_prefix = "sec43";
-            corm_attach_cache(ctx->db, ctx->cache, cfg);
+            corm_attach_cache(ctx->db, ctx->cache, &cfg);
         }
     }
     return NULL;
@@ -448,7 +455,7 @@ test_cache_sec43_concurrency(void)
     assert(corm_cache_memory_open(&cache) == CORM_OK);
     corm_cache_config_t cfg = CORM_CACHE_DEFAULT_CONFIG;
     cfg.key_prefix = "sec43";
-    assert(corm_attach_cache(db, cache, cfg) == CORM_OK);
+    assert(corm_attach_cache(db, cache, &cfg) == CORM_OK);
 
     /* Concurrent writes & reads during an active transaction + attach/detach */
     assert(corm_begin(db) == CORM_OK);
@@ -479,13 +486,13 @@ test_sec52_mem_incr_bounds(void)
     /* INT64_MAX overflow must return CORM_ERR_BOUNDS without UB */
     assert(corm_cache_set(cache, "max_ctr", "9223372036854775807", 19, 0) == CORM_OK);
     int64_t val = 0;
-    assert(cache->ops->incr(cache->impl, "max_ctr", &val) == CORM_ERR_BOUNDS);
+    assert(corm_cache_incr(cache, "max_ctr", &val) == CORM_ERR_BOUNDS);
 
     /* Small byte cap: updating "b" from "9" (1B) to "10" (2B) must evict "a" (5B) */
     corm_cache_memory_set_limits(cache, 16, 6);
     assert(corm_cache_set(cache, "a", "12345", 5, 0) == CORM_OK);
     assert(corm_cache_set(cache, "b", "9", 1, 0) == CORM_OK);
-    assert(cache->ops->incr(cache->impl, "b", &val) == CORM_OK);
+    assert(corm_cache_incr(cache, "b", &val) == CORM_OK);
     assert(val == 10);
 
     void*  v = NULL;
@@ -498,11 +505,11 @@ test_sec52_mem_incr_bounds(void)
     /* New key increment exceeding max_bytes fails closed without underflow */
     corm_cache_memory_set_limits(cache, 16, 2);
     assert(corm_cache_set(cache, "c", "99", 2, 0) == CORM_OK);
-    assert(cache->ops->incr(cache->impl, "c", &val) == CORM_ERR_BOUNDS);
+    assert(corm_cache_incr(cache, "c", &val) == CORM_ERR_BOUNDS);
 
     /* Value size > max_bytes on fresh key fails closed */
     corm_cache_memory_set_limits(cache, 16, 0);
-    assert(cache->ops->incr(cache->impl, "d", &val) == CORM_ERR_BOUNDS);
+    assert(corm_cache_incr(cache, "d", &val) == CORM_ERR_BOUNDS);
 
     corm_cache_close(cache);
     printf("PASS\n");
@@ -551,19 +558,19 @@ test_sec72_prefix_and_lock_token_hardening(void)
     long_pfx[sizeof(long_pfx) - 1] = '\0';
     corm_cache_config_t bad_len_cfg = CORM_CACHE_DEFAULT_CONFIG;
     bad_len_cfg.key_prefix = long_pfx;
-    assert(corm_attach_cache(db, cache, bad_len_cfg) == CORM_ERR_BOUNDS);
+    assert(corm_attach_cache(db, cache, &bad_len_cfg) == CORM_ERR_BOUNDS);
 
     /* Reject delimiter/control chars in prefix */
     corm_cache_config_t bad_char_cfg = CORM_CACHE_DEFAULT_CONFIG;
     bad_char_cfg.key_prefix = "app:ver:users";
-    assert(corm_attach_cache(db, cache, bad_char_cfg) == CORM_ERR_TYPE);
+    assert(corm_attach_cache(db, cache, &bad_char_cfg) == CORM_ERR_TYPE);
     bad_char_cfg.key_prefix = "app prefix\n";
-    assert(corm_attach_cache(db, cache, bad_char_cfg) == CORM_ERR_TYPE);
+    assert(corm_attach_cache(db, cache, &bad_char_cfg) == CORM_ERR_TYPE);
 
     /* Valid prefix works */
     corm_cache_config_t ok_cfg = CORM_CACHE_DEFAULT_CONFIG;
     ok_cfg.key_prefix = "svc_v1.prod-2";
-    assert(corm_attach_cache(db, cache, ok_cfg) == CORM_OK);
+    assert(corm_attach_cache(db, cache, &ok_cfg) == CORM_OK);
 
     /* Lock release/renew with wrong token (same length & different length) must fail */
     corm_lock_token_t tok = {0};
@@ -613,7 +620,7 @@ test_prod14_cache_toctou_and_tx_guard(void)
     assert(corm_cache_memory_open(&cache) == CORM_OK);
     corm_cache_config_t cfg = CORM_CACHE_DEFAULT_CONFIG;
     cfg.key_prefix = "p14";
-    assert(corm_attach_cache(db, cache, cfg) == CORM_OK);
+    assert(corm_attach_cache(db, cache, &cfg) == CORM_OK);
 
     corm_query_t* q = corm_query_new(db, &m);
     q->op = CORM_OP_SELECT;
@@ -715,6 +722,8 @@ fail_close(void* impl)
 }
 
 static const corm_cache_ops_t g_fail_cache_ops = {
+    .struct_size = sizeof(corm_cache_ops_t),
+    .abi_version = CORM_ABI_VERSION,
     .get = fail_get,
     .set = fail_set,
     .del = fail_del,
@@ -760,7 +769,7 @@ test_prod15_isolation_lru_ver_and_fail_closed(void)
     corm_cache_memory_set_limits(cache, 4, 1024 * 1024);
     corm_cache_config_t cfg = CORM_CACHE_DEFAULT_CONFIG;
     cfg.key_prefix = "p15";
-    assert(corm_attach_cache(db1, cache, cfg) == CORM_OK);
+    assert(corm_attach_cache(db1, cache, &cfg) == CORM_OK);
 
     /* Subquery WHERE must NOT cache */
     corm_query_t* q_sub = corm_query_new(db1, &um);
@@ -795,7 +804,7 @@ test_prod15_isolation_lru_ver_and_fail_closed(void)
     assert(corm_exec(db2, "CREATE TABLE p15_u (id INTEGER PRIMARY KEY, name TEXT)") == CORM_OK);
     assert(corm_exec(db2, "INSERT INTO p15_u VALUES (1, 'Bob')") == CORM_OK);
     assert(corm_register_model(db2, &um) == CORM_OK);
-    assert(corm_attach_cache(db2, cache, cfg) == CORM_OK);
+    assert(corm_attach_cache(db2, cache, &cfg) == CORM_OK);
 
     corm_query_t* q1 = corm_query_new(db1, &um);
     corm_query_t* q2 = corm_query_new(db2, &um);
@@ -828,12 +837,9 @@ test_prod15_isolation_lru_ver_and_fail_closed(void)
     corm_free(vdata);
 
     /* 4. !fail_open invalidation errors propagate on write and tx commit */
-    corm_cache_t* fail_cache = (corm_cache_t*)corm_calloc(1, sizeof(corm_cache_t));
-    assert(fail_cache != NULL);
-    fail_cache->name = "failing";
-    fail_cache->ops = &g_fail_cache_ops;
-    fail_cache->impl = (void*)0x1;
-    corm_cache_lifecycle_init(fail_cache);
+    corm_cache_t* fail_cache = NULL;
+    assert(corm_cache_custom_open("failing", &g_fail_cache_ops, (void*)0x1, &fail_cache) ==
+           CORM_OK);
 
     corm_t* dbf = NULL;
     assert(corm_open("sqlite3://:memory:", &dbf) == CORM_OK);
@@ -842,7 +848,7 @@ test_prod15_isolation_lru_ver_and_fail_closed(void)
     corm_cache_config_t strict_cfg = CORM_CACHE_DEFAULT_CONFIG;
     strict_cfg.fail_open = false;
     strict_cfg.key_prefix = "p15f";
-    assert(corm_attach_cache(dbf, fail_cache, strict_cfg) == CORM_OK);
+    assert(corm_attach_cache(dbf, fail_cache, &strict_cfg) == CORM_OK);
 
     p15_u_t rec = {.id = 1, .name = "FailTest"};
     assert(corm_create_one(dbf, &um, &rec, NULL) == CORM_ERR_BACKEND);
@@ -952,12 +958,16 @@ test_prod17_redis_circuit_breaker_backoff(void)
 }
 
 static corm_err_t
-ambiguous_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
+ambiguous_lock_acquire(
+    void* impl, const char* key, const char* token, int64_t ttl_ms, uint64_t* out_fence)
 {
     (void)impl;
     (void)key;
     (void)token;
     (void)ttl_ms;
+    if (out_fence) {
+        *out_fence = 0;
+    }
     return CORM_ERR_TIMEOUT;
 }
 
@@ -971,6 +981,8 @@ ambiguous_lock_release(void* impl, const char* key, const char* token)
 }
 
 static const corm_cache_ops_t g_ambiguous_lock_ops = {
+    .struct_size = sizeof(corm_cache_ops_t),
+    .abi_version = CORM_ABI_VERSION,
     .lock_acquire = ambiguous_lock_acquire,
     .lock_release = ambiguous_lock_release,
     .close = fail_close,
@@ -982,14 +994,18 @@ test_prod18_lock_fencing_timestamps_and_namespaces(void)
     printf("  TEST: [PROD-18] lock timestamps, fencing tokens, ambiguous timeout token, & "
            "namespaces ... ");
 
+    /* Custom cache ops struct_size & abi_version rejection */
+    corm_cache_t*    bad_custom = NULL;
+    corm_cache_ops_t zero_ops = {0};
+    assert(corm_cache_custom_open("zero", &zero_ops, NULL, &bad_custom) == CORM_ERR_MISMATCH);
+    corm_cache_ops_t ver_ops = {.struct_size = sizeof(corm_cache_ops_t),
+                                .abi_version = CORM_ABI_VERSION + 1};
+    assert(corm_cache_custom_open("ver", &ver_ops, NULL, &bad_custom) == CORM_ERR_MISMATCH);
+
     /* 1. Ambiguous CORM_ERR_TIMEOUT preserves out_token key/token for idempotent release */
     corm_lock_token_t captured = {0};
-    corm_cache_t*     amb = (corm_cache_t*)corm_calloc(1, sizeof(corm_cache_t));
-    assert(amb != NULL);
-    amb->name = "ambiguous";
-    amb->ops = &g_ambiguous_lock_ops;
-    amb->impl = &captured;
-    corm_cache_lifecycle_init(amb);
+    corm_cache_t*     amb = NULL;
+    assert(corm_cache_custom_open("ambiguous", &g_ambiguous_lock_ops, &captured, &amb) == CORM_OK);
 
     corm_lock_token_t tok = {0};
     assert(corm_lock_acquire(amb, "amb_key", 2000, &tok) == CORM_ERR_TIMEOUT);
@@ -1006,13 +1022,24 @@ test_prod18_lock_fencing_timestamps_and_namespaces(void)
     /* 2. Memory cache lock: timestamps + monotonic fencing tokens survive release/reacquire */
     corm_cache_t* mc = NULL;
     assert(corm_cache_memory_open(&mc) == CORM_OK);
+
+    corm_t* tmp_db = NULL;
+    assert(corm_open("sqlite3://:memory:", &tmp_db) == CORM_OK);
+    corm_cache_config_t zero_ccfg = {0};
+    assert(corm_attach_cache(tmp_db, mc, &zero_ccfg) == CORM_ERR_MISMATCH);
+    corm_close(tmp_db);
+
+    int64_t cval = 0;
+    assert(corm_cache_incr(mc, "custom_ctr", &cval) == CORM_OK && cval == 1);
+    assert(corm_cache_incr(mc, "custom_ctr", &cval) == CORM_OK && cval == 2);
+
     corm_lock_token_t l1 = {0}, l2 = {0};
     assert(corm_lock_acquire(mc, "fence_job", 1000, &l1) == CORM_OK);
     assert(l1.acquired_at_ms > 0);
     assert(l1.lease_ms == 1000);
     assert(l1.fencing_token == 1);
     assert(corm_lock_remaining_ms(&l1) > 0 && corm_lock_remaining_ms(&l1) <= 1000);
-    assert(corm_lock_renew_lease(mc, &l1, 2000) == CORM_OK);
+    assert(corm_lock_renew(mc, &l1, 2000) == CORM_OK);
     assert(l1.lease_ms == 2000);
     assert(corm_lock_release(mc, &l1) == CORM_OK);
 
@@ -1092,7 +1119,7 @@ test_expr_subquery_bypasses_cache(void)
     corm_cache_t* cache = NULL;
     assert(corm_cache_memory_open(&cache) == CORM_OK);
     corm_cache_config_t ccfg = CORM_CACHE_DEFAULT_CONFIG;
-    corm_attach_cache(db, cache, ccfg);
+    corm_attach_cache(db, cache, &ccfg);
 
     typedef struct {
         int  id;

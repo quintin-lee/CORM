@@ -756,30 +756,46 @@ rc_incr(void* impl, const char* key, int64_t* out_val)
 }
 
 static corm_err_t
-rc_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
+rc_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms, uint64_t* out_fence)
 {
+    static const char* lua = "if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then "
+                             "return redis.call('INCR', KEYS[2]) else return 0 end";
+    if (out_fence) {
+        *out_fence = 0;
+    }
     redis_cache_impl_t* rc = (redis_cache_impl_t*)impl;
     char                rkey[512];
     corm_err_t kerr = corm_redis_format_ns_key(rc->key_prefix, "lock", key, rkey, sizeof(rkey));
     if (kerr != CORM_OK) {
         return kerr;
     }
+    char fkey[512];
+    kerr = corm_redis_format_ns_key(rc->key_prefix, "fence", key, fkey, sizeof(fkey));
+    if (kerr != CORM_OK) {
+        return kerr;
+    }
     char px_buf[32];
     snprintf(px_buf, sizeof(px_buf), "%" PRId64, ttl_ms);
-    const char*  argv[6] = {"SET", rkey, token, "NX", "PX", px_buf};
-    const size_t lens[6] = {3, strlen(rkey), strlen(token), 2, 2, strlen(px_buf)};
+    const char*  argv[7] = {"EVAL", lua, "2", rkey, fkey, token, px_buf};
+    const size_t lens[7] = {
+        4, strlen(lua), 1, strlen(rkey), strlen(fkey), strlen(token), strlen(px_buf)};
 
     corm_err_t cerr = CORM_OK;
-    /* Non-idempotent SET NX PX must never auto-retry on transport error */
-    redisReply* r = redis_exec_argv(rc, 6, argv, lens, false, &cerr);
+    /* Non-idempotent SET NX PX + INCR must never auto-retry on transport error */
+    redisReply* r = redis_exec_argv(rc, 7, argv, lens, false, &cerr);
     if (!r) {
         return cerr != CORM_OK ? cerr : CORM_ERR_CONN;
     }
     corm_err_t res = CORM_ERR_BACKEND;
-    if (r->type == REDIS_REPLY_STATUS && r->str && strcmp(r->str, "OK") == 0) {
-        res = CORM_OK;
-    } else if (r->type == REDIS_REPLY_NIL) {
-        res = CORM_ERR_LOCK;
+    if (r->type == REDIS_REPLY_INTEGER) {
+        if (r->integer > 0) {
+            if (out_fence) {
+                *out_fence = (uint64_t)r->integer;
+            }
+            res = CORM_OK;
+        } else {
+            res = CORM_ERR_LOCK;
+        }
     }
     freeReplyObject(r);
     return res;
@@ -875,6 +891,8 @@ rc_close(void* impl)
 }
 
 static const corm_cache_ops_t g_redis_cache_ops = {
+    .struct_size = sizeof(corm_cache_ops_t),
+    .abi_version = CORM_ABI_VERSION,
     .get = rc_get,
     .set = rc_set,
     .del = rc_del,

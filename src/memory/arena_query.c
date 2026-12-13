@@ -1,4 +1,4 @@
-#include "corm/arena_query.h"
+#include "memory/arena_query.h"
 #include "internal/corm_internal.h"
 #include <string.h>
 
@@ -41,7 +41,6 @@ corm_arena_query_new(corm_t* db, corm_model_t* model, size_t initial_arena_cap)
     q->unscoped = false;
     q->no_cache = false;
     q->expr_where = NULL;
-    q->preload_rel[0] = '\0';
 
     corm_strbuf_init(&q->select_cols);
     corm_strbuf_init(&q->where);
@@ -106,7 +105,6 @@ corm_arena_query_reset(corm_arena_query_t* aq)
     q->distinct = false;
     q->unscoped = false;
     q->no_cache = false;
-    q->preload_rel[0] = '\0';
 
     corm_expr_free(q->expr_where);
     q->expr_where = NULL;

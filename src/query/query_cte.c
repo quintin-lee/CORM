@@ -2,7 +2,7 @@
  * @file query_cte.c
  * @brief CTE (WITH clause) and subquery snapshot management for corm_query_t.
  */
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "corm/expr.h"
 #include "internal/corm_internal.h"
 

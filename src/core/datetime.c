@@ -2,7 +2,7 @@
  * @file datetime.c
  * @brief Strict ISO-8601 datetime parser and UTC ISO-8601 formatter.
  */
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "internal/corm_internal.h"
 #include <string.h>
 #include <time.h>

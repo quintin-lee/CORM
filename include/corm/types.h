@@ -16,9 +16,30 @@ extern "C" {
  * user code.
  */
 
+/** Version numbers following SemVer 2.0.0. */
+#define CORM_VERSION_MAJOR 1
+#define CORM_VERSION_MINOR 0
+#define CORM_VERSION_PATCH 0
+#define CORM_VERSION_STRING "1.0.0"
+
 /** ABI version number. Increment when struct layouts or vtable signatures
  * change in a way that breaks binary compatibility. */
-#define CORM_ABI_VERSION 3
+#define CORM_ABI_VERSION 4
+
+/** Symbol export / visibility macro for shared-library builds. */
+#ifndef CORM_API
+#if defined(_WIN32) || defined(__CYGWIN__)
+#ifdef CORM_BUILDING_LIB
+#define CORM_API __declspec(dllexport)
+#else
+#define CORM_API __declspec(dllimport)
+#endif
+#elif defined(__GNUC__) || defined(__clang__)
+#define CORM_API __attribute__((visibility("default")))
+#else
+#define CORM_API
+#endif
+#endif
 
 /* ── Error codes ──
  *
@@ -147,22 +168,22 @@ typedef void* (*corm_realloc_fn)(void* ptr, size_t size);
 typedef void (*corm_free_fn)(void* ptr);
 typedef char* (*corm_strdup_fn)(const char* s);
 
-/** Internal allocator wrappers routing through custom hooks (see corm_set_allocators). */
-extern void* corm_malloc(size_t size);
-extern void* corm_realloc(void* ptr, size_t size);
-extern void  corm_free(void* ptr);
-extern char* corm_strdup(const char* s);
+/** Internal allocator wrappers routing through custom hooks (see corm_set_allocator). */
+CORM_API void* corm_malloc(size_t size);
+CORM_API void* corm_realloc(void* ptr, size_t size);
+CORM_API void  corm_free(void* ptr);
+CORM_API char* corm_strdup(const char* s);
 /** Zero-initialized array allocation wrapper (overflow-checked, routes through corm_malloc). */
-extern void* corm_calloc(size_t num, size_t size);
+CORM_API void* corm_calloc(size_t num, size_t size);
 
 /** Convert ISO-8601 datetime string to Unix epoch seconds (int64_t).
  *  Accepts "YYYY-MM-DDTHH:MM:SSZ" or "YYYY-MM-DD HH:MM:SS".
  *  On parse failure, returns 0 and sets *err to CORM_ERR_TYPE (if err != NULL).
  */
-extern int64_t corm_datetime_from_iso(const char* s, corm_err_t* err);
+CORM_API int64_t corm_datetime_from_iso(const char* s, corm_err_t* err);
 /** Format Unix epoch seconds as ISO-8601 string "YYYY-MM-DDTHH:MM:SSZ".
  *  Returns buf on success, NULL if bufsz < 24. */
-extern char* corm_datetime_to_iso(int64_t ts, char* buf, size_t bufsz);
+CORM_API char* corm_datetime_to_iso(int64_t ts, char* buf, size_t bufsz);
 
 /* ── Error structure ── */
 
@@ -182,6 +203,7 @@ typedef struct corm_error {
     const char* sql;
     const char* backend;
     int         os_errno;
+    uint64_t    _reserved[2];
 } corm_error_t;
 
 #ifdef __cplusplus

@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "internal/corm_internal.h"
 #include <assert.h>
 #include <stdio.h>
@@ -840,6 +840,7 @@ test_prod24_dialect_failclosed_and_mysql_drop_index(void)
     /* Mock PG backend: composite PK + INT64 AUTOINC omits inline PRIMARY KEY &
    * uses BIGSERIAL */
     corm_backend_t pg_mock = {
+        CORM_BACKEND_HEADER,
         .name = "p24_pg_mock",
         .type = CORM_BACKEND_POSTGRES,
         .exec = p24_mock_exec,
@@ -873,6 +874,7 @@ test_prod24_dialect_failclosed_and_mysql_drop_index(void)
     /* Mock MySQL backend: corm_drop_index resolves table and emits DROP INDEX
    * `...` ON `...` */
     corm_backend_t my_mock = {
+        CORM_BACKEND_HEADER,
         .name = "p24_mysql_mock",
         .type = CORM_BACKEND_MYSQL,
         .exec = p24_mock_exec,

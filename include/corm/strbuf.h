@@ -2,8 +2,8 @@
  * @file strbuf.h
  * @brief Overflow-checked dynamically growing NUL-terminated string buffer.
  */
-#ifndef CROM_STRBUF_H
-#define CROM_STRBUF_H
+#ifndef CORM_STRBUF_H
+#define CORM_STRBUF_H
 
 #include <stdarg.h>
 #include <stddef.h>
@@ -234,7 +234,7 @@ corm_strbuf_free(corm_strbuf_t* sb)
  * @return Borrowed pointer valid until the next mutating call on sb.
  */
 static inline const char*
-corm_strbuf_cstr(corm_strbuf_t* sb)
+corm_strbuf_cstr(const corm_strbuf_t* sb)
 {
     if (!sb) {
         return "";
@@ -246,4 +246,4 @@ corm_strbuf_cstr(corm_strbuf_t* sb)
 }
 #endif
 
-#endif /* CROM_STRBUF_H */
+#endif /* CORM_STRBUF_H */

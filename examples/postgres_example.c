@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,11 +111,11 @@ main(void)
         err = corm_find(q, &res);
         if (err == CORM_OK && res) {
             int row_num = 1;
-            while (corm_result_next(res)) {
-                int         id = (int)corm_result_int(res, res->current_row, 0);
-                const char* title = corm_result_string(res, res->current_row, 1);
-                double      price = corm_result_double(res, res->current_row, 2);
-                int         stock = (int)corm_result_int(res, res->current_row, 3);
+            for (int r = 0; corm_result_next(res); r++) {
+                int         id = (int)corm_result_int(res, r, 0);
+                const char* title = corm_result_string(res, r, 1);
+                double      price = corm_result_double(res, r, 2);
+                int         stock = (int)corm_result_int(res, r, 3);
                 printf("   %d. [%d] %s — $%.2f (Stock: %d)\n",
                        row_num++,
                        id,

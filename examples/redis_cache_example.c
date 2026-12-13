@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -44,7 +44,7 @@ main(void)
     }
 
     corm_cache_config_t cfg = CORM_CACHE_DEFAULT_CONFIG;
-    corm_attach_cache(db, cache, cfg);
+    corm_attach_cache(db, cache, &cfg);
 
     corm_lock_token_t lock = {0};
     if (corm_lock_acquire(cache, "demo:seed", 5000, &lock) == CORM_OK) {
@@ -56,7 +56,9 @@ main(void)
     corm_query_t*  q = corm_query_new(db, &demo_model);
     corm_result_t* res = NULL;
     if (corm_find(q, &res) == CORM_OK && res) {
-        printf("Found %d row(s), first=%s\n", res->row_count, corm_result_string(res, 0, 1));
+        printf("Found %d row(s), first=%s\n",
+               corm_result_row_count(res),
+               corm_result_string(res, 0, 1));
         corm_result_release(res);
     }
     corm_query_free(q);

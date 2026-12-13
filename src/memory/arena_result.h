@@ -5,8 +5,8 @@
 #ifndef CORM_ARENA_RESULT_H
 #define CORM_ARENA_RESULT_H
 
-#include "corm/arena.h"
-#include "corm/result.h"
+#include "memory/arena.h"
+#include "internal/corm_result_internal.h"
 #include "corm/types.h"
 
 #ifdef __cplusplus

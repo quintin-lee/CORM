@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "internal/corm_internal.h"
 #include <assert.h>
 #include <math.h>
@@ -810,7 +810,7 @@ test_table_override_and_scopes(void)
     corm_cache_t* cache = NULL;
     assert(corm_cache_memory_open(&cache) == CORM_OK);
     corm_cache_config_t ccfg = CORM_CACHE_DEFAULT_CONFIG;
-    assert(corm_attach_cache(db, cache, ccfg) == CORM_OK);
+    assert(corm_attach_cache(db, cache, &ccfg) == CORM_OK);
 
     /* Insert into shard 01 and shard 02 using the same model */
     test_user_t u1 = {.name = "alice", .age = 25};

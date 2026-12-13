@@ -48,7 +48,7 @@ test_soft_delete(void)
     corm_query_t*  q2 = corm_query_new(db, &soft_user_model);
     corm_result_t* res = NULL;
     corm_find(q2, &res);
-    assert(res->row_count == 0);
+    assert(corm_result_row_count(res) == 0);
     corm_result_release(res);
     corm_query_free(q2);
 
@@ -56,7 +56,7 @@ test_soft_delete(void)
     corm_query_t* q3 = corm_query_new(db, &soft_user_model);
     corm_query_unscoped(q3);
     corm_find(q3, &res);
-    assert(res->row_count == 1);
+    assert(corm_result_row_count(res) == 1);
     corm_result_release(res);
     corm_query_free(q3);
 
@@ -65,15 +65,15 @@ test_soft_delete(void)
     corm_query_where_expr(q_expr,
                           corm_expr_eq(corm_expr_column("name"), corm_expr_text("SoftAlice")));
     assert(corm_find(q_expr, &res) == CORM_OK);
-    assert(res->row_count == 0);
+    assert(corm_result_row_count(res) == 0);
     corm_result_release(res);
     // Reusing the same query handle must not duplicate IS NULL or fail
     assert(corm_find(q_expr, &res) == CORM_OK);
-    assert(res->row_count == 0);
+    assert(corm_result_row_count(res) == 0);
     corm_result_release(res);
     corm_query_unscoped(q_expr);
     assert(corm_find(q_expr, &res) == CORM_OK);
-    assert(res->row_count == 1);
+    assert(corm_result_row_count(res) == 1);
     corm_result_release(res);
     corm_query_free(q_expr);
 
@@ -88,7 +88,7 @@ test_soft_delete(void)
     corm_query_t* q_check = corm_query_new(db, &soft_user_model);
     corm_query_unscoped(q_check);
     assert(corm_find(q_check, &res) == CORM_OK);
-    assert(res->row_count == 0);
+    assert(corm_result_row_count(res) == 0);
     corm_result_release(res);
     corm_query_free(q_check);
 
@@ -146,7 +146,7 @@ test_update_soft_delete_filter_and_batch_datetime(void)
     /* Verify deleted_at holds epoch timestamp > 0 (not string "deleted") */
     corm_result_t* r = NULL;
     assert(corm_raw(db, "SELECT deleted_at FROM soft_dt_items WHERE id = 1", &r) == CORM_OK);
-    assert(r->row_count == 1 && !corm_result_is_null(r, 0, 0));
+    assert(corm_result_row_count(r) == 1 && !corm_result_is_null(r, 0, 0));
     assert(corm_result_int(r, 0, 0) > 1000000000LL);
     corm_result_release(r);
 

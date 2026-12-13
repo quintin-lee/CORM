@@ -320,7 +320,6 @@ corm_query_reset(corm_query_t* q)
     q->no_cache = false;
     q->lock_mode = CORM_LOCK_NONE;
     q->table_override[0] = '\0';
-    q->preload_rel[0] = '\0';
     for (int i = 0; i < q->preload_count; i++) {
         corm_ctx_free(q->db, q->preloads[i].path);
     }
@@ -1123,4 +1122,28 @@ corm_query_returning(corm_query_t* q, const char* columns)
         }
     }
     return q;
+}
+
+const char*
+corm_query_effective_table(const corm_query_t* q)
+{
+    if (!q) {
+        return NULL;
+    }
+    if (q->table_override[0] != '\0') {
+        return q->table_override;
+    }
+    return q->model ? q->model->table_name : NULL;
+}
+
+corm_err_t
+corm_query_error(const corm_query_t* q)
+{
+    return q ? q->build_err : CORM_ERR_NULL;
+}
+
+int
+corm_query_param_count(const corm_query_t* q)
+{
+    return q ? q->param_count : 0;
 }

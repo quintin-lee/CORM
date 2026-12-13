@@ -17,7 +17,7 @@ _Static_assert(1, "sqlite3_rows has no symbols without CORM_HAVE_SQLITE3");
 #ifdef CORM_HAVE_SQLITE3
 
 void
-sqlite_free_rows(corm_value_t** rows, int row_count, int col_count)
+corm__sqlite_free_rows(corm_value_t** rows, int row_count, int col_count)
 {
     if (!rows) {
         return;
@@ -42,7 +42,7 @@ sqlite_free_rows(corm_value_t** rows, int row_count, int col_count)
 }
 
 corm_field_type_t
-sqlite_resolve_decl_type(const char* decl)
+corm__sqlite_resolve_decl_type(const char* decl)
 {
     if (!decl) {
         return CORM_TEXT;
@@ -183,7 +183,7 @@ sqlite_fetch_row(sqlite3*           handle,
 }
 
 corm_err_t
-sqlite_grow_array(void** buf, int* cap, size_t elem_sz)
+corm__sqlite_grow_array(void** buf, int* cap, size_t elem_sz)
 {
     if (*cap > INT_MAX / 2) {
         return CORM_ERR_BOUNDS;
@@ -199,16 +199,16 @@ sqlite_grow_array(void** buf, int* cap, size_t elem_sz)
 }
 
 corm_err_t
-sqlite_step_query_rows(corm_t*            db,
-                       sqlite3*           handle,
-                       sqlite3_stmt*      stmt,
-                       const char*        sql,
-                       int                col_count,
-                       corm_field_type_t* col_types,
-                       bool*              col_resolved,
-                       corm_value_t***    out_rows,
-                       int*               out_row_count,
-                       int*               out_rows_to_free)
+corm__sqlite_step_query_rows(corm_t*            db,
+                             sqlite3*           handle,
+                             sqlite3_stmt*      stmt,
+                             const char*        sql,
+                             int                col_count,
+                             corm_field_type_t* col_types,
+                             bool*              col_resolved,
+                             corm_value_t***    out_rows,
+                             int*               out_row_count,
+                             int*               out_rows_to_free)
 {
     int            row_cap = 16;
     int            row_count = 0;
@@ -222,7 +222,7 @@ sqlite_step_query_rows(corm_t*            db,
     corm_err_t err = CORM_OK;
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         if (row_count >= row_cap) {
-            err = sqlite_grow_array((void**)&rows, &row_cap, sizeof(corm_value_t*));
+            err = corm__sqlite_grow_array((void**)&rows, &row_cap, sizeof(corm_value_t*));
             if (err != CORM_OK) {
                 goto fail;
             }

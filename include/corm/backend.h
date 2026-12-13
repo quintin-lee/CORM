@@ -5,7 +5,7 @@
 #ifndef CORM_BACKEND_H
 #define CORM_BACKEND_H
 
-#include "types.h"
+#include "corm/types.h"
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -32,15 +32,16 @@ typedef enum {
  *  DESCRIBE (MySQL), or information_schema.columns (PostgreSQL).
  *  Free with corm_column_info_free(). */
 typedef struct corm_column_info {
-    char* name;          /**< Column name (allocated, freed by _free) */
-    char* type_name;     /**< Backend type string, e.g. "INTEGER" (allocated) */
-    int   not_null;      /**< 1 if NOT NULL, 0 otherwise */
-    int   is_pk;         /**< 1 if part of PRIMARY KEY, 0 otherwise */
-    char* default_value; /**< Default expression or NULL if none (allocated) */
+    char*    name;          /**< Column name (allocated, freed by _free) */
+    char*    type_name;     /**< Backend type string, e.g. "INTEGER" (allocated) */
+    int      not_null;      /**< 1 if NOT NULL, 0 otherwise */
+    int      is_pk;         /**< 1 if part of PRIMARY KEY, 0 otherwise */
+    char*    default_value; /**< Default expression or NULL if none (allocated) */
+    uint64_t _reserved[2];  /**< Reserved for 1.x ABI stability */
 } corm_column_info_t;
 
 /** Free an array of column info returned by describe_table. */
-void corm_column_info_free(corm_column_info_t* cols, int count);
+CORM_API void corm_column_info_free(corm_column_info_t* cols, int count);
 
 /** Index descriptor returned by the describe_indexes backend hook.
  *
@@ -53,19 +54,25 @@ typedef struct corm_index_info {
         column; /**< Leading indexed column (allocated, freed by _free; NULL if expression-only) */
     int unique; /**< 1 if UNIQUE index, 0 otherwise */
     char** columns; /**< All indexed columns in key order (length = column_count; freed by _free) */
-    int    column_count; /**< Number of columns in `columns` (>= 0) */
+    int    column_count;   /**< Number of columns in `columns` (>= 0) */
+    uint64_t _reserved[2]; /**< Reserved for 1.x ABI stability */
 } corm_index_info_t;
 
 /** Free an array of index info returned by describe_indexes. */
-void corm_index_info_free(corm_index_info_t* info, int count);
+CORM_API void corm_index_info_free(corm_index_info_t* info, int count);
+
+/** Standard header fields for initializing corm_backend_t vtables. */
+#define CORM_BACKEND_HEADER .struct_size = sizeof(corm_backend_t), .abi_version = CORM_ABI_VERSION
 
 /** Backend virtual-table — one instance per supported database.
  *
- * Implementations: sqlite3, mysql, postgres. Registered at link time via
+ * Implementations: sqlite3, mysql, postgres, mongodb, oracle. Registered via
  * corm_register_backend() and dispatched through corm_open() DSN prefix. */
 typedef struct corm_backend {
-    const char*         name; /**< Human-readable backend name (e.g. "sqlite3") */
-    corm_backend_type_t type; /**< Enum matching dialect/placeholder logic */
+    size_t              struct_size; /**< sizeof(corm_backend_t) — required for registration */
+    uint32_t            abi_version; /**< CORM_ABI_VERSION (or 0 to skip version check) */
+    const char*         name;        /**< Human-readable backend name (e.g. "sqlite3") */
+    corm_backend_type_t type;        /**< Enum matching dialect/placeholder logic */
     corm_err_t (*open)(struct corm* db, const char* dsn); /**< Connect / open database */
     corm_err_t (*close)(struct corm* db);                 /**< Disconnect / close database */
     corm_err_t (*ping)(struct corm* db);                  /**< Health-check the connection */

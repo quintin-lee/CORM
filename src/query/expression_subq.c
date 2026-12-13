@@ -2,7 +2,7 @@
  * @file expression_subq.c
  * @brief Subquery / EXISTS expression node constructors (CORM_EXPR_SUBQUERY / CORM_EXPR_EXISTS).
  */
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "corm/expr.h"
 #include "internal/corm_internal.h"
 
@@ -25,7 +25,7 @@ expr_make_subquery(const corm_query_t* sub, corm_expr_type_t type)
         corm_strbuf_free(&sql);
         return NULL;
     }
-    corm_expr_t* e = expr_alloc();
+    corm_expr_t* e = corm__expr_alloc();
     if (!e) {
         corm_strbuf_free(&sql);
         return NULL;
@@ -57,9 +57,10 @@ expr_make_subquery(const corm_query_t* sub, corm_expr_type_t type)
         for (int k = 0; k < sub->cte_count; k++) {
             for (int j = 0; j < sub->ctes[k].param_count; j++) {
                 e->data.subq.params[pos] = sub->ctes[k].params[j];
-                if (!expr_value_deep_copy(&e->data.subq.params[pos], &sub->ctes[k].params[j])) {
+                if (!corm__expr_value_deep_copy(&e->data.subq.params[pos],
+                                                &sub->ctes[k].params[j])) {
                     e->data.subq.param_count = pos;
-                    expr_free_node(e);
+                    corm__expr_free_node(e);
                     return NULL;
                 }
                 pos++;
@@ -67,9 +68,9 @@ expr_make_subquery(const corm_query_t* sub, corm_expr_type_t type)
         }
         for (int i = 0; i < sub->param_count; i++) {
             e->data.subq.params[pos] = sub->params[i];
-            if (!expr_value_deep_copy(&e->data.subq.params[pos], &sub->params[i])) {
+            if (!corm__expr_value_deep_copy(&e->data.subq.params[pos], &sub->params[i])) {
                 e->data.subq.param_count = pos;
-                expr_free_node(e);
+                corm__expr_free_node(e);
                 return NULL;
             }
             pos++;
@@ -97,9 +98,9 @@ corm_expr_not_exists(const corm_query_t* sub)
     if (!inner) {
         return NULL;
     }
-    corm_expr_t* e = expr_alloc();
+    corm_expr_t* e = corm__expr_alloc();
     if (!e) {
-        expr_free_node(inner);
+        corm__expr_free_node(inner);
         return NULL;
     }
     e->type = CORM_EXPR_NOT;
@@ -116,7 +117,7 @@ corm_expr_in_subquery(corm_expr_t* col, corm_expr_t* subq)
         corm_expr_free(subq);
         return NULL;
     }
-    corm_expr_t* e = expr_alloc();
+    corm_expr_t* e = corm__expr_alloc();
     if (!e) {
         corm_expr_free(col);
         corm_expr_free(subq);

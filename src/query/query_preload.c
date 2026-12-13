@@ -2,7 +2,7 @@
  * @file query_preload.c
  * @brief Relation eager-loading (has_many, has_one, belongs_to) via chunked IN queries.
  */
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "corm/expr.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -466,21 +466,19 @@ preload_find_or_add_slot(corm_result_t*   result,
         }
     }
     int                    next_cnt = result->preloaded_slot_count + 1;
-    corm_preloaded_slot_t* ns =
-        (corm_preloaded_slot_t*)corm_ctx_realloc(result->_alloc_ctx,
-                                                 result->preloaded_slots,
-                                                 (size_t)next_cnt * sizeof(corm_preloaded_slot_t));
+    corm_preloaded_slot_t* ns = (corm_preloaded_slot_t*)corm_realloc(
+        result->preloaded_slots, (size_t)next_cnt * sizeof(corm_preloaded_slot_t));
     if (!ns) {
         return CORM_ERR_NOMEM;
     }
     result->preloaded_slots = ns;
 
-    char*           dup_name = corm_ctx_strdup(result->_alloc_ctx, rel_name);
-    corm_result_t** rows = (corm_result_t**)corm_ctx_calloc(
-        result->_alloc_ctx, (size_t)result->row_count, sizeof(corm_result_t*));
+    char*           dup_name = corm_strdup(rel_name);
+    corm_result_t** rows =
+        (corm_result_t**)corm_calloc((size_t)result->row_count, sizeof(corm_result_t*));
     if (!dup_name || !rows) {
-        corm_ctx_free(result->_alloc_ctx, dup_name);
-        corm_ctx_free(result->_alloc_ctx, rows);
+        corm_free(dup_name);
+        corm_free(rows);
         return CORM_ERR_NOMEM;
     }
     corm_preloaded_slot_t* slot = &result->preloaded_slots[result->preloaded_slot_count];
@@ -534,13 +532,13 @@ preload_distribute_rows(corm_t*           db,
             continue;
         }
 
-        corm_result_t* sub = corm_result_new_ctx(db, chunks[0]->column_count, match_count);
+        corm_result_t* sub = corm_result_new(chunks[0]->column_count, match_count);
         if (!sub) {
             return CORM_ERR_NOMEM;
         }
         for (int j = 0; j < chunks[0]->column_count; j++) {
             const char* cname = chunks[0]->column_names[j] ? chunks[0]->column_names[j] : "";
-            sub->column_names[j] = corm_ctx_strdup(sub->_alloc_ctx, cname);
+            sub->column_names[j] = corm_strdup(cname);
             if (!sub->column_names[j]) {
                 corm_result_release(sub);
                 return CORM_ERR_NOMEM;
@@ -655,10 +653,6 @@ preload_execute_single(corm_t*          db,
         *out_target = target;
     }
 
-    /* The parent result keeps whatever _alloc_ctx it was created with
-     * (NULL for backend-created results): its slot arrays are allocated and
-     * released through that same field, so attaching an owner after the fact
-     * would pair custom-hook frees with global allocations. */
     corm_result_t** slot_rows = NULL;
     bool            existed = false;
     corm_err_t      slot_err = preload_find_or_add_slot(result, rel_name, &slot_rows, &existed);
@@ -879,9 +873,6 @@ corm_query_preload_scoped(corm_query_t* q,
     q->preloads[q->preload_count].scope = scope;
     q->preloads[q->preload_count].scope_ctx = scope_ctx;
     q->preload_count++;
-    if (q->preload_rel[0] == '\0') {
-        snprintf(q->preload_rel, sizeof(q->preload_rel), "%s", relation_path);
-    }
     return q;
 }
 
@@ -906,10 +897,6 @@ corm_preload_execute_relation(corm_query_t* q, corm_result_t* result)
             }
         }
         return CORM_OK;
-    }
-    if (q->preload_rel[0] != '\0') {
-        return preload_execute_path(
-            q->db, q->model, result, q->preload_rel, NULL, NULL, q->unscoped, 0);
     }
     return CORM_OK;
 }

@@ -499,7 +499,6 @@ async_clone_query(corm_future_t* f, const corm_query_t* src)
     qc->join_count = src->join_count;
     qc->subquery_count = src->subquery_count;
     memcpy(qc->table_override, src->table_override, sizeof(qc->table_override));
-    memcpy(qc->preload_rel, src->preload_rel, sizeof(qc->preload_rel));
 
     /* Deep-copy CTE entries */
     corm_err_t cte_err = async_clone_ctes(qc, src);
@@ -576,7 +575,7 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
     }
     /* The worker does not run relation preloads. Refuse at submit time on every
      * backend instead of silently returning rows without their relations. */
-    if (query->preload_rel[0] != '\0' || query->preload_count > 0) {
+    if (query->preload_count > 0) {
         return CORM_ERR_UNSUPPORTED;
     }
 
@@ -758,16 +757,16 @@ corm_future_get_error(corm_future_t* future)
     return e;
 }
 
-const corm_result_t*
+corm_result_t*
 corm_future_get_result(corm_future_t* future)
 {
     if (!future) {
         return NULL;
     }
     pthread_mutex_lock(&future->lock);
-    const corm_result_t* r = future->result;
+    corm_result_t* r = future->result;
     if (r) {
-        corm_result_retain((corm_result_t*)r);
+        corm_result_retain(r);
     }
     pthread_mutex_unlock(&future->lock);
     return r;

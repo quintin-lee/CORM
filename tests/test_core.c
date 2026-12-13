@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "internal/corm_internal.h"
 #include <assert.h>
 #include <stddef.h>
@@ -234,39 +234,88 @@ static corm_model_t alloc_conn_model = {
 };
 
 static void
-test_connection_allocator_api(void)
+test_abi_and_1_0_contracts(void)
 {
-    TEST("per-connection allocator routes CORM-layer allocations");
+    TEST("1.0 version, ABI check, struct_size validation, and result SPI setters");
+    assert(strcmp(corm_version(), "1.0.0") == 0);
+    assert(corm_library_abi_version() == CORM_ABI_VERSION);
+
+    corm_config_t cfg;
+    corm_config_init(&cfg);
+    assert(cfg.struct_size == sizeof(corm_config_t));
+
     corm_t* db = NULL;
-    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_open_with_config("sqlite3://:memory:", &cfg, &db) == CORM_OK);
+    assert(corm_abi_version(db) == CORM_ABI_VERSION);
+    assert(corm_check_abi(db) == CORM_OK);
+    assert(corm_check_abi_version(db, CORM_ABI_VERSION) == CORM_OK);
+    assert(corm_check_abi_version(db, CORM_ABI_VERSION + 1) == CORM_ERR_MISMATCH);
+    assert(corm_check_abi(NULL) == CORM_ERR_NULL);
 
-    g_alloc_count = 0;
-    corm_set_connection_allocator(db, my_malloc, my_realloc, my_free, my_strdup);
+    /* Reject zero / truncated struct_size and mismatched abi_version */
+    corm_config_t bad_cfg = {0};
+    corm_t*       bad_db = NULL;
+    assert(corm_open_with_config("sqlite3://:memory:", &bad_cfg, &bad_db) == CORM_ERR_MISMATCH);
+    assert(bad_db == NULL);
 
-    assert(corm_exec(db, "CREATE TABLE alloc_conn (id INTEGER PRIMARY KEY, title TEXT)") ==
-           CORM_OK);
+    corm_pool_t* bad_pool = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", &bad_cfg, &bad_pool) == CORM_ERR_MISMATCH);
+    assert(bad_pool == NULL);
 
-    /* The failing-statement path allocates err_sql/err_msg through the
-     * per-connection hooks (corm_set_err_sql / corm_set_err_msg). */
-    assert(corm_exec(db, "SELECT * FROM no_such_table") != CORM_OK);
-    assert(db->err_sql != NULL);
-    assert(g_alloc_count > 0);
+    corm_backend_t bad_be = {.type = CORM_BACKEND_ORACLE};
+    assert(corm_register_backend(CORM_BACKEND_ORACLE, &bad_be) == CORM_ERR_MISMATCH);
+    corm_backend_t ver_be = {
+        .struct_size = sizeof(corm_backend_t),
+        .abi_version = CORM_ABI_VERSION + 10,
+        .type = CORM_BACKEND_ORACLE,
+    };
+    assert(corm_register_backend(CORM_BACKEND_ORACLE, &ver_be) == CORM_ERR_MISMATCH);
 
-    /* Query-builder state (struct + where params + bound string copy) also
-     * routes through the hooks and stays outstanding while q is alive. */
-    corm_query_t* q = corm_query_new(db, &alloc_conn_model);
-    assert(q != NULL);
-    assert(corm_query_where(q, "title = ?") != NULL);
-    corm_value_t wp = {.type = CORM_STRING, .is_null = false, .v.s = "built"};
-    assert(corm_query_bind(q, wp) != NULL);
-    assert(g_alloc_count > 0);
+    corm_migrator_t* mig = NULL;
+    assert(corm_migrator_create(db, &mig) == CORM_OK);
+    corm_migration_t bad_mig = {.struct_size = 1, .name = "001", .up_sql = "SELECT 1"};
+    assert(corm_migrator_add(mig, &bad_mig) == CORM_ERR_MISMATCH);
+    corm_migrator_free(mig);
 
-    corm_query_free(q);
+    /* Result SPI setters: string/blob deep copy, overwrite, 0-len blob, SQL NULL */
+    corm_result_t* r = corm_result_new(3, 2);
+    assert(r != NULL);
+    assert(corm_result_set_column(r, 0, "id", CORM_INT64) == CORM_OK);
+    assert(corm_result_set_column(r, 1, "name", CORM_TEXT) == CORM_OK);
+    assert(corm_result_set_column(r, 2, "raw", CORM_BLOB) == CORM_OK);
+    assert(corm_result_set_column(r, 3, "oob", CORM_TEXT) == CORM_ERR_BOUNDS);
+
+    char         buf[16] = "first";
+    corm_value_t v_id = {.type = CORM_INT64, .v.i = 7};
+    corm_value_t v_txt = {.type = CORM_TEXT, .v.s = buf};
+    assert(corm_result_set_cell(r, 0, 0, &v_id) == CORM_OK);
+    assert(corm_result_set_cell(r, 0, 1, &v_txt) == CORM_OK);
+    strcpy(buf, "second");
+    assert(strcmp(corm_result_string(r, 0, 1), "first") == 0); /* deep-copied */
+    assert(corm_result_set_cell(r, 0, 1, &v_txt) == CORM_OK);  /* overwrite cleanly */
+    assert(strcmp(corm_result_string(r, 0, 1), "second") == 0);
+
+    static const char dummy_nonnull = 'x';
+    corm_value_t      v_zblob = {
+             .type = CORM_BLOB, .v.blob = {.data = (void*)&dummy_nonnull, .len = 0}
+    };
+    assert(corm_result_set_cell(r, 0, 2, &v_zblob) == CORM_OK);
+    corm_value_t* zb = corm_result_value(r, 0, 2);
+    assert(zb && !zb->is_null && zb->v.blob.len == 0 && zb->v.blob.data == NULL);
+
+    uint8_t      raw_bytes[3] = {0xaa, 0xbb, 0xcc};
+    corm_value_t v_blob = {
+        .type = CORM_BLOB, .v.blob = {.data = raw_bytes, .len = 3}
+    };
+    assert(corm_result_set_cell(r, 1, 0, NULL) == CORM_OK);
+    assert(corm_result_set_cell(r, 1, 2, &v_blob) == CORM_OK);
+    assert(corm_result_set_cell(r, 2, 0, NULL) == CORM_ERR_BOUNDS);
+    assert(corm_result_is_null(r, 1, 0));
+    assert(corm_result_value(r, 1, 2)->v.blob.len == 3);
+    assert(memcmp(corm_result_value(r, 1, 2)->v.blob.data, raw_bytes, 3) == 0);
+
+    corm_result_release(r);
     corm_close(db);
-
-    /* Every routed allocation must have been released through the same
-     * hooks: net-zero leftovers. */
-    assert(g_alloc_count == 0);
     PASS();
 }
 
@@ -766,6 +815,8 @@ test_open_stub_backend_reports_nobackend(void)
     corm_backend_t* orig = corm_get_backend(CORM_BACKEND_ORACLE);
     corm_backend_t  stub;
     memset(&stub, 0, sizeof(stub));
+    stub.struct_size = sizeof(stub);
+    stub.abi_version = CORM_ABI_VERSION;
     stub.type = CORM_BACKEND_ORACLE;
     stub.name = "oracle-stub";
     assert(corm_register_backend(CORM_BACKEND_ORACLE, &stub) == CORM_OK);
@@ -888,7 +939,7 @@ main(void)
     test_transaction_helper();
     test_custom_allocator();
     test_custom_allocator_backend();
-    test_connection_allocator_api();
+    test_abi_and_1_0_contracts();
     test_close_ptr_idempotent();
     test_result_string_dup();
     test_close_reentry_guard();

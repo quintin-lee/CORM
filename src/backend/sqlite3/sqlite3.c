@@ -8,7 +8,7 @@
 #include <sqlite3.h>
 #endif
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 
 #include "internal/corm_internal.h"
 #include "sqlite3_internal.h"
@@ -320,7 +320,7 @@ sqlite_ping(corm_t* db)
 }
 
 corm_err_t
-sqlite_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
+corm__sqlite_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 {
     if (!db || !db->conn || !sql) {
         return CORM_ERR_NULL;
@@ -465,23 +465,23 @@ sqlite_query(
         goto cleanup;
     }
 
-    err = sqlite_step_query_rows(db,
-                                 handle,
-                                 stmt,
-                                 sql,
-                                 col_count,
-                                 col_types,
-                                 col_resolved,
-                                 &rows,
-                                 &row_count,
-                                 &rows_to_free);
+    err = corm__sqlite_step_query_rows(db,
+                                       handle,
+                                       stmt,
+                                       sql,
+                                       col_count,
+                                       col_types,
+                                       col_resolved,
+                                       &rows,
+                                       &row_count,
+                                       &rows_to_free);
     if (err != CORM_OK) {
         goto cleanup;
     }
 
     for (int i = 0; i < col_count; i++) {
         if (!col_resolved[i]) {
-            col_types[i] = sqlite_resolve_decl_type(sqlite3_column_decltype(stmt, i));
+            col_types[i] = corm__sqlite_resolve_decl_type(sqlite3_column_decltype(stmt, i));
         }
     }
     for (int r = 0; r < row_count; r++) {
@@ -519,7 +519,7 @@ sqlite_query(
 cleanup:
     corm_result_release(res);
     if (rows) {
-        sqlite_free_rows(rows, rows_to_free, col_count);
+        corm__sqlite_free_rows(rows, rows_to_free, col_count);
     }
     free(col_types);
     free(col_resolved);
@@ -535,19 +535,19 @@ sqlite_begin(corm_t* db)
     }
     sqlite3*    handle = (sqlite3*)db->conn;
     const char* sql = sqlite3_db_readonly(handle, "main") ? "BEGIN DEFERRED" : "BEGIN IMMEDIATE";
-    return sqlite_exec(db, sql, NULL, 0);
+    return corm__sqlite_exec(db, sql, NULL, 0);
 }
 
 static corm_err_t
 sqlite_commit(corm_t* db)
 {
-    return sqlite_exec(db, "COMMIT", NULL, 0);
+    return corm__sqlite_exec(db, "COMMIT", NULL, 0);
 }
 
 static corm_err_t
 sqlite_rollback(corm_t* db)
 {
-    return sqlite_exec(db, "ROLLBACK", NULL, 0);
+    return corm__sqlite_exec(db, "ROLLBACK", NULL, 0);
 }
 
 static int64_t
@@ -581,7 +581,7 @@ sqlite_exec2(corm_t*       db,
     if (!db || !db->conn || !sql) {
         return CORM_ERR_NULL;
     }
-    corm_err_t err = sqlite_exec(db, sql, params, param_count);
+    corm_err_t err = corm__sqlite_exec(db, sql, params, param_count);
     if (err == CORM_OK) {
         if (out_last_id != NULL) {
             *out_last_id = sqlite_last_id(db);
@@ -612,26 +612,27 @@ sqlite_advisory_unlock(corm_t* db, int64_t lock_id)
 }
 
 static corm_backend_t sqlite3_backend = {
+    CORM_BACKEND_HEADER,
     .name = "sqlite3",
     .type = CORM_BACKEND_SQLITE,
     .open = sqlite_open,
     .close = sqlite_close,
     .ping = sqlite_ping,
-    .exec = sqlite_exec,
+    .exec = corm__sqlite_exec,
     .query = sqlite_query,
     .begin = sqlite_begin,
     .commit = sqlite_commit,
     .rollback = sqlite_rollback,
-    .escape_string = sqlite_escape,
+    .escape_string = corm__sqlite_escape,
     .last_insert_id = sqlite_last_id,
     .rows_affected = sqlite_affected,
-    .describe_table = sqlite_describe_table,
-    .describe_indexes = sqlite_describe_indexes,
+    .describe_table = corm__sqlite_describe_table,
+    .describe_indexes = corm__sqlite_describe_indexes,
     .advisory_lock = sqlite_advisory_lock,
     .advisory_unlock = sqlite_advisory_unlock,
     .exec2 = sqlite_exec2,
-    .create_index = sqlite_create_index,
-    .drop_index = sqlite_drop_index,
+    .create_index = corm__sqlite_create_index,
+    .drop_index = corm__sqlite_drop_index,
     .interrupt = sqlite_interrupt,
 };
 
@@ -652,6 +653,7 @@ corm_register_sqlite3_backend(void)
 
 /* Stub — no SQLite support */
 static corm_backend_t sqlite3_stub_backend = {
+    CORM_BACKEND_HEADER,
     .name = "sqlite3 (unavailable)",
     .type = CORM_BACKEND_SQLITE,
 };

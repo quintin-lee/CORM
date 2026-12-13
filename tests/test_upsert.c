@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -61,39 +61,18 @@ static void
 test_build_sqlite_upsert(void)
 {
     TEST("SQLite: ON CONFLICT DO NOTHING");
-    corm_query_t mock;
-    memset(&mock, 0, sizeof(mock));
-    mock.model = &upsert_user_model;
-    mock.op = CORM_OP_INSERT;
-    corm_strbuf_init(&mock.where);
-    corm_strbuf_init(&mock.order);
-    corm_strbuf_init(&mock.group);
-    corm_strbuf_init(&mock.having);
-    corm_strbuf_init(&mock.joins);
-    corm_strbuf_init(&mock.select_cols);
-    corm_strbuf_init(&mock.set_clause);
-    corm_strbuf_init(&mock.conflict_cols);
-    corm_strbuf_init(&mock.conflict_action);
-    corm_strbuf_init(&mock.last_build_sql);
-    corm_strbuf_append(&mock.conflict_cols, "name");
-    corm_strbuf_append(&mock.conflict_action, "DO NOTHING");
+    corm_query_t* q = corm_query_new(NULL, &upsert_user_model);
+    assert(q != NULL);
+    corm_query_op(q, CORM_OP_INSERT);
+    corm_query_on_conflict(q, "name", "DO NOTHING");
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
-    corm_build_sql(&mock, &sql, CORM_BACKEND_SQLITE);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
     const char* result = corm_strbuf_cstr(&sql);
     assert(strstr(result, "ON CONFLICT(name) DO NOTHING") != NULL);
     corm_strbuf_free(&sql);
-    corm_strbuf_free(&mock.where);
-    corm_strbuf_free(&mock.order);
-    corm_strbuf_free(&mock.group);
-    corm_strbuf_free(&mock.having);
-    corm_strbuf_free(&mock.joins);
-    corm_strbuf_free(&mock.select_cols);
-    corm_strbuf_free(&mock.set_clause);
-    corm_strbuf_free(&mock.conflict_cols);
-    corm_strbuf_free(&mock.conflict_action);
-    corm_strbuf_free(&mock.last_build_sql);
+    corm_query_free(q);
     PASS();
 }
 
@@ -101,41 +80,19 @@ static void
 test_build_sqlite_upsert_update(void)
 {
     TEST("SQLite: ON CONFLICT DO UPDATE SET");
-    corm_query_t mock;
-    memset(&mock, 0, sizeof(mock));
-    mock.model = &upsert_user_model;
-    mock.op = CORM_OP_INSERT;
-    corm_strbuf_init(&mock.where);
-    corm_strbuf_init(&mock.order);
-    corm_strbuf_init(&mock.group);
-    corm_strbuf_init(&mock.having);
-    corm_strbuf_init(&mock.joins);
-    corm_strbuf_init(&mock.select_cols);
-    corm_strbuf_init(&mock.set_clause);
-    corm_strbuf_init(&mock.conflict_cols);
-    corm_strbuf_init(&mock.conflict_action);
-    corm_strbuf_init(&mock.last_build_sql);
-    corm_strbuf_append(&mock.conflict_cols, "name");
-    corm_strbuf_append(&mock.conflict_action,
-                       "DO UPDATE SET age=excluded.age, score=excluded.score");
+    corm_query_t* q = corm_query_new(NULL, &upsert_user_model);
+    assert(q != NULL);
+    corm_query_op(q, CORM_OP_INSERT);
+    corm_query_on_conflict(q, "name", "DO UPDATE SET age=excluded.age, score=excluded.score");
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
-    corm_build_sql(&mock, &sql, CORM_BACKEND_SQLITE);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
     const char* result = corm_strbuf_cstr(&sql);
     assert(strstr(result, "ON CONFLICT(name)") != NULL);
     assert(strstr(result, "DO UPDATE SET age=excluded.age") != NULL);
     corm_strbuf_free(&sql);
-    corm_strbuf_free(&mock.where);
-    corm_strbuf_free(&mock.order);
-    corm_strbuf_free(&mock.group);
-    corm_strbuf_free(&mock.having);
-    corm_strbuf_free(&mock.joins);
-    corm_strbuf_free(&mock.select_cols);
-    corm_strbuf_free(&mock.set_clause);
-    corm_strbuf_free(&mock.conflict_cols);
-    corm_strbuf_free(&mock.conflict_action);
-    corm_strbuf_free(&mock.last_build_sql);
+    corm_query_free(q);
     PASS();
 }
 
@@ -143,27 +100,14 @@ static void
 test_build_pg_upsert(void)
 {
     TEST("PostgreSQL: ON CONFLICT DO UPDATE SET (with $N placeholders)");
-    corm_query_t mock;
-    memset(&mock, 0, sizeof(mock));
-    mock.model = &upsert_user_model;
-    mock.op = CORM_OP_INSERT;
-    corm_strbuf_init(&mock.where);
-    corm_strbuf_init(&mock.order);
-    corm_strbuf_init(&mock.group);
-    corm_strbuf_init(&mock.having);
-    corm_strbuf_init(&mock.joins);
-    corm_strbuf_init(&mock.select_cols);
-    corm_strbuf_init(&mock.set_clause);
-    corm_strbuf_init(&mock.conflict_cols);
-    corm_strbuf_init(&mock.conflict_action);
-    corm_strbuf_init(&mock.last_build_sql);
-    corm_strbuf_append(&mock.conflict_cols, "name");
-    corm_strbuf_append(&mock.conflict_action,
-                       "DO UPDATE SET age=excluded.age, score=excluded.score");
+    corm_query_t* q = corm_query_new(NULL, &upsert_user_model);
+    assert(q != NULL);
+    corm_query_op(q, CORM_OP_INSERT);
+    corm_query_on_conflict(q, "name", "DO UPDATE SET age=excluded.age, score=excluded.score");
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
-    corm_build_sql(&mock, &sql, CORM_BACKEND_POSTGRES);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_POSTGRES) == CORM_OK);
     const char* result = corm_strbuf_cstr(&sql);
     assert(strstr(result, "ON CONFLICT(name)") != NULL);
     assert(strstr(result, "DO UPDATE SET age=excluded.age") != NULL);
@@ -171,16 +115,7 @@ test_build_pg_upsert(void)
     assert(strchr(result, '$') != NULL);
     assert(strchr(result, '?') == NULL);
     corm_strbuf_free(&sql);
-    corm_strbuf_free(&mock.where);
-    corm_strbuf_free(&mock.order);
-    corm_strbuf_free(&mock.group);
-    corm_strbuf_free(&mock.having);
-    corm_strbuf_free(&mock.joins);
-    corm_strbuf_free(&mock.select_cols);
-    corm_strbuf_free(&mock.set_clause);
-    corm_strbuf_free(&mock.conflict_cols);
-    corm_strbuf_free(&mock.conflict_action);
-    corm_strbuf_free(&mock.last_build_sql);
+    corm_query_free(q);
     PASS();
 }
 
@@ -188,42 +123,21 @@ static void
 test_build_mysql_upsert(void)
 {
     TEST("MySQL: ON DUPLICATE KEY UPDATE");
-    corm_query_t mock;
-    memset(&mock, 0, sizeof(mock));
-    mock.model = &upsert_user_model;
-    mock.op = CORM_OP_INSERT;
-    corm_strbuf_init(&mock.where);
-    corm_strbuf_init(&mock.order);
-    corm_strbuf_init(&mock.group);
-    corm_strbuf_init(&mock.having);
-    corm_strbuf_init(&mock.joins);
-    corm_strbuf_init(&mock.select_cols);
-    corm_strbuf_init(&mock.set_clause);
-    corm_strbuf_init(&mock.conflict_cols);
-    corm_strbuf_init(&mock.conflict_action);
-    corm_strbuf_init(&mock.last_build_sql);
-    corm_strbuf_append(&mock.conflict_cols, "name");
-    corm_strbuf_append(&mock.conflict_action, "age=VALUES(age), score=VALUES(score)");
+    corm_query_t* q = corm_query_new(NULL, &upsert_user_model);
+    assert(q != NULL);
+    corm_query_op(q, CORM_OP_INSERT);
+    corm_query_on_conflict(q, "name", "age=VALUES(age), score=VALUES(score)");
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
-    corm_build_sql(&mock, &sql, CORM_BACKEND_MYSQL);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_MYSQL) == CORM_OK);
     const char* result = corm_strbuf_cstr(&sql);
     assert(strstr(result, "ON DUPLICATE KEY UPDATE") != NULL);
     assert(strstr(result, "age=VALUES(age)") != NULL);
     /* MySQL should NOT have ON CONFLICT syntax */
     assert(strstr(result, "ON CONFLICT") == NULL);
     corm_strbuf_free(&sql);
-    corm_strbuf_free(&mock.where);
-    corm_strbuf_free(&mock.order);
-    corm_strbuf_free(&mock.group);
-    corm_strbuf_free(&mock.having);
-    corm_strbuf_free(&mock.joins);
-    corm_strbuf_free(&mock.select_cols);
-    corm_strbuf_free(&mock.set_clause);
-    corm_strbuf_free(&mock.conflict_cols);
-    corm_strbuf_free(&mock.conflict_action);
-    corm_strbuf_free(&mock.last_build_sql);
+    corm_query_free(q);
     PASS();
 }
 
@@ -231,27 +145,14 @@ static void
 test_build_oracle_upsert(void)
 {
     TEST("Oracle: MERGE INTO (DO NOTHING & DO UPDATE SET)");
-    corm_query_t mock;
-    memset(&mock, 0, sizeof(mock));
-    mock.model = &upsert_user_model;
-    mock.op = CORM_OP_INSERT;
-    corm_strbuf_init(&mock.where);
-    corm_strbuf_init(&mock.order);
-    corm_strbuf_init(&mock.group);
-    corm_strbuf_init(&mock.having);
-    corm_strbuf_init(&mock.joins);
-    corm_strbuf_init(&mock.select_cols);
-    corm_strbuf_init(&mock.set_clause);
-    corm_strbuf_init(&mock.conflict_cols);
-    corm_strbuf_init(&mock.conflict_action);
-    corm_strbuf_init(&mock.last_build_sql);
-
-    corm_strbuf_append(&mock.conflict_cols, "name");
-    corm_strbuf_append(&mock.conflict_action, "DO NOTHING");
+    corm_query_t* q = corm_query_new(NULL, &upsert_user_model);
+    assert(q != NULL);
+    corm_query_op(q, CORM_OP_INSERT);
+    corm_query_on_conflict(q, "name", "DO NOTHING");
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
-    assert(corm_build_sql(&mock, &sql, CORM_BACKEND_ORACLE) == CORM_OK);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_ORACLE) == CORM_OK);
     const char* res_nothing = corm_strbuf_cstr(&sql);
     assert(strstr(res_nothing, "MERGE INTO \"upsert_users\" tgt") != NULL);
     assert(strstr(res_nothing, "FROM DUAL) src ON (tgt.\"name\" = src.\"name\")") != NULL);
@@ -260,29 +161,16 @@ test_build_oracle_upsert(void)
     assert(strstr(res_nothing, ":1 AS \"name\"") != NULL);
     corm_strbuf_free(&sql);
 
-    corm_strbuf_free(&mock.conflict_action);
-    corm_strbuf_init(&mock.conflict_action);
-    corm_strbuf_append(&mock.conflict_action,
-                       "DO UPDATE SET age=excluded.age, score=excluded.score");
+    corm_query_on_conflict(q, "name", "DO UPDATE SET age=excluded.age, score=excluded.score");
     corm_strbuf_init(&sql);
-    assert(corm_build_sql(&mock, &sql, CORM_BACKEND_ORACLE) == CORM_OK);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_ORACLE) == CORM_OK);
     const char* res_upd = corm_strbuf_cstr(&sql);
     assert(strstr(res_upd,
                   "WHEN MATCHED THEN UPDATE SET \"age\"=src.\"age\", \"score\"=src.\"score\"") !=
            NULL);
     assert(strstr(res_upd, "WHEN NOT MATCHED THEN INSERT") != NULL);
     corm_strbuf_free(&sql);
-
-    corm_strbuf_free(&mock.where);
-    corm_strbuf_free(&mock.order);
-    corm_strbuf_free(&mock.group);
-    corm_strbuf_free(&mock.having);
-    corm_strbuf_free(&mock.joins);
-    corm_strbuf_free(&mock.select_cols);
-    corm_strbuf_free(&mock.set_clause);
-    corm_strbuf_free(&mock.conflict_cols);
-    corm_strbuf_free(&mock.conflict_action);
-    corm_strbuf_free(&mock.last_build_sql);
+    corm_query_free(q);
     PASS();
 }
 
@@ -290,38 +178,18 @@ static void
 test_build_no_upsert(void)
 {
     TEST("No ON CONFLICT clause when not configured");
-    corm_query_t mock;
-    memset(&mock, 0, sizeof(mock));
-    mock.model = &upsert_user_model;
-    mock.op = CORM_OP_INSERT;
-    corm_strbuf_init(&mock.where);
-    corm_strbuf_init(&mock.order);
-    corm_strbuf_init(&mock.group);
-    corm_strbuf_init(&mock.having);
-    corm_strbuf_init(&mock.joins);
-    corm_strbuf_init(&mock.select_cols);
-    corm_strbuf_init(&mock.set_clause);
-    corm_strbuf_init(&mock.conflict_cols);
-    corm_strbuf_init(&mock.conflict_action);
-    corm_strbuf_init(&mock.last_build_sql);
+    corm_query_t* q = corm_query_new(NULL, &upsert_user_model);
+    assert(q != NULL);
+    corm_query_op(q, CORM_OP_INSERT);
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
-    corm_build_sql(&mock, &sql, CORM_BACKEND_SQLITE);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
     const char* result = corm_strbuf_cstr(&sql);
     assert(strstr(result, "ON CONFLICT") == NULL);
     assert(strstr(result, "ON DUPLICATE KEY") == NULL);
     corm_strbuf_free(&sql);
-    corm_strbuf_free(&mock.where);
-    corm_strbuf_free(&mock.order);
-    corm_strbuf_free(&mock.group);
-    corm_strbuf_free(&mock.having);
-    corm_strbuf_free(&mock.joins);
-    corm_strbuf_free(&mock.select_cols);
-    corm_strbuf_free(&mock.set_clause);
-    corm_strbuf_free(&mock.conflict_cols);
-    corm_strbuf_free(&mock.conflict_action);
-    corm_strbuf_free(&mock.last_build_sql);
+    corm_query_free(q);
     PASS();
 }
 
@@ -442,21 +310,18 @@ static void
 test_upsert_clear(void)
 {
     TEST("ON CONFLICT cleared when constraint_cols is NULL");
-    corm_query_t mock;
-    memset(&mock, 0, sizeof(mock));
-    corm_strbuf_init(&mock.conflict_cols);
-    corm_strbuf_init(&mock.conflict_action);
-    corm_strbuf_init(&mock.last_build_sql);
-    corm_strbuf_append(&mock.conflict_cols, "name");
-    corm_strbuf_append(&mock.conflict_action, "DO NOTHING");
+    corm_query_t* q = corm_query_new(NULL, &upsert_user_model);
+    assert(q != NULL);
+    corm_query_op(q, CORM_OP_INSERT);
+    corm_query_on_conflict(q, "name", "DO NOTHING");
+    corm_query_on_conflict(q, NULL, NULL);
 
-    corm_query_on_conflict(&mock, NULL, NULL);
-    assert(mock.conflict_cols.len == 0);
-    assert(mock.conflict_action.len == 0);
-
-    corm_strbuf_free(&mock.conflict_cols);
-    corm_strbuf_free(&mock.conflict_action);
-    corm_strbuf_free(&mock.last_build_sql);
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    assert(corm_build_sql(q, &sql, CORM_BACKEND_SQLITE) == CORM_OK);
+    assert(strstr(corm_strbuf_cstr(&sql), "ON CONFLICT") == NULL);
+    corm_strbuf_free(&sql);
+    corm_query_free(q);
     PASS();
 }
 

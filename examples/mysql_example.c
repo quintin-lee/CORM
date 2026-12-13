@@ -1,4 +1,4 @@
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -85,14 +85,14 @@ main(void)
     corm_result_t* res = NULL;
     err = corm_raw(db, "SELECT * FROM users ORDER BY score DESC", &res);
     if (err == CORM_OK && res) {
-        printf("   Found %d record(s):\n", res->row_count);
+        printf("   Found %d record(s):\n", corm_result_row_count(res));
         corm_result_reset(res);
         int row_num = 1;
-        while (corm_result_next(res)) {
-            int         id = (int)corm_result_int(res, res->current_row, 0);
-            const char* name = corm_result_string(res, res->current_row, 1);
-            int         age = (int)corm_result_int(res, res->current_row, 2);
-            double      score = corm_result_double(res, res->current_row, 3);
+        for (int r = 0; corm_result_next(res); r++) {
+            int         id = (int)corm_result_int(res, r, 0);
+            const char* name = corm_result_string(res, r, 1);
+            int         age = (int)corm_result_int(res, r, 2);
+            double      score = corm_result_double(res, r, 3);
             printf("   %d. [%d] %s — Age: %d, Score: %.1f\n",
                    row_num++,
                    id,

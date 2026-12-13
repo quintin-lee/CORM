@@ -5,7 +5,7 @@
 #ifndef CORM_MODEL_H
 #define CORM_MODEL_H
 
-#include "types.h"
+#include "corm/types.h"
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -54,6 +54,7 @@ typedef struct corm_field {
     const char*          description;   /**< Documentation string (may be NULL) */
     corm_field_encode_fn encode;        /**< Custom encoder (may be NULL) */
     corm_field_decode_fn decode;        /**< Custom decoder (may be NULL) */
+    void*                _reserved[2];  /**< Reserved for 1.x ABI stability */
 } corm_field_t;
 
 struct corm;
@@ -73,6 +74,7 @@ typedef struct {
     corm_relation_type_t type;         /**< Cardinality of the relationship */
     const char*          target_table; /**< Target model table name */
     const char*          foreign_key;  /**< Foreign key column in the target table */
+    void*                _reserved[2]; /**< Reserved for 1.x ABI stability */
 } corm_relation_t;
 
 /** ORM model definition mapping a C struct to a database table. */
@@ -90,49 +92,52 @@ struct corm_model {
                                  keys (NULL if single PK) */
     int              primary_key_count; /**< Number of entries in primary_keys[] (0 = single
                            PK via primary_key) */
+    void*            _reserved[2];      /**< Reserved for 1.x ABI stability */
 };
 typedef struct corm_model corm_model_t;
 
 /** Validate model schema definition (checks non-null names, struct size, valid
  *  field identifiers, and duplicate field names). */
-extern corm_err_t corm_validate_model(const corm_model_t* model);
+CORM_API corm_err_t corm_validate_model(const corm_model_t* model);
 
 /** Get the number of fields in a model. */
-extern int corm_model_field_count(const corm_model_t* model);
+CORM_API int corm_model_field_count(const corm_model_t* model);
 
 /** Get a pointer to the field at index i (0-based).
  *  Returns NULL if i is out of range. */
-extern corm_field_t* corm_model_field_at(const corm_model_t* model, int i);
+CORM_API corm_field_t* corm_model_field_at(const corm_model_t* model, int i);
 
 /** Get the type name string for a corm_field_type_t (e.g. "INT", "STRING"). */
-extern const char* corm_field_type_name(corm_field_type_t type);
+CORM_API const char* corm_field_type_name(corm_field_type_t type);
 
 /** Check if a field is nullable (no CORM_FLAG_NOT_NULL set). */
-extern int corm_field_is_nullable(const corm_field_t* field);
+CORM_API int corm_field_is_nullable(const corm_field_t* field);
 
 /** Get the flags bitmask of a field. */
-extern unsigned int corm_field_flags(const corm_field_t* field);
+CORM_API unsigned int corm_field_flags(const corm_field_t* field);
 
 /** Encode a field value from a record into a string.
  *  Uses the field's custom encode function if set, otherwise uses a built-in default.
  *  buf must have at least bufsz bytes. Returns CORM_OK on success. */
-extern corm_err_t
-corm_field_encode(const corm_field_t* field, const void* record, char* buf, size_t bufsz);
+CORM_API corm_err_t corm_field_encode(const corm_field_t* field,
+                                      const void*         record,
+                                      char*               buf,
+                                      size_t              bufsz);
 
 /** Decode a field value from a string into a record.
  *  Uses the field's custom decode function if set, otherwise uses a built-in default.
  *  Returns CORM_OK on success. */
-extern corm_err_t corm_field_decode(const corm_field_t* field, void* record, const char* src);
+CORM_API corm_err_t corm_field_decode(const corm_field_t* field, void* record, const char* src);
 
 /** Serialize a model record to a JSON string.
  *  Allocates the output buffer with corm_malloc; caller must corm_free().
  *  Returns CORM_OK on success, sets *out to the allocated buffer. */
-extern corm_err_t corm_model_to_json(const corm_model_t* model, const void* record, char** out);
+CORM_API corm_err_t corm_model_to_json(const corm_model_t* model, const void* record, char** out);
 
 /** Deserialize a JSON string into a model record.
  *  Supports the JSON format produced by corm_model_to_json().
  *  Returns CORM_OK on success. */
-extern corm_err_t corm_model_from_json(const corm_model_t* model, void* record, const char* json);
+CORM_API corm_err_t corm_model_from_json(const corm_model_t* model, void* record, const char* json);
 
 /** Generate a protobuf .proto definition for a model.
  *  Writes to the provided buffer (bufsz bytes). Returns the number of bytes written
@@ -143,12 +148,12 @@ extern corm_err_t corm_model_from_json(const corm_model_t* model, void* record, 
  *      string name = 2;
  *    }
  */
-extern int corm_model_to_proto(const corm_model_t* model, char* buf, size_t bufsz);
+CORM_API int corm_model_to_proto(const corm_model_t* model, char* buf, size_t bufsz);
 
 /** Generate an OpenAPI 3.0 schema fragment for a model.
  *  Writes JSON to the provided buffer. Returns CORM_OK on success.
  *  Output is a JSON object with "type", "properties", and optional "required" array. */
-extern corm_err_t corm_model_to_openapi(const corm_model_t* model, char* buf, size_t bufsz);
+CORM_API corm_err_t corm_model_to_openapi(const corm_model_t* model, char* buf, size_t bufsz);
 
 /** Convenience macro to define a corm_field_t from a struct type and field
  *  name.

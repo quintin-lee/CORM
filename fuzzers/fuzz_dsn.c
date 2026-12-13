@@ -1,7 +1,7 @@
 /* fuzzers/fuzz_dsn.c — fuzz entry point for MySQL, PostgreSQL, Oracle, and Redis DSN parsers */
 
 #include "../src/internal/corm_internal.h"
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 
 #include <stddef.h>
 #include <stdint.h>

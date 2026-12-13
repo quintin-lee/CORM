@@ -1,6 +1,6 @@
 #include "../src/cache/cache_internal.h"
 #include "../src/internal/corm_internal.h"
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "corm/expr.h"
 #include "corm/future.h"
 #include <assert.h>
@@ -121,6 +121,8 @@ mock_cache_set_noop(void* impl, const char* key, const void* data, size_t len, i
 }
 
 static const corm_cache_ops_t g_mock_payload_ops = {
+    .struct_size = sizeof(corm_cache_ops_t),
+    .abi_version = CORM_ABI_VERSION,
     .get = mock_cache_get_payload,
     .set = mock_cache_set_noop,
 };
@@ -152,8 +154,11 @@ test_sec06_cache_decode_oom_dos(void)
         'C', 'R', 'M', 'C', 1, 0, 0, 0, 0x00, 0x10, 0x00, 0x00, 0x40, 0x42, 0x0F, 0x00};
     mock_payload_cache_t impl = {.payload = dos_hdr, .len = sizeof(dos_hdr)};
     corm_cache_t         mc = {.name = "mock", .ops = &g_mock_payload_ops, .impl = &impl};
-    corm_cache_config_t  cfg = {.default_ttl_ms = 60000, .key_prefix = "sec06", .fail_open = false};
-    assert(corm_attach_cache(db, &mc, cfg) == CORM_OK);
+    corm_cache_config_t  cfg = {.struct_size = sizeof(corm_cache_config_t),
+                                .default_ttl_ms = 60000,
+                                .key_prefix = "sec06",
+                                .fail_open = false};
+    assert(corm_attach_cache(db, &mc, &cfg) == CORM_OK);
 
     corm_query_t*  q = corm_query_new(db, &m);
     corm_result_t* res = NULL;
@@ -208,8 +213,11 @@ test_sec07_type_confusion_guards(void)
     };
     mock_payload_cache_t impl = {.payload = bad_type_payload, .len = sizeof(bad_type_payload)};
     corm_cache_t         mc = {.name = "mock", .ops = &g_mock_payload_ops, .impl = &impl};
-    corm_cache_config_t  cfg = {.default_ttl_ms = 60000, .key_prefix = "sec07", .fail_open = false};
-    assert(corm_attach_cache(db, &mc, cfg) == CORM_OK);
+    corm_cache_config_t  cfg = {.struct_size = sizeof(corm_cache_config_t),
+                                .default_ttl_ms = 60000,
+                                .key_prefix = "sec07",
+                                .fail_open = false};
+    assert(corm_attach_cache(db, &mc, &cfg) == CORM_OK);
 
     corm_query_t*  q = corm_query_new(db, &m);
     corm_result_t* r = NULL;
@@ -397,6 +405,8 @@ mock_keycap_incr(void* impl, const char* key, int64_t* out_val)
 }
 
 static const corm_cache_ops_t g_mock_keycap_ops = {
+    .struct_size = sizeof(corm_cache_ops_t),
+    .abi_version = CORM_ABI_VERSION,
     .get = mock_keycap_get,
     .set = mock_keycap_set,
     .incr = mock_keycap_incr,
@@ -428,8 +438,11 @@ test_sec15_sha256_cache_key_and_bounds(void)
 
     mock_keycap_cache_t cap = {0};
     corm_cache_t        mc = {.name = "keycap", .ops = &g_mock_keycap_ops, .impl = &cap};
-    corm_cache_config_t cfg = {.default_ttl_ms = 60000, .key_prefix = "sec15", .fail_open = false};
-    assert(corm_attach_cache(db, &mc, cfg) == CORM_OK);
+    corm_cache_config_t cfg = {.struct_size = sizeof(corm_cache_config_t),
+                               .default_ttl_ms = 60000,
+                               .key_prefix = "sec15",
+                               .fail_open = false};
+    assert(corm_attach_cache(db, &mc, &cfg) == CORM_OK);
 
     corm_query_t*  q = corm_query_new(db, &m);
     corm_result_t* r = NULL;
@@ -668,7 +681,7 @@ test_sec24_expr_max_depth(void)
     assert(corm_cache_memory_open(&cache) == CORM_OK);
     corm_cache_config_t cfg = CORM_CACHE_DEFAULT_CONFIG;
     cfg.fail_open = false;
-    assert(corm_attach_cache(db, cache, cfg) == CORM_OK);
+    assert(corm_attach_cache(db, cache, &cfg) == CORM_OK);
 
     static corm_field_t f24[] = {
         {.name = "id",
@@ -887,8 +900,11 @@ test_sec30_result_decode_zero_cols(void)
     const uint8_t        zc2[16] = {'C', 'R', 'M', 'C', 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0};
     mock_payload_cache_t impl = {.payload = zc2, .len = sizeof(zc2)};
     corm_cache_t         mc = {.name = "mock30", .ops = &g_mock_payload_ops, .impl = &impl};
-    corm_cache_config_t  cfg = {.default_ttl_ms = 60000, .key_prefix = "sec30", .fail_open = false};
-    assert(corm_attach_cache(db, &mc, cfg) == CORM_OK);
+    corm_cache_config_t  cfg = {.struct_size = sizeof(corm_cache_config_t),
+                                .default_ttl_ms = 60000,
+                                .key_prefix = "sec30",
+                                .fail_open = false};
+    assert(corm_attach_cache(db, &mc, &cfg) == CORM_OK);
 
     corm_query_t*  q = corm_query_new(db, &m30);
     corm_result_t* res = NULL;
@@ -1281,12 +1297,11 @@ sec42_worker(void* arg)
 {
     sec42_ctx_t* ctx = (sec42_ctx_t*)arg;
     static int   ud1 = 42, ud2 = 43;
-    char         ebuf[128];
     for (int i = 0; i < 40; i++) {
         (void)corm_ping(ctx->db);
         (void)corm_exec(ctx->db, (i % 3 == 0) ? "INVALID SQL ?" : "SELECT 1");
         corm_set_logger(ctx->db, (i & 1) ? sec42_noop_logger : NULL, (i & 1) ? &ud1 : &ud2);
-        (void)corm_last_error(ctx->db, ebuf, sizeof(ebuf));
+        (void)corm_get_error(ctx->db);
         int idx = (ctx->tid * 40 + i) % ctx->model_count;
         (void)corm_register_model(ctx->db, &ctx->models[idx]);
         (void)corm_find_model(ctx->db, ctx->models[idx].table_name);
@@ -2347,8 +2362,7 @@ test_sec70_null_guards(void)
 
     corm_t* db = NULL;
     assert(corm_open(":memory:", &db) == CORM_OK);
-    char ebuf[16];
-    assert(corm_last_error(db, ebuf, 0) == CORM_ERR_BOUNDS);
+    assert(corm_get_error(NULL) == NULL);
     assert(corm_create_one(db, NULL, &dummy, NULL) == CORM_ERR_NULL);
     assert(corm_find_one(db, NULL, NULL, &dummy) == CORM_ERR_NULL);
     assert(corm_count(db, NULL, NULL, &dummy) == CORM_ERR_NULL);
@@ -2831,6 +2845,7 @@ test_prod11_err_mapping_and_isolation(void)
    * rejects in-tx */
     corm_backend_t* orig_pg = corm_get_backend(CORM_BACKEND_POSTGRES);
     corm_backend_t  mock_pg = {
+        CORM_BACKEND_HEADER,
          .name = "mock_pg",
          .type = CORM_BACKEND_POSTGRES,
          .open = prod11_mock_open,
@@ -2865,7 +2880,7 @@ test_sanitize_sql_edge_cases(void)
     corm_config_t cfg = CORM_DEFAULT_CONFIG;
     cfg.sanitize_errors = true;
     corm_t* db = NULL;
-    assert(corm_open_with_config("sqlite3://:memory:", cfg, &db) == CORM_OK);
+    assert(corm_open_with_config("sqlite3://:memory:", &cfg, &db) == CORM_OK);
 
     /* 1. Redacts single, double, and backtick quotes */
     assert(corm_exec(db,
@@ -2942,7 +2957,7 @@ test_cov_err_str_and_sanitize_comments(void)
     corm_config_t cfg = CORM_DEFAULT_CONFIG;
     cfg.sanitize_errors = true;
     corm_t* db = NULL;
-    assert(corm_open_with_config("sqlite3://:memory:", cfg, &db) == CORM_OK);
+    assert(corm_open_with_config("sqlite3://:memory:", &cfg, &db) == CORM_OK);
 
     /* Line comment, block comment, MySQL # comment, and backslash-escaped quotes */
     assert(corm_exec(db,

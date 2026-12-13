@@ -16,7 +16,7 @@
  */
 
 #define _POSIX_C_SOURCE 200809L
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <assert.h>
 #include <inttypes.h>
 #include <pthread.h>
@@ -110,7 +110,7 @@ test_mongodb_tls_scram_connect(void)
     corm_config_t cfg = CORM_DEFAULT_CONFIG;
     cfg.timeout_ms = 10000;
     corm_t*    db = NULL;
-    corm_err_t err = corm_open_with_config(tls_uri, cfg, &db);
+    corm_err_t err = corm_open_with_config(tls_uri, &cfg, &db);
     if (err != CORM_OK || !db) {
         fprintf(stderr, "mongodb tls/scram: open failed: %s\n", corm_err_string(err));
         return 0;
@@ -142,7 +142,7 @@ test_mongodb_tls_scram_connect(void)
     corm_query_t* q = corm_query_new(db, &mt_item_model);
     corm_query_where_expr(q, corm_expr_eq(corm_expr_column("code"), corm_expr_text("TLS-001")));
     corm_result_t* res = NULL;
-    if (corm_find(q, &res) != CORM_OK || !res || res->row_count != 1 ||
+    if (corm_find(q, &res) != CORM_OK || !res || corm_result_row_count(res) != 1 ||
         strcmp(corm_result_string(res, 0, 1), "TLS-001") != 0 ||
         strcmp(corm_result_string(res, 0, 2), "TLS Item") != 0) {
         fprintf(stderr, "mongodb tls/scram: read-back failed\n");
@@ -179,7 +179,7 @@ test_mongodb_tls_bad_ca_reject(void)
     corm_config_t cfg = CORM_DEFAULT_CONFIG;
     cfg.timeout_ms = 3000;
     corm_t*    db = NULL;
-    corm_err_t err = corm_open_with_config(bad_ca_uri, cfg, &db);
+    corm_err_t err = corm_open_with_config(bad_ca_uri, &cfg, &db);
     if (err == CORM_OK && db) {
         err = corm_ping(db);
         corm_close(db);
@@ -284,7 +284,7 @@ mt_count_category(corm_t* db, const char* category, int* out_count)
         corm_result_release(res);
         return 0;
     }
-    *out_count = res->row_count;
+    *out_count = corm_result_row_count(res);
     corm_result_release(res);
     return 1;
 }
@@ -311,7 +311,7 @@ test_mongodb_replica_set_txn(void)
     cfg.timeout_ms = 10000;
 
     corm_pool_t* pool = NULL;
-    corm_err_t   oerr = corm_pool_create(dsn, cfg, &pool);
+    corm_err_t   oerr = corm_pool_create(dsn, &cfg, &pool);
     if (oerr != CORM_OK || !pool) {
         fprintf(stderr, "mongodb replica-set txn: pool create failed: %s\n", corm_err_string(oerr));
         return 0;

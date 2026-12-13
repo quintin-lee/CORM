@@ -44,20 +44,27 @@ typedef struct mem_lock_entry {
     struct mem_lock_entry* next;
 } mem_lock_entry_t;
 
+typedef struct mem_fence_entry {
+    char*                   key;
+    uint64_t                seq;
+    struct mem_fence_entry* next;
+} mem_fence_entry_t;
+
 typedef struct {
-    pthread_mutex_t   mu;
-    mem_kv_entry_t*   buckets[MEM_CACHE_BUCKETS];
-    mem_kv_entry_t*   ver_buckets[MEM_VER_BUCKETS];
-    mem_kv_entry_t*   lru_head;
-    mem_kv_entry_t*   lru_tail;
-    size_t            entry_count;
-    size_t            total_bytes;
-    size_t            total_meta_bytes;
-    size_t            max_entries;
-    size_t            max_bytes;
-    mem_lock_entry_t* lock_buckets[MEM_LOCK_BUCKETS];
-    size_t            lock_count;
-    size_t            lock_prune_cursor;
+    pthread_mutex_t    mu;
+    mem_kv_entry_t*    buckets[MEM_CACHE_BUCKETS];
+    mem_kv_entry_t*    ver_buckets[MEM_VER_BUCKETS];
+    mem_kv_entry_t*    lru_head;
+    mem_kv_entry_t*    lru_tail;
+    size_t             entry_count;
+    size_t             total_bytes;
+    size_t             total_meta_bytes;
+    size_t             max_entries;
+    size_t             max_bytes;
+    mem_lock_entry_t*  lock_buckets[MEM_LOCK_BUCKETS];
+    mem_fence_entry_t* fence_buckets[MEM_LOCK_BUCKETS];
+    size_t             lock_count;
+    size_t             lock_prune_cursor;
 } mem_cache_impl_t;
 
 /* ── In-memory cache & distributed lock provider (bounded LRU + hash index) ── */
@@ -579,10 +586,15 @@ mem_incr(void* impl, const char* key, int64_t* out_val)
     return CORM_OK;
 }
 
-/* Acquire an exclusive TTL lease lock if absent, expired, or already owned by `token`. */
+/* Acquire an exclusive TTL lease lock if absent or expired, and assign an
+ * atomic monotonic per-key fencing token under mc->mu. */
 static corm_err_t
-mem_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
+mem_lock_acquire(
+    void* impl, const char* key, const char* token, int64_t ttl_ms, uint64_t* out_fence)
 {
+    if (out_fence) {
+        *out_fence = 0;
+    }
     mem_cache_impl_t* mc = (mem_cache_impl_t*)impl;
     int64_t           now = corm_cache_now_ms();
     size_t            b = mem_lock_bucket(key);
@@ -602,13 +614,46 @@ mem_lock_acquire(void* impl, const char* key, const char* token, int64_t ttl_ms)
             return CORM_ERR_BOUNDS;
         }
     }
+    mem_fence_entry_t* fe = NULL;
+    for (mem_fence_entry_t* cur = mc->fence_buckets[b]; cur; cur = cur->next) {
+        if (strcmp(cur->key, key) == 0) {
+            fe = cur;
+            break;
+        }
+    }
+    mem_fence_entry_t* new_fe = NULL;
+    if (!fe) {
+        new_fe = (mem_fence_entry_t*)corm_calloc(1, sizeof(mem_fence_entry_t));
+        char* fk = corm_strdup(key);
+        if (!new_fe || !fk) {
+            corm_free(new_fe);
+            corm_free(fk);
+            pthread_mutex_unlock(&mc->mu);
+            return CORM_ERR_NOMEM;
+        }
+        new_fe->key = fk;
+        new_fe->seq = 0;
+    }
     mem_lock_entry_t* nl = (mem_lock_entry_t*)corm_calloc(1, sizeof(mem_lock_entry_t));
     char*             kcopy = corm_strdup(key);
     if (!nl || !kcopy) {
+        if (new_fe) {
+            corm_free(new_fe->key);
+            corm_free(new_fe);
+        }
         corm_free(nl);
         corm_free(kcopy);
         pthread_mutex_unlock(&mc->mu);
         return CORM_ERR_NOMEM;
+    }
+    if (new_fe) {
+        new_fe->next = mc->fence_buckets[b];
+        mc->fence_buckets[b] = new_fe;
+        fe = new_fe;
+    }
+    fe->seq++;
+    if (out_fence) {
+        *out_fence = fe->seq;
     }
     nl->key = kcopy;
     snprintf(nl->token, sizeof(nl->token), "%s", token);
@@ -714,6 +759,14 @@ mem_close(void* impl)
             lk = next;
         }
         mc->lock_buckets[b] = NULL;
+        mem_fence_entry_t* fe = mc->fence_buckets[b];
+        while (fe) {
+            mem_fence_entry_t* next = fe->next;
+            corm_free(fe->key);
+            corm_free(fe);
+            fe = next;
+        }
+        mc->fence_buckets[b] = NULL;
     }
     memset(mc->buckets, 0, sizeof(mc->buckets));
     mc->lru_head = NULL;
@@ -728,6 +781,8 @@ mem_close(void* impl)
 }
 
 static const corm_cache_ops_t g_mem_cache_ops = {
+    .struct_size = sizeof(corm_cache_ops_t),
+    .abi_version = CORM_ABI_VERSION,
     .get = mem_get,
     .set = mem_set,
     .del = mem_del,

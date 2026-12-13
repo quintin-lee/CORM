@@ -341,10 +341,21 @@ pool_untrack_active(corm_pool_t* pool, corm_t* db)
 }
 
 corm_err_t
-corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
+corm_pool_create(const char* dsn, const corm_config_t* config, corm_pool_t** out_pool)
 {
     if (!dsn || !out_pool) {
         return CORM_ERR_NULL;
+    }
+
+    corm_config_t local_cfg = CORM_DEFAULT_CONFIG;
+    if (config) {
+        if (config->struct_size < sizeof(size_t)) {
+            return CORM_ERR_MISMATCH;
+        }
+        size_t copy_sz =
+            config->struct_size < sizeof(local_cfg) ? config->struct_size : sizeof(local_cfg);
+        memcpy(&local_cfg, config, copy_sz);
+        local_cfg.struct_size = sizeof(local_cfg);
     }
 
     corm_pool_t* pool = NULL;
@@ -364,7 +375,7 @@ corm_pool_create(const char* dsn, corm_config_t config, corm_pool_t** out_pool)
         err = CORM_ERR_NOMEM;
         goto cleanup;
     }
-    pool->config = config;
+    pool->config = local_cfg;
     atomic_store_explicit(&pool->total_count, 0, memory_order_relaxed);
     atomic_store_explicit(&pool->active_count, 0, memory_order_relaxed);
     atomic_store_explicit(&pool->waiter_count, 0, memory_order_relaxed);
@@ -510,8 +521,8 @@ corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_stats)
     if (!out_stats) {
         return;
     }
+    memset(out_stats, 0, sizeof(*out_stats));
     if (!pool) {
-        memset(out_stats, 0, sizeof(*out_stats));
         return;
     }
     out_stats->total = (int)atomic_load_explicit(&pool->total_count, memory_order_relaxed);
@@ -647,7 +658,7 @@ pool_open_with_retry(corm_pool_t*           pool,
     int        retried = 0;
 
     do {
-        err = corm_open_with_config(pool->dsn, pool->config, &db);
+        err = corm_open_with_config(pool->dsn, &pool->config, &db);
         if (err == CORM_OK) {
             *out_db = db;
             return CORM_OK;

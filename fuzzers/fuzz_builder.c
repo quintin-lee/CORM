@@ -3,7 +3,7 @@
  * executes generated queries on a reusable in-memory SQLite handle.
  */
 
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>

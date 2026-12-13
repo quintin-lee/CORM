@@ -1,5 +1,5 @@
 #include "backend/oracle/oracle_internal.h"
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include "internal/corm_internal.h"
 #include <assert.h>
 #include <stdio.h>
@@ -44,6 +44,7 @@ test_builtin_and_validation(void)
     assert(corm_register_backend(CORM_BACKEND_SQLITE, NULL) == CORM_ERR_NULL);
 
     corm_backend_t wrong_type = {
+        CORM_BACKEND_HEADER,
         .name = "mismatch",
         .type = CORM_BACKEND_MYSQL,
     };
@@ -67,6 +68,8 @@ test_replace_and_capacity(void)
     int            added = 0;
     for (int i = 0; i < 8; i++) {
         memset(&extra[i], 0, sizeof(extra[i]));
+        extra[i].struct_size = sizeof(corm_backend_t);
+        extra[i].abi_version = CORM_ABI_VERSION;
         extra[i].name = "extra";
         extra[i].type = (corm_backend_type_t)(100 + i);
         corm_err_t rc = corm_register_backend(extra[i].type, &extra[i]);
@@ -80,12 +83,14 @@ test_replace_and_capacity(void)
     assert(added >= 1);
 
     /* Registry is now full; adding another new type must fail with CORM_ERR_GENERIC. */
-    corm_backend_t overflow = {.name = "overflow", .type = (corm_backend_type_t)999};
+    corm_backend_t overflow = {
+        CORM_BACKEND_HEADER, .name = "overflow", .type = (corm_backend_type_t)999};
     assert(corm_register_backend(overflow.type, &overflow) == CORM_ERR_GENERIC);
     assert(corm_get_backend(overflow.type) == NULL);
 
     /* Replacing an existing backend MUST succeed even when at capacity. */
     corm_backend_t custom_pg = {
+        CORM_BACKEND_HEADER,
         .name = "custom_pg",
         .type = CORM_BACKEND_POSTGRES,
         .open = custom_open,
@@ -404,6 +409,7 @@ test_oracle_dialect_and_mock_lifecycle(void)
     /* Mock Oracle backend: tx isolation, savepoint no-op, DDL, batch insert */
     corm_backend_t* orig_ora = corm_get_backend(CORM_BACKEND_ORACLE);
     corm_backend_t  mock_ora = {
+        CORM_BACKEND_HEADER,
          .name = "mock_oracle",
          .type = CORM_BACKEND_ORACLE,
          .open = mock_oracle_open,

@@ -3,7 +3,7 @@
  * @brief Thread-safe backend registry and lookup dispatch table.
  */
 #include "internal/corm_internal.h"
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +22,12 @@ corm_register_backend(corm_backend_type_t type, corm_backend_t* backend)
 {
     if (!backend) {
         return CORM_ERR_NULL;
+    }
+    if (backend->struct_size < offsetof(corm_backend_t, open)) {
+        return CORM_ERR_MISMATCH;
+    }
+    if (backend->abi_version != 0 && backend->abi_version != CORM_ABI_VERSION) {
+        return CORM_ERR_MISMATCH;
     }
     if (backend->type != type) {
         return CORM_ERR_TYPE;

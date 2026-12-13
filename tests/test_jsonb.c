@@ -1,5 +1,5 @@
 /* test_jsonb.c — JSON/JSONB type validation test */
-#include "corm/corm_pub.h"
+#include "corm/corm.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

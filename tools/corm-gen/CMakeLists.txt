@@ -1,11 +1,25 @@
 cmake_minimum_required(VERSION 3.10)
 
-add_executable(corm-gen corm_gen.c sql_parser.c codegen.c)
-target_link_libraries(corm-gen PRIVATE sqlite3)
-target_include_directories(corm-gen PRIVATE ${CMAKE_SOURCE_DIR}/include)
-if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(corm-gen PRIVATE -Wall -Wextra -Wformat=2 -Werror=format-security -fstack-protector-strong)
+if(SQLITE3_FOUND)
+    add_executable(corm-gen corm_gen.c sql_parser.c codegen.c)
+    if(SQLITE3_LIBRARIES)
+        target_link_libraries(corm-gen PRIVATE ${SQLITE3_LIBRARIES})
+    else()
+        target_link_libraries(corm-gen PRIVATE ${SQLITE3_LIBRARY})
+    endif()
+    if(SQLITE3_INCLUDE_DIRS)
+        target_include_directories(corm-gen PRIVATE ${SQLITE3_INCLUDE_DIRS})
+    elseif(SQLITE3_INCLUDE_DIR)
+        target_include_directories(corm-gen PRIVATE ${SQLITE3_INCLUDE_DIR})
+    endif()
+    target_include_directories(corm-gen PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(corm-gen PRIVATE -Wall -Wextra -Wformat=2 -Werror=format-security -fstack-protector-strong)
+    endif()
+    set_target_properties(corm-gen PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+    install(TARGETS corm-gen RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+else()
+    message(STATUS "corm-gen: skipped (SQLite3 not found)")
 endif()
-set_target_properties(corm-gen PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
-)

@@ -1,4 +1,4 @@
-#include "corm/slab.h"
+#include "memory/slab.h"
 #include "corm/types.h"
 #include <stdbool.h>
 #include <stdint.h>
