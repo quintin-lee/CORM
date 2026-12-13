@@ -22,7 +22,7 @@ static void
 build_pg_dsn(char* buf, size_t buf_sz)
 {
     const char* password = getenv("POSTGRES_PASSWORD");
-    const char* port     = getenv("POSTGRES_PORT");
+    const char* port = getenv("POSTGRES_PORT");
     const char* port_str = (port && port[0] != '\0') ? port : "5432";
     if (password && password[0] != '\0') {
         snprintf(buf, buf_sz, "postgres://postgres:%s@127.0.0.1:%s/postgres", password, port_str);
