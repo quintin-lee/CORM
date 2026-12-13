@@ -4,7 +4,7 @@ All notable changes to CORM will be documented in this file.
 
 ## [1.0.0] - 2026-12-13
 
-First stable 1.0.0 release with a frozen ABI (`CORM_ABI_VERSION 4`), opaque public handles, hidden internal symbols, CMake/pkg-config packaging, and full five-backend production hardening.
+First stable 1.0.0 release with a frozen ABI (`CORM_ABI_VERSION 4`), opaque public handles, hidden internal symbols, CMake/pkg-config packaging, and full five-backend production hardening. Post-1.0 versioning follows SemVer 2.0.0 (breaking changes → major, new features → minor, bug fixes → patch); frozen ABI version: `CORM_ABI_VERSION 4` (`SOVERSION 1`).
 
 ### Breaking Changes
 - **1.0.0 ABI v4 freeze & opaque handles**: Converted `corm_t`, `corm_query_t`, `corm_result_t`, `corm_future_t`, `corm_pool_t`, `corm_tx_t`, `corm_cache_t`, and `corm_migrator_t` into opaque handles in public headers. Added `CORM_VERSION_MAJOR=1`, `CORM_VERSION_MINOR=0`, `CORM_VERSION_PATCH=0`, `CORM_VERSION_STRING="1.0.0"`, and bumped `CORM_ABI_VERSION` to `4` (plus `_reserved[]` padding on public value structs).
