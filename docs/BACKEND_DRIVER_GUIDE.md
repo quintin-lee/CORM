@@ -20,11 +20,11 @@ Each backend driver implements functions for connection lifecycle, query executi
                      +-------------------+
                      |  corm_backend_t   |
                      +-------------------+
-                       /       |       \
-                      v        v        v
-           +------------+ +--------+ +------------+ +----------+
-           |  sqlite3   | | mysql  | |  postgres  | | mongodb  |
-           +------------+ +--------+ +------------+ +----------+
+                       /     |     |     \
+                      v      v     v      v
+           +---------+ +-----+ +------+ +-------+ +--------+
+           | sqlite3 | |mysql| |pg/lib| |mongodb| | oracle |
+           +---------+ +-----+ +------+ +-------+ +--------+
 ```
 
 ---
@@ -35,8 +35,10 @@ A backend implementation defines a static `corm_backend_t` struct with the follo
 
 ```c
 typedef struct corm_backend {
+  size_t struct_size;       /**< sizeof(corm_backend_t) — required (CORM_BACKEND_HEADER) */
+  uint32_t abi_version;     /**< CORM_ABI_VERSION (or 0 to skip check) */
   const char *name;         /**< Backend identifier (e.g., "sqlite3", "custom") */
-  corm_backend_type_t type; /**< Enum matching dialect logic (SQLITE, MYSQL, POSTGRES) */
+  corm_backend_type_t type; /**< Enum matching dialect logic (SQLITE, MYSQL, POSTGRES, ...) */
 
   /* Connection Lifecycle */
   corm_err_t (*open)(struct corm *db, const char *dsn);
@@ -80,6 +82,10 @@ typedef struct corm_backend {
   corm_err_t (*aggregate_query)(struct corm *db, const struct corm_query *q, corm_agg_op_t op,
                                 const char *field, corm_value_t *out_val);
   corm_err_t (*ensure_model)(struct corm *db, const struct corm_model *model);
+  corm_err_t (*create_index)(struct corm *db, const char *table, const char *column,
+                             const char *name, unsigned int flags);
+  corm_err_t (*drop_index)(struct corm *db, const char *table, const char *name);
+  void (*interrupt)(struct corm *db); /**< Optional thread-safe non-blocking query cancel */
 } corm_backend_t;
 ```
 
@@ -93,7 +99,7 @@ typedef struct corm_backend {
 
 ### Step 2: Implement `exec` and `query`
 - `exec`: Executes write queries (`INSERT`, `UPDATE`, `DELETE`, `DDL`). Sets `db->rows_affected_val` and `db->last_insert_id_val`.
-- `query`: Executes read queries (`SELECT`). Allocates and populates a `corm_result_t` using `corm_result_new(column_count, row_count)`.
+- `query`: Executes read queries (`SELECT`). Allocates and populates an opaque `corm_result_t` using `corm_result_new(column_count, row_count)`, `corm_result_set_column()`, and `corm_result_set_cell()`.
 - `exec2` (required for in-tree backends): returns `last_insert_id` and `rows_affected` atomically with the exec, avoiding a race between separate exec and getter calls. It is invoked with `backend_lock` already held and must not lock; set it to `NULL` only if you accept the fallback race.
 
 ### Step 3: Implement Advisory Locking (`advisory_lock` / `advisory_unlock`)
@@ -112,6 +118,7 @@ Register your driver at link time or runtime via `corm_register_backend()`:
 ```c
 corm_err_t corm_register_custom_backend(void) {
   static corm_backend_t custom_backend = {
+    CORM_BACKEND_HEADER,
     .name = "custom",
     .type = CORM_BACKEND_SQLITE,
     .open = custom_open,

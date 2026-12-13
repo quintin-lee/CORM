@@ -10,13 +10,13 @@ CORM is a lightweight GORM-inspired ORM/query builder for C. It provides:
 - A fluent query builder that assembles SQL from fragments
 - Expression tree AST for parameterized WHERE conditions
 - Async query execution via pthread worker threads
-- Backend abstraction via vtable dispatch (SQLite3, MySQL, PostgreSQL, MongoDB)
+- Backend abstraction via vtable dispatch (SQLite3, MySQL, PostgreSQL, MongoDB, Oracle)
 - Auto-migration from model definitions
 - Result sets with typed accessors and reference counting
 - Experimental arena-backed query/result for O(1) cleanup (see §19)
 - Schema metadata serialization (JSON, Protocol Buffers, OpenAPI)
 
-**Public API surface**: `include/corm/corm.h` — include this header (or individual headers from `include/corm/`) for the full API. Note: legacy tests and examples still include `src/corm_pub.h` (a thin forwarding header); this is a deferred header-layout refactor, not the recommended include path.
+**Public API surface**: `include/corm/corm.h` (or individual headers under `include/corm/`) exposes CORM 1.0.0's ABI v4 opaque handle surface (`CORM_API`-exported symbols with `-fvisibility=hidden`).
 
 ## Directory Structure
 
@@ -36,16 +36,17 @@ corm/
 │   ├── pool.h                  # Connection pool API + Prometheus stats
 │   ├── expr.h                  # Expression tree AST (corm_expr_t)
 │   ├── future.h                # Async query future (corm_future_t)
-│   ├── arena.h                 # Bump-pointer arena + objpool + slab
-│   ├── arena_query.h           # Arena-backed query wrapper
-│   └── arena_result.h          # Arena-backed result wrapper
+│   ├── migrator.h              # Versioned advisory-locked schema migrator
+│   ├── model_schema.h          # Record JSON / Proto / OpenAPI serialization
+│   ├── cache.h                 # Pluggable cache and distributed lock API
+│   └── strbuf.h                # Dynamic string buffer
 ├── src/
-│   ├── core/                   # Core entry, tx, error, result, datetime
+│   ├── core/                   # Core entry, allocator, tx, error, result, datetime
 │   ├── model/                  # Model registry & JSON/proto/OpenAPI schema
 │   ├── query/                  # Query builder, validate/exec/preload/batch, dialect & expr AST
 │   ├── migration/              # Auto-migration & versioned migrator
 │   ├── runtime/                # Connection pool, prepared stmt cache, async worker
-│   ├── backend/                # Database drivers (sqlite3/, mysql/, postgres/, mongodb/)
+│   ├── backend/                # Database drivers (sqlite3/, mysql/, postgres/, mongodb/, oracle/)
 │   ├── cache/                  # Pluggable cache providers (memory LRU & Redis)
 │   ├── memory/                 # Experimental allocators (not in libcorm; test_arena only)
 │   │   ├── arena.c             # Bump-pointer arena (O(1) reset)
@@ -103,7 +104,7 @@ corm_result_next(r) / corm_result_int()      ← Iterate rows, typed access
 
 ### 1. Connection (`corm.c`)
 
-**DSN Parsing**: Minimal URI parser recognizes `sqlite3://`, `sqlite://`, `mysql://`, `postgres://`, `postgresql://`. Default is SQLite3. The DSN format is `<backend>://<path>` where path is the database filename (SQLite) or connection string (MySQL/PostgreSQL).
+**DSN Parsing**: URI parser recognizes `sqlite3://`, `sqlite://`, `mysql://`, `postgres://`, `postgresql://`, `mongodb://`, `mongodb+srv://`, `oracle://`, and `oci://` (plain paths and `:memory:` default to SQLite3; unknown schemes fail closed with `CORM_ERR_DSN`).
 
 **struct corm** (defined in `src/internal/corm_internal.h:164` — condensed):
 ```c
@@ -210,6 +211,8 @@ Each backend implements `corm_backend_t`:
 
 ```c
 typedef struct corm_backend {
+    size_t struct_size; /* sizeof(corm_backend_t) (CORM_BACKEND_HEADER) */
+    uint32_t abi_version; /* CORM_ABI_VERSION (or 0 to skip) */
     const char* name;
     corm_backend_type_t type;
     /* connection lifecycle */
@@ -242,6 +245,9 @@ typedef struct corm_backend {
     corm_err_t (*aggregate_query)(corm_t*, const corm_query_t*, corm_agg_op_t,
                                   const char*, corm_value_t*);
     corm_err_t (*ensure_model)(corm_t*, const corm_model_t*);
+    corm_err_t (*create_index)(corm_t*, const char*, const char*, const char*, unsigned int);
+    corm_err_t (*drop_index)(corm_t*, const char*, const char*);
+    void (*interrupt)(corm_t*);
 } corm_backend_t;
 ```
 
@@ -272,6 +278,11 @@ typedef struct corm_backend {
 - `PQcmdTuples()` captured after exec/query to implement `rows_affected()`
 - Memory leak fixed: `char **tmp_strs` array tracks all strdup'd param strings, freed after execution
 - `describe_indexes` queries `pg_indexes` system catalog table
+
+**Oracle** (`backend/oracle/`):
+- Uses ODPI-C (`dpiConn`, `dpiStmt`, `dpiVar`) with `:1`, `:2` positional placeholders and double-quoted identifiers
+- Maps `ORA-*` codes (`corm_map_oracle_error()`), preserves `CORM_BLOB` (`LONG_RAW`), `CORM_DATETIME` UTC epochs, `NUMBER(19)` int64 precision, and `CORM_JSON`
+- Uses autonomous transactions around `DBMS_LOCK.ALLOCATE_UNIQUE` and idempotent index DDL
 
 ### 8. Result Set (`result.c`)
 
@@ -351,7 +362,7 @@ The statement cache stores backend-specific prepared statement handles keyed by 
 The pluggable logger intercepts all SQL execution events:
 
 - **Installation**: `corm_set_logger(db, callback_fn, user_data)`
-- **Callback type**: `void (*)(void *user_data, corm_log_level_t level, const char *sql, int64_t elapsed_us, corm_err_t err)`
+- **Callback type**: `void (*corm_logger_fn)(corm_log_level_t level, const char* sql, uint64_t elapsed_us, void* user_data)`
 - **Log levels**: `CORM_LOG_DEBUG`, `CORM_LOG_INFO`, `CORM_LOG_WARN`, `CORM_LOG_ERROR`
 - **Timing**: `elapsed_us` measures microseconds between SQL submission and completion
 - **Coverage**: Both `corm_exec()` and `corm_raw()` invoke the logger. All backend exec/query operations are timed.
@@ -470,12 +481,12 @@ Hex error codes replace negative integers: `0xXYZZ` where XX = category, ZZ = su
 
 ### 22. ABI Version (`include/corm/types.h`)
 
-Runtime ABI safety for shared-library usage:
+Runtime ABI safety for shared-library usage (`libcorm.so.1`, `SOVERSION 1`):
 
-- `CORM_ABI_VERSION 2` — version constant in `include/corm/types.h`
-- `corm_abi_version(db)` — returns the ABI version the library was compiled with
-- `corm_check_abi(db)` — returns 0 if runtime matches, non-zero if mismatch
-- `struct corm` has `uint32_t abi_version` as first field, set on open
+- `CORM_VERSION_STRING "1.0.0"` and `CORM_ABI_VERSION 4` in `include/corm/types.h`
+- Public handles (`corm_t`, `corm_query_t`, `corm_result_t`, `corm_future_t`, `corm_pool_t`, `corm_tx_t`, `corm_cache_t`, `corm_migrator_t`) are opaque in 1.0.0
+- `corm_version()`, `corm_library_abi_version()`, `corm_abi_version(db)`
+- `corm_check_abi(db)` — returns `CORM_OK` (0) if both runtime library and handle match `CORM_ABI_VERSION`, `CORM_ERR_MISMATCH` otherwise
 
 ### 23. Internal Utilities
 

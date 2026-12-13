@@ -16,14 +16,19 @@ CORM manages an in-process thread-safe connection pool (`corm_pool_t`) with `CLO
   * Disable CORM's prepared statement cache in `corm_config_t`:
     ```c
     corm_config_t cfg = CORM_DEFAULT_CONFIG;
-    cfg.stmt_cache_size = -1; /* uses unnamed PQexecParams on PostgreSQL */
+    cfg.stmt_cache_size = -1; /* uses unnamed PQexecParams on PostgreSQL and skips session SET statement_timeout/lock_timeout */
     ```
 * **Verification**: Verified in CI by [tests/test_pgbouncer_integration.c](../tests/test_pgbouncer_integration.c) against both `max_prepared_statements = 100` (`stmt_cache_size = 64`) and `max_prepared_statements = 0` (`stmt_cache_size = -1`).
 
 ### ProxySQL / Cloud RDS Proxy (MySQL)
 
-* **Timeouts**: Because `corm_backend_t.interrupt` is `NULL` for MySQL (`corm_mysql_close` scrubs credentials via `corm_secure_zero`), set server-side query limits (`MAX_EXECUTION_TIME`, `wait_timeout`) and `cfg.timeout_ms`.
+* **Timeouts & interrupt**: MySQL implements `.interrupt` (`mysql_interrupt()`) by issuing `KILL QUERY <tid>` on a separate control connection borrowed via `corm_pool_try_acquire()`, degrading to mark-only if no pool is attached or the pool is exhausted. Also configure server-side limits (`MAX_EXECUTION_TIME`, `wait_timeout`) and `cfg.timeout_ms`.
 * **Session pinning**: Prefer ProxySQL transaction-level multiplexing or set `cfg.stmt_cache_size = -1` if multiplexing drops prepared statement handles mid-session.
+
+### Oracle Database (ODPI-C / Instant Client)
+
+* **TLS / Wallet**: Pass `protocol=tcps`, `wallet_dir=/path/to/wallet`, and `ssl_server_dn_match=true` query parameters in `oracle://` or `oci://` DSNs, or pair Instant Client `tnsnames.ora` / `sqlnet.ora`.
+* **Advisory locks & migration safety**: Oracle advisory locks use `DBMS_LOCK.ALLOCATE_UNIQUE` inside an autonomous transaction + `DBMS_LOCK.REQUEST`/`RELEASE`. Ensure the schema user has `EXECUTE ON DBMS_LOCK` privilege when running concurrent `corm_migrator_*` deployments.
 
 ## 2. MongoDB TLS + SCRAM + Replica Set Transactions
 

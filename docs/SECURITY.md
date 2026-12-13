@@ -19,7 +19,7 @@ best practices for secure usage.
 ## SQL Injection Prevention
 
 CORM uses parameterized queries with dialect-aware placeholder rewriting
-(`?` for SQLite/MySQL, `$N` for PostgreSQL). All user data should be passed
+(`?` for SQLite/MySQL, `$N` for PostgreSQL, `:N` for Oracle). All user data should be passed
 through `corm_query_bind()` or `corm_query_set()` rather than string
 interpolation.
 
@@ -107,7 +107,7 @@ SQL messages:
 ```c
 corm_config_t cfg = CORM_DEFAULT_CONFIG;
 cfg.sanitize_errors = true;
-corm_open_with_config("sqlite3://:memory:", cfg, &db);
+corm_open_with_config("sqlite3://:memory:", &cfg, &db);
 ```
 
 When enabled, `corm_get_error()->sql` will contain `[REDACTED]` instead of

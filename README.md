@@ -1,10 +1,10 @@
 # CORM — C Database Adapter
 
-A lightweight, GORM-inspired ORM/query builder for C with multi-backend support (SQLite3, MySQL, PostgreSQL, MongoDB) and pluggable Redis caching & distributed locks.
+A lightweight, GORM-inspired ORM/query builder for C with multi-backend support (SQLite3, MySQL, PostgreSQL, MongoDB, Oracle) and pluggable Redis caching & distributed locks.
 
 ## Features
 
-- **Multi-backend**: SQLite3, MySQL, PostgreSQL, and MongoDB via vtable dispatch (SQL builder + optional structured document hooks) with distributed advisory locking (`pg_advisory_lock`, `GET_LOCK`)
+- **Multi-backend**: SQLite3, MySQL, PostgreSQL, MongoDB, and Oracle (ODPI-C) via vtable dispatch (SQL builder + optional structured document hooks) with distributed advisory locking (`pg_advisory_lock`, `GET_LOCK`, `DBMS_LOCK`)
 - **Redis Cache & Distributed Locks**: Pluggable `corm_cache_t` (in-memory & `hiredis` Redis) with query read-through caching, O(1) table-version invalidation, tx rollback isolation, `fail_open` fallback, and explicit `corm_lock_acquire` / `corm_lock_release` / `corm_lock_renew` APIs
 - **Auto-migration**: Create tables and missing columns from model definitions via dynamic buffer SQL generation with parameterized tracking queries
 - **Index Management**: Explicit index creation (`corm_create_index`) and deletion (`corm_drop_index`); `corm_auto_migrate()` creates indexes for fields carrying `CORM_FLAG_INDEX`. Index introspection is exposed through the backend vtable's `describe_indexes` hook (see `docs/BACKEND_DRIVER_GUIDE.md`).
@@ -28,11 +28,11 @@ A lightweight, GORM-inspired ORM/query builder for C with multi-backend support 
 - **Dialect-aware**: Identifier quoting, placeholder format, quote-aware placeholder parsing, type mapping, LIMIT/OFFSET per backend
 - **Pluggable logger**: Intercept all SQL execution with timing, error codes, and log levels
 - **Structured errors**: `corm_error_t` with hex error codes (`0xXYZZ`), SQL text, backend name, and OS errno
-- **ABI version**: `corm_abi_version()` and `corm_check_abi()` for shared-library runtime safety checks
+- **ABI version & Packaging**: `CORM_ABI_VERSION 4` (`corm_version()`, `corm_library_abi_version()`, `corm_abi_version()`, `corm_check_abi()`), opaque public handles, `-fvisibility=hidden` with `CORM_API` exports, `SOVERSION 1` shared library support, and CMake (`corm::corm`) + `pkg-config` packaging
 - **Code generator**: `corm-gen` CLI tool generates CORM model `.h`/`.c` files from SQL DDL or existing SQLite databases
 - **Benchmark suite**: Structured benchmarks comparing CORM vs raw SQLite for INSERT, SELECT, UPDATE, transactions, and connection pool throughput
-- **Static linking & C++ Compatibility**: Backend registration via constructor or explicit calls, with full C++ `extern "C"` header guards and optional shared library build (`BUILD_SHARED_LIBS=ON`)
-- **Format-at-build**: `clang-format` runs automatically on every source file before compilation
+- **Static linking & C++ Compatibility**: Backend registration via constructor or explicit calls, with full C++ `extern "C"` header guards and shared library build support (`BUILD_SHARED_LIBS=ON`)
+- **Format-at-build**: Optional build-time `clang-format-19` enforcement via `-DCORM_ENFORCE_FORMAT_ON_BUILD=ON`
 
 ## Project Structure
 
@@ -42,35 +42,29 @@ corm/
 ├── .clang-format               # Code formatting standard (LLVM style)
 ├── .clang-tidy                 # Static analysis configuration
 ├── include/corm/               # Modular public headers
-│   ├── corm.h                  # Aggregate header (includes all below)
-│   ├── types.h                 # Error codes (hex 0xXYZZ), corm_value_t, corm_error_t
+│   ├── corm.h                  # Aggregate header (includes all public headers below)
+│   ├── types.h                 # Version 1.0.0, ABI v4, error codes (hex 0xXYZZ), corm_value_t, corm_error_t
 │   ├── model.h                 # Model/field definitions, CORM_FIELD macro
-│   ├── query.h                 # Query builder API + expression tree WHERE
-│   ├── result.h                # Result set iteration & typed accessors
+│   ├── query.h                 # Opaque query builder API + expression tree WHERE
+│   ├── result.h                # Opaque result set iteration & typed accessors
 │   ├── config.h                # Connection configuration struct
 │   ├── backend.h               # Backend vtable type & index introspection
-│   ├── pool.h                  # Connection pool API + Prometheus stats
+│   ├── pool.h                  # Opaque connection pool API + Prometheus stats
 │   ├── expr.h                  # Expression tree AST (corm_expr_t)
-│   ├── future.h                # Async query future API (corm_future_t)
-│   ├── cache.h                 # Pluggable cache interface (in-memory & Redis)
-│   ├── migrator.h              # Schema migration API (advisory-locked)
+│   ├── future.h                # Opaque async query future API (corm_future_t)
+│   ├── cache.h                 # Pluggable cache & distributed lock interface (in-memory & Redis)
+│   ├── migrator.h              # Advisory-locked schema migration API
 │   ├── model_schema.h          # JSON/proto/OpenAPI model serialization
-│   ├── corm_pub.h              # Legacy thin forwarding header (deprecated include path)
-│   ├── arena.h                 # Arena, objpool, and slab allocators (experimental)
-│   ├── arena_query.h           # Arena-backed query wrapper (experimental)
-│   ├── arena_result.h          # Arena-backed result wrapper (experimental)
-│   ├── pool_alloc.h            # Fixed-size object pool (corm_objpool, experimental)
-│   ├── slab.h                  # Multi-size-class slab allocator (experimental)
-│   └── strbuf.h                # Dynamic string buffer (internal, exposed for extensions)
+│   └── strbuf.h                # Dynamic string buffer
 ├── src/                        # Implementation
-│   ├── core/                   # Core entry, tx, error, result, datetime
+│   ├── core/                   # Core entry, allocator, tx, error, result, datetime
 │   ├── model/                  # Model registry & JSON/proto/OpenAPI schema
 │   ├── query/                  # Query builder, validate/exec/preload/batch, dialect & expr AST
 │   ├── migration/              # Auto-migration & versioned migrator
 │   ├── runtime/                # Connection pool, prepared stmt cache, async worker
 │   ├── cache/                  # Pluggable cache providers (in-memory LRU & Redis)
 │   ├── internal/               # Private internal headers (corm_internal.h, pool.h, hash.h, ...)
-│   ├── memory/                 # Experimental allocators (not in libcorm; test_arena only)
+│   ├── memory/                 # Experimental allocators + headers (arena*.h/slab.h; not in libcorm)
 │   │   ├── arena.c             # Bump-pointer arena allocator
 │   │   ├── pool_alloc.c        # Fixed-size object pool (corm_objpool)
 │   │   ├── slab.c              # Multi-size-class slab allocator
@@ -80,8 +74,9 @@ corm/
 │       ├── backend.c           # Registry
 │       ├── sqlite3/            # SQLite3 driver
 │       ├── mysql/              # MySQL driver (core, DSN, query, DDL)
-│       ├── postgres/           # PostgreSQL driver (core & DSN parser)
-│       └── mongodb/            # MongoDB driver (core, CRUD, admin/locks/indexes)
+│       ├── postgres/           # PostgreSQL driver (core, params, schema, DSN)
+│       ├── mongodb/            # MongoDB driver (core, CRUD, admin/locks/indexes)
+│       └── oracle/             # Oracle Database driver (ODPI-C core, DSN, query)
 ├── tools/corm-gen/             # Code generator CLI (corm-gen)
 │   ├── corm_gen.c              # SQL/SQLite → CORM model file generator
 │   └── CMakeLists.txt
@@ -171,9 +166,10 @@ int main(void) {
 | MySQL | `mysql://user:pass@host:3306/dbname` | Connection string |
 | PostgreSQL | `postgres://user:pass@host:5432/dbname` | Connection string |
 | MongoDB | `mongodb://user:pass@host:27017/dbname` | Document store (`libmongoc`, structured AST queries) |
+| Oracle | `oracle://user:pass@host:1521/FREEPDB1` | Oracle Database (`ODPI-C`, `oci://` alias supported) |
 | Redis (cache/lock) | `redis://user:pass@host:6379/0` | Used via `corm_cache_redis_open()` + `corm_attach_cache()` |
 
-Supported DB scheme prefixes: `sqlite3://`, `sqlite://`, `mysql://`, `postgres://`, `postgresql://`, `mongodb://`, `mongodb+srv://`.
+Supported DB scheme prefixes: `sqlite3://`, `sqlite://`, `mysql://`, `postgres://`, `postgresql://`, `mongodb://`, `mongodb+srv://`, `oracle://`, `oci://`.
 
 ## API Reference
 
@@ -182,10 +178,12 @@ Supported DB scheme prefixes: `sqlite3://`, `sqlite://`, `mysql://`, `postgres:/
 | Function | Description |
 |---|---|
 | `corm_open(dsn, &db)` | Open with default config |
-| `corm_open_with_config(dsn, config, &db)` | Open with custom config |
+| `corm_open_with_config(dsn, &config, &db)` | Open with custom config (`NULL` = `CORM_DEFAULT_CONFIG`) |
 | `corm_close(db)` | Close connection |
+| `corm_close_ptr(&db)` | Idempotent close; sets pointer to `NULL` on success |
 | `corm_ping(db)` | Health check |
-| `corm_get_backend(db)` | Return backend type enum |
+| `corm_open_error()` | Thread-local error message from the last failed `corm_open*()` |
+| `corm_backend_supports_interrupt(db)` | Whether backend supports `corm_future_cancel()` query interrupt |
 
 ### Raw Execution
 
@@ -230,7 +228,7 @@ RAII macro: `CORM_AUTO_TX corm_tx_t* tx;` — auto-calls `corm_tx_free()` on sco
 |---|---|
 | `corm_set_logger(db, fn, user_data)` | Install logger callback |
 
-Logger callback signature: `void (*)(void *user_data, corm_log_level_t level, const char *sql, int64_t elapsed_us, corm_err_t err)`.
+Logger callback signature: `void (*corm_logger_fn)(corm_log_level_t level, const char *sql, uint64_t elapsed_us, void *user_data)`.
 
 ### Memory Management & RAII
 
@@ -250,7 +248,7 @@ Logger callback signature: `void (*)(void *user_data, corm_log_level_t level, co
 | `corm_index_info_free(info, count)` | Free array of index descriptors returned by the backend `describe_indexes` hook |
 
 > [!NOTE]
-> There is no standalone `corm_describe_indexes()` or `corm_auto_migrate_indexes()` public function. Index introspection is available through the `describe_indexes` backend vtable hook (`include/corm/backend.h`), and `corm_auto_migrate()` handles `CORM_FLAG_INDEX` fields (`src/migration.c:329`).
+> There is no standalone `corm_describe_indexes()` or `corm_auto_migrate_indexes()` public function. Index introspection is available through the `describe_indexes` backend vtable hook (`include/corm/backend.h`), and `corm_auto_migrate()` handles `CORM_FLAG_INDEX` fields (`src/migration/migration.c`).
 
 ### Query Builder
 
@@ -362,30 +360,38 @@ corm_query_where_expr(q, expr);  /* expr is owned by the query */
 | `corm_result_reset(r)` | Reset to before first row |
 | `corm_result_row_count(r)` | Number of rows |
 | `corm_result_col_count(r)` | Number of columns |
-| `corm_result_col_name(r, i)` | Column name at index |
-| `corm_result_col_type(r, i)` | Column type at index |
-| `corm_result_int(r, i)` | Get int64 value at column |
-| `corm_result_double(r, i)` | Get double value at column |
-| `corm_result_string(r, i)` | Get string value at column |
-| `corm_result_bool(r, i)` | Get bool value at column |
-| `corm_result_is_null(r, i)` | Check if column is NULL |
-| `corm_result_value(r, i)` | Get raw corm_value_t pointer |
+| `corm_result_col_name(r, col)` | Column name at index |
+| `corm_result_col_type(r, col)` | Column type at index |
+| `corm_result_int(r, row, col)` | Get int64 value at `(row, col)` |
+| `corm_result_double(r, row, col)` | Get double value at `(row, col)` |
+| `corm_result_string(r, row, col)` | Get string value at `(row, col)` (UTC ISO-8601 for `CORM_DATETIME`) |
+| `corm_result_string_dup(r, row, col)` | Copy string at `(row, col)` (caller frees with `corm_free()`) |
+| `corm_result_datetime_iso(r, row, col, buf, sz)` | Format `CORM_DATETIME` cell into caller buffer |
+| `corm_result_bool(r, row, col)` | Get bool value at `(row, col)` |
+| `corm_result_is_null(r, row, col)` | Check if cell `(row, col)` is NULL |
+| `corm_result_value(r, row, col)` | Get raw `corm_value_t*` pointer at `(row, col)` |
+| `corm_result_json(r, row, col)` | Get JSON/JSONB string value at `(row, col)` |
+| `corm_result_preloaded(r, row)` / `_by_name(r, row, rel)` | Access preloaded relation result for row |
 | `corm_result_retain(r)` | Increment reference count |
 | `corm_result_release(r)` | Decrement refcount, free at 0 |
+| `corm_result_new` / `_set_column` / `_set_cell` | Backend SPI constructors to allocate and populate opaque results |
 
-### Utility
+### Utility & Versioning
 
 | Function | Description |
 |---|---|
 | `corm_init()` | Register all available backends |
-| `corm_last_error(db, buf, size)` | Get last error message (deprecated) |
+| `corm_last_error(db, buf, size)` | Get last error message (deprecated; prefer `corm_get_error()`) |
 | `corm_get_error(db)` | Get structured `corm_error_t*` with code, message, SQL |
 | `corm_err_string(err)` | Get string for error code |
-| `corm_register_backend(type, backend)` | Register a custom backend |
-| `corm_find_model(db, name)` | Look up model by struct name |
+| `corm_register_backend(type, backend)` | Register a custom backend (`CORM_BACKEND_HEADER` required) |
+| `corm_find_model(db, name)` | Look up model by table name |
 | `corm_find_field(model, name)` | Look up field by name |
-| `corm_abi_version(db)` | Return library ABI version number |
-| `corm_check_abi(db)` | Runtime ABI safety check (returns 0 if mismatch) |
+| `corm_config_init(&cfg)` | Initialize a `corm_config_t` descriptor with 1.0.0 defaults |
+| `corm_version()` | Return library version string (`"1.0.0"`) |
+| `corm_library_abi_version()` | Return compiled library `CORM_ABI_VERSION` |
+| `corm_abi_version(db)` | Return ABI version embedded in connection handle |
+| `corm_check_abi(db)` / `corm_check_abi_version(db, v)` | Runtime ABI check (`CORM_OK` if compatible, `CORM_ERR_MISMATCH` on mismatch) |
 
 ### Async Queries (`corm_future_t`)
 
@@ -395,14 +401,15 @@ Submit queries for background execution with pthread workers:
 corm_query_t* q = corm_query_new(db, &user_model);
 corm_query_op(q, CORM_OP_SELECT);
 corm_query_where(q, "age > ?");
-corm_query_bind(q, (corm_value_t){.v.i = 18});
+corm_query_bind(q, (corm_value_t){.type = CORM_INT64, .v.i = 18});
 
 corm_future_t* f = NULL;
 corm_query_async(q, &f);   /* submits to worker thread */
 corm_future_wait(f);       /* blocks until done */
 
-const corm_result_t* r = corm_future_get_result(f);
+corm_result_t* r = corm_future_get_result(f);
 int64_t rows = corm_future_get_affected_rows(f);
+corm_result_release(r);
 corm_future_free(f);       /* joins thread, cleans up */
 ```
 
@@ -499,7 +506,7 @@ corm_pool_get_stats(pool, &stats);
 /* stats.total  — total open connections (atomic, lock-free) */
 /* stats.active — connections currently in use (atomic, lock-free) */
 /* stats.idle   — connections in idle queue (mutex-protected) */
-/* stats.waiters— pending acquirers (always 0 in current impl) */
+/* stats.waiters— threads currently waiting in FIFO queue (atomic) */
 ```
 
 The health checker thread runs at `conn_max_lifetime_ms / 4` intervals (min 1s), evicting stale connections by both max lifetime and idle timeout.
@@ -510,16 +517,20 @@ The health checker thread runs at `conn_max_lifetime_ms / 4` intervals (min 1s),
 
 ```c
 typedef struct {
-    int max_open_conns;        /* Max connections (0 = unlimited)           */
-    int max_idle_conns;        /* Max idle connections (default: 2; 0 = unlimited) */
-    int conn_max_lifetime_ms;  /* Connection lifetime (0 = no limit)       */
-    int idle_timeout_ms;       /* Idle connection timeout (0 = no limit)   */
-    int timeout_ms;            /* Connection acquire timeout (default: 30000ms) */
-    bool verbose_logging;      /* Enable debug logging                     */
-    int stmt_cache_size;       /* Statement LRU capacity (0 = default 64) */
+    size_t struct_size;          /* sizeof(corm_config_t) for ABI compatibility */
+    int    max_open_conns;       /* Maximum simultaneous connections (default: 100; 0 = unlimited) */
+    int    max_idle_conns;       /* Maximum idle connections (default: 2; 0 = unlimited) */
+    int    conn_max_lifetime_ms; /* Connection lifetime (0 = no limit) */
+    int    idle_timeout_ms;      /* Idle connection timeout (0 = no limit) */
+    int    timeout_ms;           /* Pool acquire timeout (default: 30000ms) */
+    bool   verbose_logging;      /* Enable debug logging */
+    int    stmt_cache_size;      /* 0 = default 64, > 0 = capacity, < 0 = disable cache */
+    bool   sanitize_errors;      /* Redact string literals in error SQL */
+    int    max_query_complexity; /* Max query complexity (0 = default 64) */
 } corm_config_t;
 
-#define CORM_DEFAULT_CONFIG {0, 2, 0, 0, 30000, false, 0}
+#define CORM_DEFAULT_CONFIG {sizeof(corm_config_t), 100, 2, 0, 0, 30000, false, 0, false, 64}
+/* Or use corm_config_init(&cfg) to zero-initialize and populate defaults + struct_size. */
 ```
 
 ### Logger
@@ -568,9 +579,11 @@ Error codes use hex layout `0xXYZZ` for category and sub-code identification:
 | `CORM_ERR_BOUNDS` | `0x0502` | Index or array out of bounds |
 | `CORM_ERR_NESTED` | `0x0600` | Nested transaction not allowed |
 | `CORM_ERR_TX` | `0x0601` | Transaction error |
+| `CORM_ERR_ABORTED` | `0x0602` | Operation aborted (e.g. async future cancelled) |
 | `CORM_ERR_POOL` | `0x0700` | Pool error |
 | `CORM_ERR_LOCK` | `0x0701` | Lock acquisition failed |
 | `CORM_ERR_BUSY` | `0x0702` | Resource busy (tx/async/close interleaving refused) |
+| `CORM_ERR_CONFLICT` | `0x0703` | Optimistic lock version conflict |
 | `CORM_ERR_DRIVER` | `0x0800` | Driver registration error |
 
 ### Getting Error Details
@@ -606,22 +619,22 @@ fprintf(stderr, "code=0x%04X msg=%s sql=%s backend=%d\n",
 
 ### Supported Types
 
-| Type | SQLite | MySQL | PostgreSQL | MongoDB |
-|---|---|---|---|---|
-| `CORM_INT` | INTEGER | INT | INTEGER | BSON int64 |
-| `CORM_INT64` | INTEGER | BIGINT | BIGINT | BSON int64 |
-| `CORM_FLOAT` | REAL | FLOAT | REAL | BSON double |
-| `CORM_DOUBLE` | REAL | DOUBLE | DOUBLE PRECISION | BSON double |
-| `CORM_STRING` | TEXT | VARCHAR(n) | VARCHAR(n) | BSON string (UTF-8) |
-| `CORM_TEXT` | TEXT | TEXT | TEXT | BSON string (UTF-8) |
-| `CORM_BLOB` | BLOB | BLOB | BYTEA | BSON binary |
-| `CORM_BOOL` | INTEGER | TINYINT(1) | BOOLEAN | BSON bool |
-| `CORM_DATETIME` | DATETIME | DATETIME | TIMESTAMP | BSON int64 (Unix epoch seconds) |
-| `CORM_JSON` | TEXT | JSON | JSONB | BSON string (UTF-8) |
-| `CORM_JSONB` | TEXT | JSON | JSONB | BSON string (UTF-8) |
+| Type | SQLite | MySQL | PostgreSQL | Oracle | MongoDB |
+|---|---|---|---|---|---|
+| `CORM_INT` | INTEGER | INT | INTEGER | NUMBER(10) | BSON int64 |
+| `CORM_INT64` | INTEGER | BIGINT | BIGINT | NUMBER(19) | BSON int64 |
+| `CORM_FLOAT` | REAL | FLOAT | REAL | BINARY_FLOAT | BSON double |
+| `CORM_DOUBLE` | REAL | DOUBLE | DOUBLE PRECISION | BINARY_DOUBLE | BSON double |
+| `CORM_STRING` | TEXT | VARCHAR(n) | VARCHAR(n) | VARCHAR2(n) / CLOB | BSON string (UTF-8) |
+| `CORM_TEXT` | TEXT | TEXT | TEXT | CLOB | BSON string (UTF-8) |
+| `CORM_BLOB` | BLOB | BLOB | BYTEA | BLOB | BSON binary |
+| `CORM_BOOL` | INTEGER | TINYINT(1) | BOOLEAN | NUMBER(1) | BSON bool |
+| `CORM_DATETIME` | DATETIME | DATETIME | TIMESTAMP | TIMESTAMP | BSON int64 (Unix epoch seconds) |
+| `CORM_JSON` | TEXT | JSON | JSONB | CLOB | BSON string (UTF-8) |
+| `CORM_JSONB` | TEXT | JSON | JSONB | CLOB | BSON string (UTF-8) |
 
 > [!NOTE]
-> SQL mappings come from `corm_dialect_type_name_str()` (`src/query/dialect.c`); MongoDB mappings come from the BSON helpers (`src/backend/mongodb/mongodb.c` and `src/backend/mongodb/mongodb_crud.c`) and do not use SQL DDL. `CORM_INT64` with `CORM_FLAG_AUTOINC` is `BIGSERIAL` on PostgreSQL. On read, the backend infers the value type: `CORM_BOOL` returns as `CORM_INT64` on SQLite/MySQL, and JSON/JSONB returns as `CORM_JSON` (PostgreSQL/MySQL) or `CORM_TEXT` (SQLite). In MongoDB, JSON/JSONB is stored as a UTF-8 string, not a BSON document.
+> SQL mappings come from `corm_dialect_type_name_str()` (`src/query/dialect.c`); MongoDB mappings come from the BSON helpers (`src/backend/mongodb/mongodb.c` and `src/backend/mongodb/mongodb_crud.c`) and do not use SQL DDL. `CORM_INT64` with `CORM_FLAG_AUTOINC` is `BIGSERIAL` on PostgreSQL and `GENERATED BY DEFAULT AS IDENTITY` on Oracle. On read, the backend infers the value type: `CORM_BOOL` returns as `CORM_INT64` on SQLite/MySQL/Oracle, and JSON/JSONB returns as `CORM_JSON` (PostgreSQL/MySQL) or `CORM_TEXT` (SQLite/Oracle). In MongoDB, JSON/JSONB is stored as a UTF-8 string, not a BSON document.
 
 ## Soft Delete
 
@@ -650,38 +663,45 @@ static corm_field_t item_fields[] = {
 The library includes a built-in connection pool:
 
 ```c
-corm_pool_t *pool = corm_pool_create("sqlite3://:memory:", &config, max_size);
-corm_t *db = corm_pool_acquire(pool);
+corm_config_t config = CORM_DEFAULT_CONFIG;
+config.max_open_conns = 16;
+
+corm_pool_t *pool = NULL;
+corm_pool_create("sqlite3://:memory:", &config, &pool);
+
+corm_t *db = NULL;
+corm_pool_acquire(pool, &db);
 /* ... use db ... */
 corm_pool_release(pool, db);
 corm_pool_destroy(pool);
 ```
 
-`corm_open_with_config()` internally uses the pool when `max_open_conns > 0`.
+`corm_open_with_config()` internally attaches a connection pool when `max_open_conns > 0` or manages pooled lifetime automatically via `corm_pool_create()`.
 
 ## Backend Registration
 
-Backends auto-register via `__attribute__((constructor))`. For static linking without constructors, call `corm_init()` early in `main()` — it registers every backend that was compiled in (`src/corm.c:1612`). The individual `corm_register_<backend>_backend()` functions are internal symbols (not declared in the public headers); prefer `corm_init()`.
+Backends auto-register via `__attribute__((constructor))`. For static linking without constructors, call `corm_init()` early in `main()` — it registers every backend that was compiled in (`src/core/corm.c`). The individual `corm_register_<backend>_backend()` functions are internal symbols, not declared in public headers; prefer `corm_init()`.
 
 ## Query Builder Usage
 
 ```c
 corm_query_t *q = corm_query_new(db, &user_model);
-
-corm_query_select(q, "name, age")
-    ->query_where(q, "age > ?")
-    ->query_bind(q, (corm_value_t){.v.i = 18})
-    ->query_order(q, "age DESC")
-    ->query_limit(q, 10);
+corm_query_select(q, "name, age");
+corm_query_where(q, "age > ?");
+corm_query_bind(q, (corm_value_t){.type = CORM_INT64, .v.i = 18});
+corm_query_order(q, "age DESC");
+corm_query_limit(q, 10);
 
 corm_result_t *res = NULL;
 corm_find(q, &res);
 
 /* Iterate results */
+int row = 0;
 while (corm_result_next(res)) {
-    const char *name = corm_result_string(res, 0);
-    int64_t age      = corm_result_int(res, 1);
-    printf("%s is %ld\n", name, age);
+    const char *name = corm_result_string(res, row, 0);
+    int64_t age      = corm_result_int(res, row, 1);
+    printf("%s is %" PRId64 "\n", name ? name : "", age);
+    row++;
 }
 
 corm_result_release(res);
@@ -691,12 +711,12 @@ corm_query_free(q);
 ### Error Handling
 
 ```c
-corm_t *db;
-corm_err_t err = corm_open("sqlite3://:memory:", &db);
+corm_t *db = NULL;
+corm_err_t err = corm_open("sqlite3:///nonexistent/path/db.sqlite", &db);
 if (err != CORM_OK) {
-    char buf[256];
-    corm_last_error(db, buf, sizeof(buf));
-    fprintf(stderr, "open failed: %s\n", buf);
+    fprintf(stderr, "open failed (%s): %s\n",
+            corm_err_string(err),
+            corm_open_error() ? corm_open_error() : "unknown error");
     return 1;
 }
 ```
@@ -708,7 +728,7 @@ cd build
 ctest --output-on-failure
 ```
 
-30 CTest suites (plus 6 integration test binaries that are built when their backend libraries are available but are not registered with `ctest`):
+30 CTest suites (plus conditional `test_oracle_integration` when ODPI-C is found, which skips cleanly unless `CORM_ORACLE_DSN` is set, and 7 other live-DB integration test binaries built when their backend libraries are available):
 
 | Suite | Type | Purpose |
 |---|---|---|
@@ -719,13 +739,15 @@ ctest --output-on-failure
 | `test_migrator` | Integration | Schema migrations with advisory locking |
 | `test_query` | Unit | Query builder, SQL generation, placeholders |
 | `test_sqlite` | Integration | SQLite backend, type round-trips, NULL handling |
-| `test_backend_drivers` | Integration | Driver registration and validation |
-| `test_pool` | Integration | Connection pool acquire/release/destroy + stats |
+| `test_oracle` | Unit | Oracle DSN/connect-string parser, wire types, error mapping, mock lifecycle |
+| `test_backend_drivers` | Integration | Driver registration, validation, and wire-type helpers |
+| `test_pool` | Integration | Connection pool acquire/release/destroy + FIFO stats |
 | `test_pool_torture` | Integration | High-concurrency multithreaded pool stress test |
 | `test_migration` | Integration | Auto-migration CREATE TABLE & INDEX handling |
 | `test_hooks` | Integration | Before/after CRUD hook callbacks |
 | `test_full_hooks` | Integration | End-to-end hook lifecycle |
 | `test_predicates` | Integration | WHERE IN, BETWEEN, NULL, NOT NULL |
+| `test_oom` | Unit | Out-of-memory fault injection & leak-free cleanup |
 | `test_preload` | Integration | Relation preloading (`HAS_ONE`, `HAS_MANY`, `BELONGS_TO`) |
 | `test_stmt_cache` | Integration | LRU prepared statement cache |
 | `test_soft_delete` | Integration | Soft delete mechanism |
@@ -734,16 +756,16 @@ ctest --output-on-failure
 | `test_optimization` | Unit | Performance sanity checks |
 | `test_arena` | Unit | Experimental arena, objpool, slab, arena query/result, expression tree (these sources are compiled only into this target) |
 | `test_model_schema` | Unit | JSON/proto/OpenAPI serialization, field introspection |
-| `test_async` | Unit | Async future API (pthread workers, condvar wait) |
-| `test_corm_gen` | Unit | Code generator from SQL DDL |
 | `test_structured_backend` | Integration | Structured backend hooks (`find_query`/`insert_record`/`aggregate_query`) |
 | `test_cache` | Integration | Query cache, table-version invalidation, Redis adapter (stub fallback) |
+| `test_async` | Unit | Async future API (pthread workers, condvar wait, cancel) |
 | `test_security` | Integration | SQL injection, identifier validation, DSN parsing hardening |
 | `test_soak` | Integration | Long-run SQLite soak test (RSS/FD/connection stability; short by default) |
+| `test_corm_gen` | Unit | Code generator from SQL DDL |
 
-The 6 integration binaries built only when their backend libraries are available (not registered with `ctest`): `test_mysql_integration`, `test_postgres_integration`, `test_mongodb_integration`, `test_redis_integration`, `test_mongodb_tls_txn`, `test_redis_fencing`.
+The 8 live-DB integration binaries built when their backend libraries are available: `test_mysql_integration`, `test_postgres_integration`, `test_pgbouncer_integration`, `test_mongodb_integration`, `test_mongodb_tls_txn`, `test_oracle_integration`, `test_redis_integration`, `test_redis_fencing`.
 
-Sanitizer builds (each run in isolation):
+Sanitizer builds (each run in isolation — ASan/UBSan can combine; TSan is mutually exclusive):
 - `CORM_ENABLE_ASAN=ON` — AddressSanitizer (heap buffer overflows, use-after-free)
 - `CORM_ENABLE_UBSAN=ON` — UndefinedBehaviorSanitizer (signed overflow, alignment)
 - `CORM_ENABLE_TSAN=ON` — ThreadSanitizer (data races, lock-order inversions)
@@ -752,18 +774,44 @@ Sanitizer builds (each run in isolation):
 
 | CMake Option | Default | Description |
 |---|---|---|
+| `BUILD_SHARED_LIBS` | OFF | Build shared library (`libcorm.so.1.0.0`, `SOVERSION 1`) instead of static archive |
 | `CORM_WITH_SQLITE3` | ON | Build SQLite3 backend |
 | `CORM_WITH_MYSQL` | ON | Build MySQL backend |
 | `CORM_WITH_POSTGRES` | ON | Build PostgreSQL backend |
 | `CORM_WITH_MONGODB` | ON | Build MongoDB backend (`libmongoc-1.0` / `libbson-1.0`, falls back to stub if absent) |
+| `CORM_WITH_ORACLE` | ON | Build Oracle backend (`odpic`, falls back to stub if absent) |
 | `CORM_WITH_REDIS` | ON | Build Redis cache & lock adapter (`hiredis`, falls back to stub if absent) |
 | `CORM_BUILD_TESTS` | ON | Build test suites |
 | `CORM_BUILD_EXAMPLES` | ON | Build example programs |
+| `CORM_BUILD_TOOLS` | ON | Build CLI tool (`corm-gen`) |
 | `CORM_ENABLE_BENCHMARKS` | OFF | Build benchmark suite (`benchmark/`) and LLVM fuzzer targets |
+| `CORM_ENFORCE_FORMAT_ON_BUILD` | OFF | Run `clang-format --dry-run -Werror` as part of build |
 | `CORM_ENABLE_ASAN` | OFF | Enable AddressSanitizer (Debug only) |
 | `CORM_ENABLE_UBSAN` | OFF | Enable UndefinedBehaviorSanitizer (Debug only) |
 | `CORM_ENABLE_TSAN` | OFF | Enable ThreadSanitizer (Debug only, mutually exclusive with ASan/UBSan) |
 | `CMAKE_BUILD_TYPE` | Debug | Debug / Release / RelWithDebInfo |
+
+## Installation, Packaging & 1.0.0 ABI Stability
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+cmake --build build --parallel $(nproc)
+cmake --install build --prefix /usr/local
+```
+
+Consuming CORM from CMake or `pkg-config`:
+
+```cmake
+find_package(corm 1.0 CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE corm::corm)
+```
+
+```bash
+gcc -std=c11 main.c $(pkg-config --cflags --libs corm) -o my_app
+# Or add --static when linking libcorm.a
+```
+
+- **1.0.0 ABI guarantee (`CORM_ABI_VERSION 4`, `SOVERSION 1`)**: Public handles (`corm_t`, `corm_query_t`, `corm_result_t`, `corm_future_t`, `corm_pool_t`, `corm_tx_t`, `corm_cache_t`, `corm_migrator_t`) are opaque. Shared and static builds hide internal symbols (`-fvisibility=hidden`) and export only `CORM_API`-annotated `corm_*` functions. Call `corm_check_abi(db)` (or `corm_version()`) at startup when linking dynamically.
 
 ## Code Generator (`corm-gen`)
 
