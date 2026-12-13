@@ -122,6 +122,20 @@ The CI lint job runs the same check automatically using `jidicula/clang-format-a
 4. **Run tests** locally before submitting: `ctest --output-on-failure`
 5. **Push and open a Pull Request**.
 
+### Maintainers & Review Rotation
+
+Full policy: [docs/MAINTENANCE.md](MAINTENANCE.md). The short rules:
+
+- **Two maintainers**, named in `.github/CODEOWNERS` (the enforcement floor).
+  One slot is currently open pending 1.0 gate G3 (`docs/1_0_READINESS.md`).
+- **No self-merge**: a PR you authored needs approval from the other
+  maintainer. Emergency hotfixes may be merged by the author but require a
+  retroactive review by the second maintainer within 24 hours.
+- **Higher-weight paths** (`src/backend/`, `src/runtime/`, `include/corm/`,
+  `CMakeLists.txt`, `tests/`) additionally need the matching CI lane green
+  (integration tests, sanitizer builds) before approval.
+- **Release sign-off alternates** between maintainers and requires both.
+
 ### Commit Message Format
 
 We use [Conventional Commits](https://www.conventionalcommits.org/):
@@ -152,6 +166,7 @@ chore: bump version to 0.1.0
 - [ ] New code includes tests
 - [ ] Commit messages follow Conventional Commits
 - [ ] No unrelated files changed
+- [ ] No self-merge — approved by a maintainer other than the author (see Maintainers & Review Rotation)
 
 ## Coding Standards
 
