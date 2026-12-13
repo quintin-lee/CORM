@@ -384,16 +384,20 @@ test_scheme_routing_and_stub(void)
     assert(corm_dsn_parse("oracle://", &bt, &body) != CORM_OK);
     assert(corm_dsn_parse("oci://", &bt, &body) != CORM_OK);
 
-    /* If built as stub (open == NULL), corm_open returns CORM_ERR_NOBACKEND with open error */
+    /* If built as stub (name carries "unavailable"), corm_open must fail with
+     * CORM_ERR_NOBACKEND and a diagnostic open error explaining how to build
+     * the real backend. Detected at runtime so the same test binary works
+     * whether or not CORM_HAVE_ORACLE was set. */
     corm_backend_t* reg = corm_get_backend(CORM_BACKEND_ORACLE);
     assert(reg != NULL && reg->type == CORM_BACKEND_ORACLE);
-    if (reg->open == NULL) {
+    if (strstr(reg->name, "unavailable") != NULL) {
         corm_t*    db = NULL;
         corm_err_t rc = corm_open("oracle://u:p@127.0.0.1:1521/FREEPDB1", &db);
         assert(rc == CORM_ERR_NOBACKEND);
         assert(db == NULL);
         const char* why = corm_open_error();
-        assert(why != NULL && why[0] != '\0');
+        assert(why != NULL && strstr(why, "ODPI-C") != NULL);
+        assert(strstr(why, "CORM_WITH_ORACLE") != NULL);
     }
 }
 

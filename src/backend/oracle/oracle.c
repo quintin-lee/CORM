@@ -501,9 +501,23 @@ corm_register_oracle_backend(void)
 
 #else  /* CORM_HAVE_ORACLE */
 
+/* Diagnostics for corm_open(): report, via corm_open_error(), exactly why
+ * the Oracle backend is unavailable and how to build the real one. */
+static corm_err_t
+oracle_stub_open(corm_t* db, const char* dsn)
+{
+    (void)dsn;
+    corm_set_err_msg(db,
+                     "Oracle backend is a stub: ODPI-C was not found at build time. "
+                     "Install the ODPI-C driver (e.g. apt install libodpic-dev) and "
+                     "rebuild with -DCORM_WITH_ORACLE=ON");
+    return CORM_ERR_NOBACKEND;
+}
+
 static corm_backend_t oracle_stub_backend = {
     .name = "oracle (unavailable)",
     .type = CORM_BACKEND_ORACLE,
+    .open = oracle_stub_open,
 };
 
 __attribute__((constructor)) static void
