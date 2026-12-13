@@ -417,6 +417,9 @@ corm_future_free(f);       /* joins thread, cleans up */
 | `corm_future_get_affected_rows(future)` | INSERT/UPDATE/DELETE count |
 | `corm_future_free(future)` | Cleanup — blocks if still pending |
 
+> [!NOTE]
+> Relation preloading is not supported on the async path. `corm_query_async()` rejects a query that has `corm_query_preload()` / `corm_query_preload_scoped()` with `CORM_ERR_UNSUPPORTED` on every backend; run preloading queries synchronously with `corm_find()`.
+
 ### Arena Allocator
 
 > [!WARNING]

@@ -45,10 +45,16 @@ typedef struct corm_future {
  * the caller may reuse or free the original query immediately after this
  * call. Blocks briefly while a worker thread is started.
  *
+ * Relation preloading is not supported on the async path: a query with
+ * corm_query_preload() / corm_query_preload_scoped() is rejected with
+ * CORM_ERR_UNSUPPORTED on every backend and no future is created.
+ *
  * @param query   Query builder to execute (must remain valid until
  *                corm_future_wait() or corm_future_free() completes)
  * @param out_future Receives the new future handle (never NULL on success)
- * @return CORM_OK on success */
+ * @return CORM_OK on success; CORM_ERR_UNSUPPORTED if the query has preloads;
+ *         CORM_ERR_BUSY if a transaction is open, the handle is closing, or
+ *         too many futures are in flight */
 extern corm_err_t corm_query_async(const struct corm_query* query, corm_future_t** out_future);
 
 /** Block until the future completes. Returns immediately if already done. */
