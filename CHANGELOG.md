@@ -4,17 +4,31 @@ All notable changes to CORM will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-14
+
 ### Added
-- **core**: add `corm_exec_affected()` and `corm_exec_params_affected()` to execute raw / parameterized SQL and return backend rows-affected atomically under `backend_lock`
-- **config/sqlite3**: append `raw_datetime_as_text` to `corm_config_t` (default `false`, 1.x ABI-compatible) to preserve SQLite `DATETIME`/`TIMESTAMP` TEXT cells verbatim as `CORM_TEXT` and preserve per-cell SQLite dynamic runtime types across mixed-type rows
-- **pool**: add `corm_pool_acquire_timeout()` for per-call acquire timeouts (negative = pool default, 0 = block indefinitely)
-- **pool**: add `corm_pool_set_on_open()` hook invoked after the pool dials a new connection (idle reuse never re-invokes it; runs outside the pool lock so blocking dialect setup such as PRAGMA/SET is safe; NULL clears)
-- **pool**: default writable file-based SQLite pools to single-writer (`max_open_conns=1`, `max_idle_conns=1`) via `corm_config_t.sqlite_single_writer` (`CORM_SQLITE_SINGLE_WRITER_DEFAULT`/`ON` by default; `CORM_SQLITE_SINGLE_WRITER_OFF` opts out; read-only `mode=ro`/`immutable=1` URIs and shared-cache in-memory URIs are not clamped)
-- **docs**: expand `docs/THREAD_SAFETY.md` with a complete thread-safety, ownership, cross-thread pointer, and deterministic LIFO teardown matrix
+- **core**: add `corm_exec_affected()` and `corm_exec_params_affected()` to execute raw / parameterized SQL and return backend rows-affected atomically under `backend_lock` (`f98988f`)
+- **config/sqlite3**: append `raw_datetime_as_text` to `corm_config_t` (default `false`, 1.x ABI-compatible) to preserve SQLite `DATETIME`/`TIMESTAMP` TEXT cells verbatim as `CORM_TEXT` and preserve per-cell SQLite dynamic runtime types across mixed-type rows (`f98988f`)
+- **pool**: add `corm_pool_acquire_timeout()` for per-call acquire timeouts (negative = pool default, 0 = block indefinitely) and `corm_pool_set_on_open()` dial-time hook (`d5ab2d7`)
+- **pool**: default writable file-based SQLite pools to single-writer (`max_open_conns=1`, `max_idle_conns=1`) via `corm_config_t.sqlite_single_writer` (`CORM_SQLITE_SINGLE_WRITER_DEFAULT`/`ON`; opt-out via `CORM_SQLITE_SINGLE_WRITER_OFF`; `mode=ro`/`immutable=1` and shared-cache memory URIs unclamped) (`b6a735b`)
+- **migrator**: support custom migration tracking table names (`9f84e94`)
 
 ### Changed
-- **core/async**: make `corm_close()` / `corm_close_ptr()` deterministically cancel & interrupt incomplete in-flight async futures (`CORM_ERR_ABORTED`, bounded backoff re-interrupt), reject concurrent `corm_begin()` / `corm_tx_begin()` during close with `CORM_ERR_CLOSED`, join all async worker pthreads, and drain `async_inflight` to 0 before returning; `corm_future_free()` is now safe before, concurrently with, or after `corm_close()` without double-joining or touching closed connections
-- **pool**: match SQLite `file:` URIs case-insensitively, clamp empty `file:` temporary DBs unconditionally to single-writer, and cap dial-retry backoff sleep to the caller's remaining timeout deadline
+- **core/async**: make `corm_close()` / `corm_close_ptr()` deterministically cancel & interrupt incomplete in-flight async futures (`CORM_ERR_ABORTED`, bounded backoff re-interrupt), reject concurrent `corm_begin()` / `corm_tx_begin()` during close with `CORM_ERR_CLOSED`, join all async worker pthreads, and drain `async_inflight` to 0 before returning; `corm_future_free()` is safe before, concurrently with, or after `corm_close()` (`b6a735b`, `6c227c4`)
+- **core/query**: extract `corm_dsn.c`, `corm_backend_locks.c`, and `corm_exec_record.c` from `corm.c`, split long functions in `builder.c`, fold `corm_tx_begin()` cleanup exits, and move query-private cache-eligibility scan outside `backend_lock` (`75fd021`, `2a22174`, `a2cee3f`, `1a2531e`, `9388fbf`, `0078991`, `87db4cb`)
+
+### Fixed
+- **pool**: match SQLite `file:` URIs case-insensitively, clamp empty `file:` temporary DBs unconditionally to single-writer, and cap dial-retry backoff sleep to the caller's remaining timeout deadline (`6b9988d`)
+- **async/tx**: close `corm_begin()` / `corm_tx_begin()` vs `corm_close()` TOCTOU race and cap `async_wait_and_interrupt()` backoff retries (`6c227c4`); deep-copy error-context strbufs in async query clone (`9add017`); poison tx handle when isolation `SET` fails without rollback path (`0f05969`)
+- **cache/tsan**: read `db->cache` under `backend_lock` in `corm_find` (`104c7f5`); bound cache codec encode & table-version keys by entry/byte budgets (`4e22e49`, `3fffbf9`, `6933549`); surface cache invalidation failures from migrator (`4c20ac6`)
+- **backends/query/schema**: fail closed on SQLite param count mismatch (`11ac15e`), non-column-list SELECT clauses (`ea13acb`), mixing structured `set()` with raw `set_expr()` (`6d37f71`), NULL first-chunk column count comparisons (`0cb2ebf`), and `corm-gen` column overflow / unwritten output files (`47cd0f1`); refresh MySQL `last_insert_id`/`rows_affected` on query path (`4871152`); hex-encode BLOB fields and propagate datetime decode errors (`6455461`); escape field names in OpenAPI schema output (`bb0bc3f`)
+
+### Documentation
+- **docs**: expand `docs/THREAD_SAFETY.md` with full thread-safety, ownership, cross-thread pointer, `on_open_fn` lifetime/re-entrancy, and deterministic LIFO teardown matrix (`b6a735b`, `5792124`)
+
+### Build & Tooling
+- **cmake**: scope `format`, `check-format`, `check-tidy`, and `check-tidy-src` targets to top-level builds so `add_subdirectory()` / `FetchContent` embedding does not collide with parent targets (`87890a1`)
+- **style**: report per-function nesting depth as advisory in `check_style_layout.py` (`33ead62`, `cd299a1`)
 
 ## [1.0.2] - 2026-12-14
 
