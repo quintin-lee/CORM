@@ -741,8 +741,8 @@ test_async_close_drains_and_cancels_inflight(void)
                          "WHERE x < 5000) INSERT INTO nums SELECT x FROM cnt") == CORM_OK);
 
         corm_query_t* q = corm_query_new(db, &test_user_model);
-        corm_query_table(q, "nums a");
-        corm_query_join(q, "CROSS JOIN nums b");
+        corm_query_table(q, "nums");
+        corm_query_join(q, "CROSS JOIN nums AS b");
         corm_query_select(q, "COUNT(*)");
         corm_future_t* f = NULL;
         assert(corm_query_async(q, &f) == CORM_OK);

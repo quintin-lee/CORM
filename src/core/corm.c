@@ -553,6 +553,26 @@ corm_open_init_fields(corm_t* db, const char* dsn, const corm_config_t* config)
     corm_sha256_bytes(dsn, strlen(dsn), db->dsn_hash);
 }
 
+/* Initialise recursive backend_lock and async shutdown sync primitives. */
+static corm_err_t
+corm_open_init_locks(corm_t* db)
+{
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    if (pthread_mutex_init(&db->backend_lock, &attr) != 0) {
+        pthread_mutexattr_destroy(&attr);
+        return CORM_ERR_NOMEM;
+    }
+    pthread_mutexattr_destroy(&attr);
+    corm_err_t err = corm_async_db_init(db);
+    if (err != CORM_OK) {
+        pthread_mutex_destroy(&db->backend_lock);
+        return err;
+    }
+    return CORM_OK;
+}
+
 corm_err_t
 corm_open_with_config(const char* dsn, const corm_config_t* config, corm_t** out)
 {
@@ -569,7 +589,7 @@ corm_open_with_config(const char* dsn, const corm_config_t* config, corm_t** out
 
     corm_t*    db = NULL;
     corm_err_t err = CORM_OK;
-    bool       lock_init = false;
+    bool       locks_init = false;
     bool       reg_init = false;
     bool       cache_created = false;
 
@@ -579,17 +599,13 @@ corm_open_with_config(const char* dsn, const corm_config_t* config, corm_t** out
         return CORM_ERR_NOMEM;
     }
 
-    pthread_mutexattr_t attr;
-    pthread_mutexattr_init(&attr);
-    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
-    if (pthread_mutex_init(&db->backend_lock, &attr) != 0) {
-        pthread_mutexattr_destroy(&attr);
+    err = corm_open_init_locks(db);
+    if (err != CORM_OK) {
         corm_free(db);
         corm_error_set_open_msg("Failed to initialise connection mutex");
-        return CORM_ERR_NOMEM;
+        return err;
     }
-    pthread_mutexattr_destroy(&attr);
-    lock_init = true;
+    locks_init = true;
 
     corm_open_init_fields(db, dsn, &local_cfg);
 
@@ -664,7 +680,8 @@ cleanup:
     if (reg_init) {
         corm_model_registry_free(&db->registry);
     }
-    if (lock_init) {
+    if (locks_init) {
+        corm_async_db_destroy(db);
         pthread_mutex_destroy(&db->backend_lock);
     }
     corm_free(db);
@@ -677,29 +694,12 @@ corm_close(corm_t* db)
     if (!db) {
         return CORM_ERR_NULL;
     }
-    /* Fail closed while futures are in flight: the workers still touch
-   * db (backend ops, backend_lock, conn). Free all futures first.
-   * closing is set under the same lock so a concurrent submit cannot
-   * slip in between this check and teardown. */
-    pthread_mutex_lock(&db->backend_lock);
-    if (db->closing) {
-        pthread_mutex_unlock(&db->backend_lock);
-        return CORM_ERR_CLOSED;
+    /* Deterministic shutdown: refuse open tx, cancel & interrupt incomplete
+     * in-flight futures, join all async worker threads, and drain inflight to 0. */
+    corm_err_t cerr = corm_async_begin_close(db);
+    if (cerr != CORM_OK) {
+        return cerr;
     }
-    if (db->async_inflight > 0) {
-        corm_set_error(
-            db, CORM_ERR_BUSY, "Cannot close: %d async operation(s) in flight", db->async_inflight);
-        pthread_mutex_unlock(&db->backend_lock);
-        return CORM_ERR_BUSY;
-    }
-    if (db->tx_depth > 0) {
-        corm_set_error(
-            db, CORM_ERR_BUSY, "Cannot close: transaction still open, commit or roll back first");
-        pthread_mutex_unlock(&db->backend_lock);
-        return CORM_ERR_BUSY;
-    }
-    db->closing = 1;
-    pthread_mutex_unlock(&db->backend_lock);
     corm_stmt_cache_destroy(db->stmt_cache);
     if (db->backend && db->backend->close && db->conn) {
         db->backend->close(db);
@@ -713,6 +713,7 @@ corm_close(corm_t* db)
     corm_ctx_free(db, db->err_sql);
     /* Scrub config (may contain sensitive data in future extensions) */
     corm_secure_zero(&db->config, sizeof(db->config));
+    corm_async_db_destroy(db);
     pthread_mutex_destroy(&db->backend_lock);
     corm_free(db);
     return CORM_OK;

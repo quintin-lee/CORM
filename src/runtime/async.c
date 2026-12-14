@@ -225,6 +225,20 @@ future_join_once(corm_future_t* f)
     pthread_mutex_unlock(&f->lock);
 }
 
+/* Re-issue backend->interrupt(db) periodically while waiting for an incomplete
+ * future to finish, closing the race window where an initial interrupt fires
+ * before the worker enters sqlite3_step / PQexec / etc. */
+static void
+async_wait_and_interrupt(corm_t* db, corm_future_t* f)
+{
+    if (!db || !db->backend || !db->backend->interrupt) {
+        return;
+    }
+    while (corm_future_wait_timeout(f, 10) == 0) {
+        db->backend->interrupt(db);
+    }
+}
+
 /* ── Worker thread ── */
 
 static void
@@ -826,6 +840,9 @@ corm_async_begin_close(corm_t* db)
     while (local_head != NULL) {
         corm_future_t* next = local_head->drain_next;
         local_head->drain_next = NULL;
+        if (need_interrupt) {
+            async_wait_and_interrupt(db, local_head);
+        }
         future_join_once(local_head);
         future_unref(local_head);
         local_head = next;
@@ -854,18 +871,32 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
 
     /* Refuse overlap with an open transaction before cloning anything:
      * the worker would otherwise execute inside (or around) another
-     * thread's tx. Callers get CORM_ERR_BUSY instead of silent mixing. */
+     * thread's tx. Callers get CORM_ERR_BUSY instead of silent mixing.
+     * When async_inflight > 0, tx_depth is already guaranteed 0, so we
+     * reserve a slot under async_lock without blocking on backend_lock
+     * (which an executing async worker may currently hold). */
     corm_t* db = query->db;
-    pthread_mutex_lock(&db->backend_lock);
     pthread_mutex_lock(&db->async_lock);
-    if (db->closing || db->tx_depth > 0 || db->async_inflight >= CORM_ASYNC_MAX_INFLIGHT) {
+    if (db->closing || db->async_inflight >= CORM_ASYNC_MAX_INFLIGHT) {
         pthread_mutex_unlock(&db->async_lock);
-        pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BUSY;
     }
-    db->async_inflight++;
-    pthread_mutex_unlock(&db->async_lock);
-    pthread_mutex_unlock(&db->backend_lock);
+    if (db->async_inflight > 0) {
+        db->async_inflight++;
+        pthread_mutex_unlock(&db->async_lock);
+    } else {
+        pthread_mutex_unlock(&db->async_lock);
+        pthread_mutex_lock(&db->backend_lock);
+        pthread_mutex_lock(&db->async_lock);
+        if (db->closing || db->tx_depth > 0 || db->async_inflight >= CORM_ASYNC_MAX_INFLIGHT) {
+            pthread_mutex_unlock(&db->async_lock);
+            pthread_mutex_unlock(&db->backend_lock);
+            return CORM_ERR_BUSY;
+        }
+        db->async_inflight++;
+        pthread_mutex_unlock(&db->async_lock);
+        pthread_mutex_unlock(&db->backend_lock);
+    }
 
     corm_future_t* f = (corm_future_t*)corm_malloc(sizeof(corm_future_t));
     if (!f) {

@@ -999,6 +999,155 @@ test_pool_on_open_hook(void)
     printf("test_pool_on_open_hook PASSED\n");
 }
 
+struct file_sw_worker_ctx {
+    corm_pool_t* pool;
+    int          worker_id;
+    int          iters;
+    atomic_int*  errors;
+};
+
+static void*
+file_sw_writer_fn(void* arg)
+{
+    struct file_sw_worker_ctx* c = (struct file_sw_worker_ctx*)arg;
+    for (int i = 0; i < c->iters; i++) {
+        corm_t* db = NULL;
+        if (corm_pool_acquire(c->pool, &db) != CORM_OK || !db) {
+            atomic_fetch_add(c->errors, 1);
+            continue;
+        }
+        corm_err_t err = corm_begin(db);
+        if (err == CORM_OK) {
+            corm_value_t params[2] = {
+                {.type = CORM_INT, .v.i = c->worker_id},
+                {.type = CORM_INT, .v.i = i           },
+            };
+            err = corm_exec_params(db, "INSERT INTO sw_log (wid, seq) VALUES (?, ?)", params, 2);
+            if (err == CORM_OK) {
+                err = corm_commit(db);
+            } else {
+                corm_rollback(db);
+            }
+        }
+        if (err != CORM_OK) {
+            atomic_fetch_add(c->errors, 1);
+        }
+        assert(corm_pool_release(c->pool, db) == CORM_OK);
+    }
+    return NULL;
+}
+
+void
+test_pool_sqlite_file_single_writer_default(void)
+{
+    const char* db_file = "/tmp/corm_test_pool_file_sw.db";
+    const char* wal_file = "/tmp/corm_test_pool_file_sw.db-wal";
+    const char* shm_file = "/tmp/corm_test_pool_file_sw.db-shm";
+    remove(db_file);
+    remove(wal_file);
+    remove(shm_file);
+
+    /* 1. Writable file SQLite DSNs clamp to max_open=1, max_idle=1 by default
+     *    across NULL config, CORM_DEFAULT_CONFIG, and partial designated init. */
+    const char* writable_dsns[] = {
+        "sqlite3:///tmp/corm_test_pool_file_sw.db",
+        "sqlite:///tmp/corm_test_pool_file_sw.db",
+        "/tmp/corm_test_pool_file_sw.db",
+        "sqlite3://file:/tmp/corm_test_pool_file_sw.db?mode=rwc",
+    };
+    for (size_t i = 0; i < sizeof(writable_dsns) / sizeof(writable_dsns[0]); i++) {
+        corm_pool_t* p_null = NULL;
+        assert(corm_pool_create(writable_dsns[i], NULL, &p_null) == CORM_OK);
+        assert(p_null->config.max_open_conns == 1 && p_null->config.max_idle_conns == 1);
+        assert(corm_pool_destroy(p_null) == CORM_OK);
+
+        corm_config_t cfg_def = CORM_DEFAULT_CONFIG;
+        cfg_def.max_open_conns = 8;
+        cfg_def.max_idle_conns = 4;
+        corm_pool_t* p_def = NULL;
+        assert(corm_pool_create(writable_dsns[i], &cfg_def, &p_def) == CORM_OK);
+        assert(p_def->config.max_open_conns == 1 && p_def->config.max_idle_conns == 1);
+        assert(corm_pool_destroy(p_def) == CORM_OK);
+
+        /* Partial designated init zero-fills sqlite_single_writer (DEFAULT=0 -> ON). */
+        corm_config_t cfg_part = {.struct_size = sizeof(corm_config_t),
+                                  .max_open_conns = 8,
+                                  .max_idle_conns = 4,
+                                  .timeout_ms = 5000};
+        corm_pool_t*  p_part = NULL;
+        assert(corm_pool_create(writable_dsns[i], &cfg_part, &p_part) == CORM_OK);
+        assert(p_part->config.max_open_conns == 1 && p_part->config.max_idle_conns == 1);
+        assert(corm_pool_destroy(p_part) == CORM_OK);
+    }
+
+    /* 2. 4-worker concurrent write burst under default config has 0 locked errors. */
+    corm_pool_t* wpool = NULL;
+    assert(corm_pool_create("sqlite3:///tmp/corm_test_pool_file_sw.db", NULL, &wpool) == CORM_OK);
+    corm_t* init_db = NULL;
+    assert(corm_pool_acquire(wpool, &init_db) == CORM_OK);
+    assert(corm_exec(init_db, "CREATE TABLE sw_log (id INTEGER PRIMARY KEY, wid INT, seq INT)") ==
+           CORM_OK);
+    assert(corm_pool_release(wpool, init_db) == CORM_OK);
+
+    enum { NWORKERS = 4, NITERS = 25 };
+    pthread_t                 tids[NWORKERS];
+    struct file_sw_worker_ctx args[NWORKERS];
+    atomic_int                errors = 0;
+    for (int w = 0; w < NWORKERS; w++) {
+        args[w] = (struct file_sw_worker_ctx){
+            .pool = wpool, .worker_id = w, .iters = NITERS, .errors = &errors};
+        assert(pthread_create(&tids[w], NULL, file_sw_writer_fn, &args[w]) == 0);
+    }
+    for (int w = 0; w < NWORKERS; w++) {
+        pthread_join(tids[w], NULL);
+    }
+    assert(atomic_load(&errors) == 0);
+
+    /* 3. Separate read-only pool (mode=ro) is NOT clamped and allows concurrent readers. */
+    corm_config_t rcfg = CORM_DEFAULT_CONFIG;
+    rcfg.max_open_conns = 4;
+    rcfg.max_idle_conns = 4;
+    corm_pool_t* rpool = NULL;
+    assert(corm_pool_create(
+               "sqlite3://file:/tmp/corm_test_pool_file_sw.db?mode=ro", &rcfg, &rpool) == CORM_OK);
+    assert(rpool->config.max_open_conns == 4 && rpool->config.max_idle_conns == 4);
+    corm_t *r1 = NULL, *r2 = NULL;
+    assert(corm_pool_acquire(rpool, &r1) == CORM_OK);
+    assert(corm_pool_acquire(rpool, &r2) == CORM_OK);
+    assert(r1 != r2);
+    corm_result_t* cnt_res = NULL;
+    assert(corm_raw(r1, "SELECT COUNT(*) FROM sw_log", &cnt_res) == CORM_OK);
+    assert(cnt_res && cnt_res->row_count == 1 &&
+           corm_result_int(cnt_res, 0, 0) == NWORKERS * NITERS);
+    corm_result_release(cnt_res);
+    assert(corm_pool_release(rpool, r1) == CORM_OK);
+    assert(corm_pool_release(rpool, r2) == CORM_OK);
+    assert(corm_pool_destroy(rpool) == CORM_OK);
+    assert(corm_pool_destroy(wpool) == CORM_OK);
+
+    /* 4. Explicit opt-out (CORM_SQLITE_SINGLE_WRITER_OFF) honors max_open_conns on file SQLite,
+     *    while isolated :memory: remains clamped even when opt-out is set. */
+    corm_config_t optout = CORM_DEFAULT_CONFIG;
+    optout.max_open_conns = 3;
+    optout.max_idle_conns = 3;
+    optout.sqlite_single_writer = CORM_SQLITE_SINGLE_WRITER_OFF;
+    corm_pool_t* mpool = NULL;
+    assert(corm_pool_create("sqlite3:///tmp/corm_test_pool_file_sw.db", &optout, &mpool) ==
+           CORM_OK);
+    assert(mpool->config.max_open_conns == 3 && mpool->config.max_idle_conns == 3);
+    assert(corm_pool_destroy(mpool) == CORM_OK);
+
+    corm_pool_t* iso_pool = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", &optout, &iso_pool) == CORM_OK);
+    assert(iso_pool->config.max_open_conns == 1 && iso_pool->config.max_idle_conns == 1);
+    assert(corm_pool_destroy(iso_pool) == CORM_OK);
+
+    remove(db_file);
+    remove(wal_file);
+    remove(shm_file);
+    printf("test_pool_sqlite_file_single_writer_default PASSED\n");
+}
+
 int
 main(void)
 {
@@ -1022,5 +1171,6 @@ main(void)
     test_pool_acquire_timeout_override();
     test_pool_acquire_timeout_zero_blocks();
     test_pool_on_open_hook();
+    test_pool_sqlite_file_single_writer_default();
     return 0;
 }

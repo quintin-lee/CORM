@@ -30,10 +30,20 @@ typedef struct corm_pool_stats {
 
 /** Create a connection pool for the given DSN.
  *
- *  For isolated SQLite in-memory DSNs (e.g. `:memory:`, `sqlite3://:memory:`,
- *  or `file:...?mode=memory` without `cache=shared`), the pool automatically
- *  clamps `max_open_conns = 1` and `max_idle_conns = 1` so multiple borrows
- *  share the same in-memory database rather than creating isolated copies.
+ *  SQLite clamping defaults:
+ *  - Isolated SQLite in-memory DSNs (e.g. `:memory:`, `sqlite3://:memory:`,
+ *    or `file:...?mode=memory` without `cache=shared`) are ALWAYS clamped to
+ *    `max_open_conns = 1` and `max_idle_conns = 1` so multiple borrows share
+ *    the same in-memory database rather than creating isolated copies.
+ *  - Writable file-based SQLite DSNs (e.g. `sqlite3:///path/to/app.db`,
+ *    `/path/to/app.db`, `sqlite3://file:/path/to/app.db`) are clamped to
+ *    `max_open_conns = 1` and `max_idle_conns = 1` by default
+ *    (`config->sqlite_single_writer >= 0`, i.e. DEFAULT or ON) so concurrent
+ *    writers serialize fairly on the pool FIFO instead of hitting
+ *    SQLITE_BUSY / `database is locked` starvation. Set
+ *    `config->sqlite_single_writer = CORM_SQLITE_SINGLE_WRITER_OFF` to opt
+ *    out, or open a separate read-only pool with `mode=ro` / `immutable=1`
+ *    (read-only URIs and shared-cache in-memory URIs are never clamped).
  *
  * @param dsn      Database DSN (e.g. "sqlite3://:memory:")
  * @param config   Pool configuration pointer (NULL = CORM_DEFAULT_CONFIG)
@@ -146,11 +156,24 @@ CORM_API corm_err_t corm_pool_with_conn(corm_pool_t* pool, corm_pool_conn_fn fn,
  * @param out_stats Receives the snapshot (never NULL) */
 CORM_API void corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_stats);
 
-/** Destroy the pool and all idle connections.
+/** Destroy the pool, join its health-checker thread, and close all idle connections.
  *
- * Refuses with CORM_ERR_BUSY while connections are checked out: the caller
- * releases everything and retries. Destroying under active borrowers would
- * leak connections and leave dangling corm_t pointers.
+ * Concurrency & shutdown safety:
+ * - Refuses with CORM_ERR_BUSY (without toggling shutdown) while any
+ *   connection is checked out or being dialed (`active > 0`): release all
+ *   borrowed handles via corm_pool_release() and retry.
+ * - Safe to call concurrently with in-flight corm_pool_acquire(),
+ *   corm_pool_acquire_timeout(), corm_pool_try_acquire(), and
+ *   corm_pool_get_stats() calls: once shutdown begins, queued waiters and
+ *   in-flight acquirers wake immediately with CORM_ERR_GENERIC, and
+ *   corm_pool_destroy() blocks on its drain barrier until all in-flight
+ *   acquire calls have exited (`acquiring == 0`).
+ * - Joins the background health-reaper pthread before closing idle
+ *   connections via corm_close() (outside the pool lock) and freeing @p pool,
+ *   leaving zero background threads behind on return.
+ * - Do NOT call corm_pool_destroy() concurrently with itself on the same
+ *   pool, and do NOT invoke any pool API after corm_pool_destroy() returns
+ *   CORM_OK. See docs/THREAD_SAFETY.md for the full concurrency matrix.
  *
  * @param pool Pool handle (may be NULL, returns CORM_OK)
  * @return CORM_OK on success, CORM_ERR_BUSY if connections are checked out */

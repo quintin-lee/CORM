@@ -10,6 +10,14 @@
 #include <string.h>
 #include <time.h>
 
+typedef enum {
+    POOL_SQLITE_NONE = 0,
+    POOL_SQLITE_ISOLATED_MEM,
+    POOL_SQLITE_SHARED_MEM,
+    POOL_SQLITE_FILE_RO,
+    POOL_SQLITE_FILE_RW
+} pool_sqlite_dsn_kind_t;
+
 /* Thread-local seed for rand_r: rand() shares global state and is not
  * required to be thread-safe; concurrent pool acquires from multiple
  * threads must not race on the PRNG. */
@@ -340,22 +348,27 @@ pool_untrack_active(corm_pool_t* pool, corm_t* db)
     return true;
 }
 
-/* Detect SQLite in-memory DSNs without shared cache (`:memory:`, `file::memory:`,
- * or `file:...?mode=memory` without `cache=shared`). Opening >1 connection on
- * such DSNs would create isolated in-memory databases per connection. */
-static bool
-pool_dsn_is_isolated_sqlite_memory(const char* dsn)
+/* Classify a SQLite DSN for pool connection-count clamping:
+ * - ISOLATED_MEM (`:memory:`, `file::memory:`, `file:...?mode=memory` without
+ *   `cache=shared`): always clamp to 1/1 (separate handles would see empty DBs).
+ * - SHARED_MEM (`mode=memory` with `cache=shared`): do not clamp.
+ * - FILE_RO (`file:...?mode=ro` or `immutable=1`): read-only file URI; do not
+ *   clamp so concurrent WAL readers can share a read pool.
+ * - FILE_RW (any other SQLite file path / URI): writable file DB; clamp to 1/1
+ *   when config->sqlite_single_writer >= 0 to prevent SQLITE_BUSY starvation. */
+static pool_sqlite_dsn_kind_t
+pool_dsn_classify_sqlite(const char* dsn)
 {
     corm_backend_type_t bt;
     const char*         body = NULL;
     if (corm_dsn_parse(dsn, &bt, &body) != CORM_OK || bt != CORM_BACKEND_SQLITE || !body) {
-        return false;
+        return POOL_SQLITE_NONE;
     }
     if (strcmp(body, ":memory:") == 0) {
-        return true;
+        return POOL_SQLITE_ISOLATED_MEM;
     }
     if (strncmp(body, "file:", 5) != 0) {
-        return false;
+        return POOL_SQLITE_FILE_RW;
     }
     const char* path = body + 5;
     const char* q = strchr(path, '?');
@@ -364,6 +377,8 @@ pool_dsn_is_isolated_sqlite_memory(const char* dsn)
     size_t      path_len = (size_t)(path_end - path);
     bool        is_mem_path = (path_len == 8 && strncmp(path, ":memory:", 8) == 0);
     bool        has_mode_memory = false;
+    bool        has_mode_ro = false;
+    bool        has_immutable = false;
     bool        has_cache_shared = false;
 
     if (q) {
@@ -376,13 +391,23 @@ pool_dsn_is_isolated_sqlite_memory(const char* dsn)
             size_t len = (size_t)(end - p);
             if (len == 11 && strncmp(p, "mode=memory", 11) == 0) {
                 has_mode_memory = true;
+            } else if (len == 7 && strncmp(p, "mode=ro", 7) == 0) {
+                has_mode_ro = true;
+            } else if (len == 11 && strncmp(p, "immutable=1", 11) == 0) {
+                has_immutable = true;
             } else if (len == 12 && strncmp(p, "cache=shared", 12) == 0) {
                 has_cache_shared = true;
             }
             p = (*end == '&') ? end + 1 : end;
         }
     }
-    return (is_mem_path || has_mode_memory) && !has_cache_shared;
+    if (is_mem_path || has_mode_memory) {
+        return has_cache_shared ? POOL_SQLITE_SHARED_MEM : POOL_SQLITE_ISOLATED_MEM;
+    }
+    if (has_mode_ro || has_immutable) {
+        return POOL_SQLITE_FILE_RO;
+    }
+    return POOL_SQLITE_FILE_RW;
 }
 
 static corm_err_t
@@ -440,7 +465,9 @@ corm_pool_create(const char* dsn, const corm_config_t* config, corm_pool_t** out
         memcpy(&local_cfg, config, copy_sz);
         local_cfg.struct_size = sizeof(local_cfg);
     }
-    if (pool_dsn_is_isolated_sqlite_memory(dsn)) {
+    pool_sqlite_dsn_kind_t sqlite_kind = pool_dsn_classify_sqlite(dsn);
+    if (sqlite_kind == POOL_SQLITE_ISOLATED_MEM ||
+        (sqlite_kind == POOL_SQLITE_FILE_RW && local_cfg.sqlite_single_writer >= 0)) {
         local_cfg.max_open_conns = 1;
         local_cfg.max_idle_conns = 1;
     }
@@ -991,9 +1018,10 @@ corm_pool_release(corm_pool_t* pool, corm_t* db)
     }
 
     pthread_mutex_lock(&db->backend_lock);
-    if (db->async_inflight > 0) {
+    int inflight = corm_async_inflight_count(db);
+    if (inflight > 0) {
         corm_set_error(
-            db, CORM_ERR_BUSY, "pool_release: %d async operation(s) in flight", db->async_inflight);
+            db, CORM_ERR_BUSY, "pool_release: %d async operation(s) in flight", inflight);
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BUSY;
     }

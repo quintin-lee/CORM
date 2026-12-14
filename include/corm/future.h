@@ -40,7 +40,11 @@ typedef struct corm_future corm_future_t;
  *         too many futures are in flight */
 CORM_API corm_err_t corm_query_async(const struct corm_query* query, corm_future_t** out_future);
 
-/** Block until the future completes. Returns immediately if already done. */
+/** Block until the future completes. Returns immediately if already done.
+ *  Establishes a happens-before edge with the async worker thread's completion
+ *  so subsequent getters (corm_future_get_error, corm_future_get_result,
+ *  corm_future_get_affected_rows) observe finalized results on the calling
+ *  thread. Safe to call from any thread. */
 CORM_API void corm_future_wait(corm_future_t* future);
 
 /** Non-blocking check — returns non-zero when the query has completed.
@@ -66,8 +70,12 @@ CORM_API corm_future_status_t corm_future_status(corm_future_t* future);
 CORM_API corm_err_t corm_future_get_error(corm_future_t* future);
 
 /** Get the result set. Valid only for SELECT queries. NULL if the
- * operation was INSERT/UPDATE/DELETE or if an error occurred.
- * The caller receives a retained reference and MUST call corm_result_release(). */
+ * operation was INSERT/UPDATE/DELETE, canceled (CORM_ERR_ABORTED), or if an
+ * error occurred.
+ * After corm_future_wait() / corm_future_wait_timeout() == 1 returns, the
+ * returned corm_result_t* is a newly retained reference belonging to the
+ * calling thread (completely decoupled from corm_t and corm_future_t). The
+ * caller MUST release it with corm_result_release(). */
 CORM_API struct corm_result* corm_future_get_result(corm_future_t* future);
 
 /** Get the number of affected rows (INSERT/UPDATE/DELETE).
@@ -75,7 +83,12 @@ CORM_API struct corm_result* corm_future_get_result(corm_future_t* future);
 CORM_API int64_t corm_future_get_affected_rows(corm_future_t* future);
 
 /** Free the future and all associated resources. If the query is still
- * running, this blocks until it completes. */
+ * running, this blocks until the worker thread completes and joins it.
+ * Safe to call before, concurrently with, or after corm_close() on the
+ * originating connection: if corm_close() already joined the worker thread
+ * and detached the future, corm_future_free() frees the future handle
+ * without double-joining or touching the closed connection. Call at most
+ * once per future handle. */
 CORM_API void corm_future_free(corm_future_t* future);
 
 #ifdef __cplusplus
