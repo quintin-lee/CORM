@@ -274,6 +274,7 @@ set(CORM_SOURCES
     src/query/expression_subq.c
     src/migration/migration.c
     src/migration/migrator.c
+    src/migration/migrator_dir.c
     src/runtime/pool.c
     src/runtime/stmt_cache.c
     src/runtime/async.c

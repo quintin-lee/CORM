@@ -1,7 +1,11 @@
+#define _POSIX_C_SOURCE 200809L
 #include "corm/corm.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int tests_passed = 0;
 static int tests_failed = 0;
@@ -455,6 +459,222 @@ test_prod24_migrator_empty_status_and_bigint(void)
     PASS();
 }
 
+static void
+write_text_file(const char* path, const char* content)
+{
+    FILE* fp = fopen(path, "wb");
+    assert(fp != NULL);
+    size_t len = strlen(content);
+    assert(fwrite(content, 1, len, fp) == len);
+    fclose(fp);
+}
+
+static void
+test_migrator_load_dir_sort_and_undo(void)
+{
+    TEST("corm_migrator_load_dir loads V<num>__<name>.sql in numeric order with undo");
+    char  dir_tpl[] = "/tmp/corm_mig_dir_XXXXXX";
+    char* dir = mkdtemp(dir_tpl);
+    assert(dir != NULL);
+
+    char p1[512], u1[512], p2[512], d2[512], p10[512], ignored[512];
+    snprintf(p1, sizeof(p1), "%s/V1__init.sql", dir);
+    snprintf(u1, sizeof(u1), "%s/U1__init.sql", dir);
+    snprintf(p2, sizeof(p2), "%s/V2__add_col.sql", dir);
+    snprintf(d2, sizeof(d2), "%s/V2__add_col.down.sql", dir);
+    snprintf(p10, sizeof(p10), "%s/V10__orders.sql", dir);
+    snprintf(ignored, sizeof(ignored), "%s/README.txt", dir);
+
+    write_text_file(p1, "CREATE TABLE md_users (id INTEGER PRIMARY KEY, name TEXT);");
+    write_text_file(u1, "DROP TABLE md_users;");
+    write_text_file(p2, "ALTER TABLE md_users ADD COLUMN email TEXT;");
+    write_text_file(d2, "CREATE TABLE md_v2_rolled_back (id INTEGER);");
+    /* V10 depends on V2 having added email — proves numeric sort (2 before 10) */
+    write_text_file(p10,
+                    "INSERT INTO md_users (id, name, email) VALUES (1, 'a', 'a@b');"
+                    "CREATE TABLE md_orders (id INTEGER PRIMARY KEY, uid INT);");
+    write_text_file(ignored, "not a migration");
+
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_migrator_t* m = NULL;
+    assert(corm_migrator_create(db, &m) == CORM_OK);
+
+    assert(corm_migrator_load_dir(NULL, dir) == CORM_ERR_NULL);
+    assert(corm_migrator_load_dir(m, NULL) == CORM_ERR_NULL);
+    assert(corm_migrator_load_dir(m, "") == CORM_ERR_TYPE);
+    assert(corm_migrator_load_dir(m, "/nonexistent_corm_mig_dir_xyz") == CORM_ERR_NOTFOUND);
+
+    assert(corm_migrator_load_dir(m, dir) == CORM_OK);
+    assert(corm_migrator_up(m, 0) == CORM_OK);
+    assert(table_exists(db, "md_users") == 1);
+    assert(table_exists(db, "md_orders") == 1);
+
+    /* Verify status order is V1, V2, V10 */
+    corm_migration_info_t* info = NULL;
+    int                    cnt = 0;
+    assert(corm_migrator_status(m, &info, &cnt) == CORM_OK);
+    assert(cnt == 3);
+    assert(strcmp(info[0].name, "V1__init") == 0 && info[0].applied == 1);
+    assert(strcmp(info[1].name, "V2__add_col") == 0 && info[1].applied == 1);
+    assert(strcmp(info[2].name, "V10__orders") == 0 && info[2].applied == 1);
+    corm_migrator_info_free(info, cnt);
+
+    /* Verify checksum passes */
+    assert(corm_migrator_verify(m) == CORM_OK);
+
+    /* Paired undo/down files: V10 has no down file so rolling back 1 returns CORM_ERR_TYPE,
+     * while rolling back after removing V10 exercises paired V2.down.sql & U1__init.sql */
+    assert(corm_migrator_down(m, 1) == CORM_ERR_TYPE);
+    assert(corm_exec(db, "DELETE FROM _corm_migrations WHERE name = 'V10__orders'") == CORM_OK);
+    assert(corm_migrator_down(m, 2) == CORM_OK);
+    assert(table_exists(db, "md_v2_rolled_back") == 1);
+    assert(table_exists(db, "md_users") == 0);
+
+    corm_migrator_free(m);
+    corm_close(db);
+
+    remove(p1);
+    remove(u1);
+    remove(p2);
+    remove(d2);
+    remove(p10);
+    remove(ignored);
+    rmdir(dir);
+    PASS();
+}
+
+static void
+test_migrator_load_dir_dialect_and_dup(void)
+{
+    TEST("corm_migrator_load_dir resolves dialect subdir and rejects duplicate versions");
+    char  dir_tpl[] = "/tmp/corm_mig_dial_XXXXXX";
+    char* dir = mkdtemp(dir_tpl);
+    assert(dir != NULL);
+
+    char sub[512], root_f[512], sub_f[512], dup_f[512];
+    snprintf(sub, sizeof(sub), "%s/sqlite3", dir);
+    assert(mkdir(sub, 0700) == 0);
+    snprintf(root_f, sizeof(root_f), "%s/V1__root.sql", dir);
+    snprintf(sub_f, sizeof(sub_f), "%s/V1__sqlite_only.sql", sub);
+    write_text_file(root_f, "CREATE TABLE root_tbl (id INT);");
+    write_text_file(sub_f, "CREATE TABLE sub_dialect_tbl (id INT);");
+
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_migrator_t* m = NULL;
+    assert(corm_migrator_create(db, &m) == CORM_OK);
+    assert(corm_migrator_load_dir(m, dir) == CORM_OK);
+    assert(corm_migrator_up(m, 0) == CORM_OK);
+    assert(table_exists(db, "sub_dialect_tbl") == 1);
+    assert(table_exists(db, "root_tbl") == 0);
+    corm_migrator_free(m);
+
+    /* Duplicate version (V1 and V001) must be rejected with CORM_ERR_DUP */
+    snprintf(dup_f, sizeof(dup_f), "%s/V001__dup.sql", sub);
+    write_text_file(dup_f, "CREATE TABLE dup_tbl (id INT);");
+    assert(corm_migrator_create(db, &m) == CORM_OK);
+    assert(corm_migrator_load_dir(m, dir) == CORM_ERR_DUP);
+    corm_migrator_free(m);
+    corm_close(db);
+
+    remove(dup_f);
+    remove(sub_f);
+    remove(root_f);
+    rmdir(sub);
+    rmdir(dir);
+    PASS();
+}
+
+static void
+test_migrator_checksum_tamper_and_legacy_upgrade(void)
+{
+    TEST("corm_migrator detects checksum tamper and upgrades legacy tracking table");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    /* Simulate legacy _corm_migrations table without checksum column */
+    assert(corm_exec(db,
+                     "CREATE TABLE _corm_migrations (name TEXT PRIMARY KEY, "
+                     "applied_at BIGINT NOT NULL);"
+                     "INSERT INTO _corm_migrations (name, applied_at) "
+                     "VALUES ('V1__legacy', 1700000000);") == CORM_OK);
+
+    corm_migrator_t* m = NULL;
+    assert(corm_migrator_create(db, &m) == CORM_OK);
+
+    corm_migration_t v1 = {.name = "V1__legacy", .up_sql = "CREATE TABLE leg (id INT);"};
+    corm_migration_t v2 = {.name = "V2__new", .up_sql = "CREATE TABLE new_t (id INT);"};
+    assert(corm_migrator_add(m, &v1) == CORM_OK);
+    assert(corm_migrator_add(m, &v2) == CORM_OK);
+
+    /* Legacy empty checksum passes; V2 is applied and gets a SHA-256 checksum */
+    assert(corm_migrator_up(m, 0) == CORM_OK);
+    assert(table_exists(db, "leg") == 0);
+    assert(table_exists(db, "new_t") == 1);
+    assert(corm_migrator_verify(m) == CORM_OK);
+    corm_migrator_free(m);
+
+    /* Tamper with V2 SQL in a new migrator instance -> verify & up both fail */
+    corm_migrator_t* m2 = NULL;
+    assert(corm_migrator_create(db, &m2) == CORM_OK);
+    corm_migration_t v2_tampered = {.name = "V2__new",
+                                    .up_sql = "CREATE TABLE new_t (id INT, extra TEXT);"};
+    corm_migration_t v3 = {.name = "V3__after", .up_sql = "CREATE TABLE after_t (id INT);"};
+    assert(corm_migrator_add(m2, &v1) == CORM_OK);
+    assert(corm_migrator_add(m2, &v2_tampered) == CORM_OK);
+    assert(corm_migrator_add(m2, &v3) == CORM_OK);
+
+    assert(corm_migrator_verify(m2) == CORM_ERR_MISMATCH);
+    assert(corm_migrator_up(m2, 0) == CORM_ERR_MISMATCH);
+    assert(table_exists(db, "after_t") == 0);
+
+    corm_migrator_free(m2);
+    corm_close(db);
+    PASS();
+}
+
+static void
+test_migrator_baseline(void)
+{
+    TEST("corm_migrator_baseline skips early versions without executing their SQL");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    corm_migrator_t* m = NULL;
+    assert(corm_migrator_create(db, &m) == CORM_OK);
+
+    corm_migration_t v1 = {.name = "V1__old_one", .up_sql = "CREATE TABLE old1 (id INT);"};
+    corm_migration_t v2 = {.name = "V2__old_two", .up_sql = "CREATE TABLE old2 (id INT);"};
+    corm_migration_t v3 = {.name = "V3__fresh", .up_sql = "CREATE TABLE fresh3 (id INT);"};
+    assert(corm_migrator_add(m, &v1) == CORM_OK);
+    assert(corm_migrator_add(m, &v2) == CORM_OK);
+    assert(corm_migrator_add(m, &v3) == CORM_OK);
+
+    assert(corm_migrator_baseline(NULL, 2) == CORM_ERR_NULL);
+    assert(corm_migrator_baseline(m, 0) == CORM_ERR_BOUNDS);
+    assert(corm_migrator_baseline(m, -5) == CORM_ERR_BOUNDS);
+
+    /* Baseline at version 2: records V1 & V2 without creating old1/old2 */
+    assert(corm_migrator_baseline(m, 2) == CORM_OK);
+    assert(table_exists(db, "old1") == 0);
+    assert(table_exists(db, "old2") == 0);
+
+    /* Idempotent second baseline call */
+    assert(corm_migrator_baseline(m, 2) == CORM_OK);
+
+    /* Up executes ONLY V3 */
+    assert(corm_migrator_up(m, 0) == CORM_OK);
+    assert(table_exists(db, "old1") == 0);
+    assert(table_exists(db, "old2") == 0);
+    assert(table_exists(db, "fresh3") == 1);
+    assert(corm_migrator_verify(m) == CORM_OK);
+
+    corm_migrator_free(m);
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -473,6 +693,10 @@ main(void)
     test_migrator_reset();
     test_migrator_down_lifo_order();
     test_prod24_migrator_empty_status_and_bigint();
+    test_migrator_load_dir_sort_and_undo();
+    test_migrator_load_dir_dialect_and_dup();
+    test_migrator_checksum_tamper_and_legacy_upgrade();
+    test_migrator_baseline();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

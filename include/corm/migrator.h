@@ -52,6 +52,30 @@ CORM_API corm_err_t corm_migrator_create(struct corm* db, corm_migrator_t** out)
  *  should be applied (oldest first). \p migration data is deep-copied. */
 CORM_API corm_err_t corm_migrator_add(corm_migrator_t* m, const corm_migration_t* migration);
 
+/** Scan @p dir_path for versioned SQL migration files matching
+ *  `V<version>__<description>.sql` (e.g. `V1__init.sql`, `V002__add_users.sql`)
+ *  and register them in ascending numeric version order.
+ *
+ *  If a dialect-specific subdirectory exists under @p dir_path (e.g. `sqlite3`,
+ *  `sqlite`, `postgres`, `postgresql`, `mysql`, `oracle`), files are loaded from
+ *  that subdirectory; otherwise files are loaded directly from @p dir_path.
+ *  Optional rollback files (`U<version>__<description>.sql` or
+ *  `V<version>__<description>.down.sql`) are paired automatically as down_sql.
+ *
+ *  Returns CORM_ERR_DUP if two files share the same numeric version. */
+CORM_API corm_err_t corm_migrator_load_dir(corm_migrator_t* m, const char* dir_path);
+
+/** Verify that all already-applied registered migrations match the SHA-256
+ *  checksums stored in `_corm_migrations`. Returns CORM_ERR_MISMATCH if any
+ *  applied migration's SQL was modified after being applied. */
+CORM_API corm_err_t corm_migrator_verify(corm_migrator_t* m);
+
+/** Mark all registered migrations with version <= @p baseline_version as
+ *  already applied in `_corm_migrations` without executing their SQL.
+ *  Already-recorded migrations are left untouched (idempotent).
+ *  Returns CORM_ERR_BOUNDS if @p baseline_version <= 0. */
+CORM_API corm_err_t corm_migrator_baseline(corm_migrator_t* m, int64_t baseline_version);
+
 /** Run pending migrations inside a transaction with distributed advisory
  * locking.
  * \p steps limits the number of migrations to apply (0 = all pending).

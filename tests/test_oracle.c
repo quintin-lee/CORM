@@ -173,7 +173,8 @@ mock_ora_query(
     mock_ora_record_sql(sql);
     *out = NULL;
 
-    if (sql && strstr(sql, "SELECT 1 FROM \"_corm_migrations\"") != NULL) {
+    if (sql && (strstr(sql, "SELECT 1 FROM \"_corm_migrations\"") != NULL ||
+                strstr(sql, "SELECT checksum FROM \"_corm_migrations\"") != NULL)) {
         int found = 0;
         if (params && param_count >= 1 && !params[0].is_null && params[0].v.s) {
             for (int i = 0; i < g_ora.applied_count; i++) {
@@ -183,14 +184,21 @@ mock_ora_query(
                 }
             }
         }
+        bool           want_cs = strstr(sql, "SELECT checksum") != NULL;
         corm_result_t* r = corm_result_new(1, found ? 1 : 0);
         assert(r != NULL);
-        r->column_names[0] = corm_strdup("1");
-        r->column_types[0] = CORM_INT64;
+        r->column_names[0] = corm_strdup(want_cs ? "checksum" : "1");
+        r->column_types[0] = want_cs ? CORM_STRING : CORM_INT64;
         if (found) {
-            r->rows[0][0].type = CORM_INT64;
-            r->rows[0][0].is_null = false;
-            r->rows[0][0].v.i = 1;
+            if (want_cs) {
+                r->rows[0][0].type = CORM_STRING;
+                r->rows[0][0].is_null = false;
+                r->rows[0][0].v.s = corm_strdup("");
+            } else {
+                r->rows[0][0].type = CORM_INT64;
+                r->rows[0][0].is_null = false;
+                r->rows[0][0].v.i = 1;
+            }
         }
         *out = r;
         return CORM_OK;
@@ -251,15 +259,17 @@ mock_ora_describe_table(corm_t* db, const char* table_name, corm_column_info_t**
         if (!g_ora.migr_table_exists) {
             return CORM_OK;
         }
-        corm_column_info_t* cols = (corm_column_info_t*)corm_calloc(2, sizeof(*cols));
+        corm_column_info_t* cols = (corm_column_info_t*)corm_calloc(3, sizeof(*cols));
         assert(cols != NULL);
         cols[0].name = corm_strdup("name");
         cols[0].type_name = corm_strdup("VARCHAR2");
         cols[0].is_pk = true;
         cols[1].name = corm_strdup("applied_at");
         cols[1].type_name = corm_strdup("NUMBER");
+        cols[2].name = corm_strdup("checksum");
+        cols[2].type_name = corm_strdup("VARCHAR2");
         *out = cols;
-        *count = 2;
+        *count = 3;
         return CORM_OK;
     }
 
@@ -859,7 +869,7 @@ test_mock_oracle_tx_migrate_and_migrator(void)
     assert(corm_migrator_up(migr, 0) == CORM_OK);
     assert(mock_ora_any_sql_contains("CREATE TABLE \"_corm_migrations\""));
     assert(mock_ora_any_sql_contains(
-        "INSERT INTO \"_corm_migrations\" (name, applied_at) VALUES (:1, :2)"));
+        "INSERT INTO \"_corm_migrations\" (name, applied_at, checksum) VALUES (:1, :2, :3)"));
 
     corm_migration_info_t* infos = NULL;
     int                    icnt = 0;
