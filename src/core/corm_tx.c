@@ -141,8 +141,14 @@ corm_begin(corm_t* db)
         return CORM_ERR_NULL;
     }
     pthread_mutex_lock(&db->backend_lock);
-    int inflight = corm_async_inflight_count(db);
-    if (inflight > 0) {
+    int        inflight = 0;
+    corm_err_t gerr = corm_async_tx_guard(db, &inflight);
+    if (gerr == CORM_ERR_CLOSED) {
+        corm_set_error(db, CORM_ERR_CLOSED, "Cannot begin transaction: connection is closing");
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_CLOSED;
+    }
+    if (gerr == CORM_ERR_BUSY) {
         corm_set_error(db,
                        CORM_ERR_BUSY,
                        "Cannot begin transaction: %d async operation(s) in flight",
@@ -464,8 +470,14 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
     uint64_t       elapsed_us = 0;
     corm_err_t     err = CORM_OK;
     pthread_mutex_lock(&db->backend_lock);
-    int inflight = corm_async_inflight_count(db);
-    if (inflight > 0) {
+    int        inflight = 0;
+    corm_err_t gerr = corm_async_tx_guard(db, &inflight);
+    if (gerr == CORM_ERR_CLOSED) {
+        corm_set_error(db, CORM_ERR_CLOSED, "Cannot begin transaction: connection is closing");
+        err = CORM_ERR_CLOSED;
+        goto cleanup;
+    }
+    if (gerr == CORM_ERR_BUSY) {
         corm_set_error(db,
                        CORM_ERR_BUSY,
                        "Cannot begin transaction: %d async operation(s) in flight",

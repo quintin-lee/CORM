@@ -133,6 +133,7 @@ corm_err_t corm_async_db_init(corm_t* db);
 void       corm_async_db_destroy(corm_t* db);
 corm_err_t corm_async_begin_close(corm_t* db);
 int        corm_async_inflight_count(corm_t* db);
+corm_err_t corm_async_tx_guard(corm_t* db, int* out_inflight);
 
 /* Locked backend vtable wrappers (src/core/corm_backend_locks.c). */
 void corm_init_locked_backend_ops(corm_t* db);

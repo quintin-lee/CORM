@@ -5,8 +5,10 @@
 #include "../src/internal/corm_internal.h"
 #include <assert.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <stddef.h>
 
@@ -758,6 +760,87 @@ test_async_close_drains_and_cancels_inflight(void)
     printf("     PASS\n");
 }
 
+static atomic_int g_noop_interrupt_calls = 0;
+
+static void
+noop_interrupt_count_cb(corm_t* db)
+{
+    (void)db;
+    atomic_fetch_add_explicit(&g_noop_interrupt_calls, 1, memory_order_relaxed);
+}
+
+static corm_err_t
+uninterruptible_slow_query_cb(
+    corm_t* db, const char* sql, corm_value_t* params, int n, corm_result_t** out)
+{
+    (void)db;
+    (void)sql;
+    (void)params;
+    (void)n;
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = 350000000L}; /* 350ms */
+    nanosleep(&ts, NULL);
+    *out = corm_result_new(0, 0);
+    return *out ? CORM_OK : CORM_ERR_NOMEM;
+}
+
+static void
+test_async_close_tx_guard_and_interrupt_cap(void)
+{
+    printf("[15] test_async_close_tx_guard_and_interrupt_cap...\n");
+
+    /* 1. Once db->closing is set (even with async_inflight == 0), both
+     *    corm_begin() and corm_tx_begin() must refuse with CORM_ERR_CLOSED. */
+    {
+        corm_t* db = NULL;
+        assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+        pthread_mutex_lock(&db->async_lock);
+        db->closing = 1;
+        pthread_mutex_unlock(&db->async_lock);
+
+        assert(corm_begin(db) == CORM_ERR_CLOSED);
+        corm_tx_t* tx = NULL;
+        assert(corm_tx_begin(db, &tx) == CORM_ERR_CLOSED);
+        assert(tx == NULL);
+
+        pthread_mutex_lock(&db->async_lock);
+        db->closing = 0;
+        pthread_mutex_unlock(&db->async_lock);
+        assert(corm_close(db) == CORM_OK);
+    }
+
+    /* 2. On a backend whose interrupt() degrades to mark-only / no-op (e.g.
+     *    standalone MySQL), corm_close() must cap re-interrupt retries with
+     *    backoff rather than spamming interrupt() every 10ms. */
+    {
+        corm_t* db = NULL;
+        assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+        assert(corm_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY)") == CORM_OK);
+
+        corm_backend_t custom = *db->backend;
+        custom.query = uninterruptible_slow_query_cb;
+        custom.interrupt = noop_interrupt_count_cb;
+        db->backend = &custom;
+        db->backend_ops = custom;
+        atomic_store_explicit(&g_noop_interrupt_calls, 0, memory_order_relaxed);
+
+        corm_query_t* q = corm_query_new(db, &test_user_model);
+        corm_query_table(q, "t");
+        corm_future_t* f = NULL;
+        assert(corm_query_async(q, &f) == CORM_OK);
+        corm_query_free(q);
+
+        assert(corm_future_wait_timeout(f, 15) == 0);
+        assert(corm_close(db) == CORM_OK);
+
+        int calls = atomic_load_explicit(&g_noop_interrupt_calls, memory_order_relaxed);
+        assert(calls >= 1 && calls <= 6);
+        assert(corm_future_get_error(f) == CORM_ERR_ABORTED);
+        corm_future_free(f);
+    }
+
+    printf("     PASS\n");
+}
+
 /* ── Error-context strbufs must survive the async clone ───────────────────
  * async_free_query_copy() frees 12 strbufs; async_clone_query() used to
  * deep-copy only 10, dropping last_build_sql / last_exec_sql so the async
@@ -866,8 +949,9 @@ main(void)
     test_async_preload_unsupported();
     test_async_wait_timeout_and_cancel_race();
     test_async_close_drains_and_cancels_inflight();
+    test_async_close_tx_guard_and_interrupt_cap();
     test_async_sec82_clone_error_context();
 
-    printf("\n=== Results: 14 passed, 0 failed ===\n");
+    printf("\n=== Results: 15 passed, 0 failed ===\n");
     return 0;
 }

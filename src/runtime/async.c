@@ -225,16 +225,23 @@ future_join_once(corm_future_t* f)
     pthread_mutex_unlock(&f->lock);
 }
 
-/* Re-issue backend->interrupt(db) periodically while waiting for an incomplete
- * future to finish, closing the race window where an initial interrupt fires
- * before the worker enters sqlite3_step / PQexec / etc. */
+/* Re-issue backend->interrupt(db) with bounded exponential backoff while
+ * waiting for an incomplete future to finish. This closes the microsecond
+ * race window where an initial interrupt fires before the worker enters
+ * sqlite3_step / PQexec / etc., without flooding remote backends (PG
+ * PQcancel TCP connections or MySQL KILL QUERY / mark-only warnings) if
+ * a query cannot be interrupted immediately. */
 static void
 async_wait_and_interrupt(corm_t* db, corm_future_t* f)
 {
     if (!db || !db->backend || !db->backend->interrupt) {
         return;
     }
-    while (corm_future_wait_timeout(f, 10) == 0) {
+    static const int64_t backoff_ms[] = {10, 20, 40, 80, 160};
+    for (size_t i = 0; i < sizeof(backoff_ms) / sizeof(backoff_ms[0]); i++) {
+        if (corm_future_wait_timeout(f, backoff_ms[i]) != 0) {
+            return;
+        }
         db->backend->interrupt(db);
     }
 }
@@ -769,6 +776,28 @@ corm_async_inflight_count(corm_t* db)
     int count = db->async_inflight;
     pthread_mutex_unlock(&db->async_lock);
     return count;
+}
+
+corm_err_t
+corm_async_tx_guard(corm_t* db, int* out_inflight)
+{
+    if (!db) {
+        return CORM_ERR_NULL;
+    }
+    pthread_mutex_lock(&db->async_lock);
+    if (db->closing) {
+        pthread_mutex_unlock(&db->async_lock);
+        return CORM_ERR_CLOSED;
+    }
+    if (db->async_inflight > 0) {
+        if (out_inflight) {
+            *out_inflight = db->async_inflight;
+        }
+        pthread_mutex_unlock(&db->async_lock);
+        return CORM_ERR_BUSY;
+    }
+    pthread_mutex_unlock(&db->async_lock);
+    return CORM_OK;
 }
 
 corm_err_t
