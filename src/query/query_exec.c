@@ -79,6 +79,30 @@ exec_aggregate_recorded(corm_query_t* q, corm_agg_op_t op, const char* field, co
     return corm_exec_op_recorded(q->db, op_agg_query_cb, &ctx);
 }
 
+/* ── Cache eligibility (query-private scan, lock-free) ── */
+
+/* The query-private side of the cache-eligibility predicate: joins, CTEs and
+ * subqueries make result caching unsafe. Every input here belongs to `q`
+ * (owned by the calling thread), so this scan must run OUTSIDE
+ * backend_lock — the shared fields (tx_depth, tx_seq) are read separately
+ * under the lock. Keeping the O(text) scans off the global lock prevents
+ * read-heavy workloads from serializing concurrent queries. */
+static bool
+query_is_cache_eligible(const corm_query_t* q)
+{
+    if (!q->db->cache || !q->model || q->no_cache || q->lock_mode != CORM_LOCK_NONE ||
+        q->preload_count > 0) {
+        return false;
+    }
+    bool has_join_or_subq =
+        (q->joins.len > 0 || q->cte_count > 0 ||
+         (q->expr_where && corm_expr_has_subquery(q->expr_where)) ||
+         (q->where.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->where))) ||
+         (q->having.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->having))) ||
+         (q->select_cols.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->select_cols))));
+    return !has_join_or_subq;
+}
+
 static corm_err_t
 query_exec(corm_query_t* q, corm_strbuf_t* sql)
 {
@@ -107,16 +131,11 @@ corm_find(corm_query_t* q, corm_result_t** out)
         return q->build_err;
     }
     q->op = CORM_OP_SELECT;
+    /* Scan query-private text outside backend_lock: the eligibility predicate
+     * reads only fields owned by `q`, so the global lock must not cover it. */
+    bool cache_eligible = query_is_cache_eligible(q);
     pthread_mutex_lock(&q->db->backend_lock);
-    bool has_join_or_subq =
-        (q->joins.len > 0 || q->cte_count > 0 ||
-         (q->expr_where && corm_expr_has_subquery(q->expr_where)) ||
-         (q->where.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->where))) ||
-         (q->having.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->having))) ||
-         (q->select_cols.len > 0 && corm_contains_subquery_ci(corm_strbuf_cstr(&q->select_cols))));
-    bool     use_cache = (q->db->cache != NULL && q->model != NULL && !q->no_cache &&
-                      q->lock_mode == CORM_LOCK_NONE && !has_join_or_subq && q->db->tx_depth == 0 &&
-                      q->preload_count == 0);
+    bool     use_cache = cache_eligible && q->db->tx_depth == 0;
     uint64_t start_tx_seq = q->db->tx_seq;
     pthread_mutex_unlock(&q->db->backend_lock);
     char ver_snapshot[32] = "";
