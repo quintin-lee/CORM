@@ -604,6 +604,76 @@ test_sqlite_disabled_stmt_cache(void)
     PASS();
 }
 
+static void
+test_sqlite_backup(void)
+{
+    TEST("corm_backup performs online hot backup for file and :memory: DBs");
+
+    const char* src_path = "/tmp/corm_test_backup_src.db";
+    const char* dst_file = "/tmp/corm_test_backup_dst_file.db";
+    const char* dst_mem = "/tmp/corm_test_backup_dst_mem.db";
+    remove(src_path);
+    remove(dst_file);
+    remove(dst_mem);
+
+    /* 1. File-backed WAL DB -> online backup */
+    corm_t* src = NULL;
+    assert(corm_open(src_path, &src) == CORM_OK);
+    assert(corm_exec(src,
+                     "CREATE TABLE bk_items (id INTEGER PRIMARY KEY, val TEXT);"
+                     "INSERT INTO bk_items (id, val) VALUES (1, 'one'), (2, 'two');") == CORM_OK);
+    assert(corm_backup(src, dst_file) == CORM_OK);
+
+    /* Verify backed-up file DB contains exact data */
+    corm_t* check = NULL;
+    assert(corm_open(dst_file, &check) == CORM_OK);
+    corm_result_t* res = NULL;
+    assert(corm_raw(check, "SELECT id, val FROM bk_items ORDER BY id", &res) == CORM_OK);
+    assert(res && corm_result_row_count(res) == 2);
+    assert(corm_result_int(res, 0, 0) == 1);
+    assert(strcmp(corm_result_string(res, 0, 1), "one") == 0);
+    assert(corm_result_int(res, 1, 0) == 2);
+    assert(strcmp(corm_result_string(res, 1, 1), "two") == 0);
+    corm_result_release(res);
+    corm_close(check);
+
+    /* 2. :memory: DB -> online backup to disk */
+    corm_t* mem = NULL;
+    assert(corm_open("sqlite3://:memory:", &mem) == CORM_OK);
+    assert(corm_exec(mem,
+                     "CREATE TABLE m_items (k TEXT PRIMARY KEY, n INT);"
+                     "INSERT INTO m_items VALUES ('alpha', 99);") == CORM_OK);
+    assert(corm_backup(mem, dst_mem) == CORM_OK);
+    corm_close(mem);
+
+    assert(corm_open(dst_mem, &check) == CORM_OK);
+    res = NULL;
+    assert(corm_raw(check, "SELECT k, n FROM m_items", &res) == CORM_OK);
+    assert(res && corm_result_row_count(res) == 1);
+    assert(strcmp(corm_result_string(res, 0, 0), "alpha") == 0);
+    assert(corm_result_int(res, 0, 1) == 99);
+    corm_result_release(res);
+    corm_close(check);
+
+    /* 3. Argument & path error paths */
+    assert(corm_backup(NULL, dst_file) == CORM_ERR_NULL);
+    assert(corm_backup(src, NULL) == CORM_ERR_NULL);
+    assert(corm_backup(src, "") == CORM_ERR_TYPE);
+    assert(corm_backup(src, "/nonexistent_corm_backup_dir_xyz/out.db") != CORM_OK);
+
+    corm_close(src);
+    remove(src_path);
+    remove("/tmp/corm_test_backup_src.db-wal");
+    remove("/tmp/corm_test_backup_src.db-shm");
+    remove(dst_file);
+    remove("/tmp/corm_test_backup_dst_file.db-wal");
+    remove("/tmp/corm_test_backup_dst_file.db-shm");
+    remove(dst_mem);
+    remove("/tmp/corm_test_backup_dst_mem.db-wal");
+    remove("/tmp/corm_test_backup_dst_mem.db-shm");
+    PASS();
+}
+
 int
 main(void)
 {
@@ -621,6 +691,7 @@ main(void)
     test_sqlite_escape_and_describe_indexes_deterministic();
     test_sqlite_direct_backend_error_sql();
     test_sqlite_disabled_stmt_cache();
+    test_sqlite_backup();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

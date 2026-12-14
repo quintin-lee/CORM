@@ -612,6 +612,77 @@ sqlite_advisory_unlock(corm_t* db, int64_t lock_id)
     return CORM_OK;
 }
 
+static corm_err_t
+sqlite_backup(corm_t* db, const char* dst_path)
+{
+    if (!db || !db->conn || !dst_path) {
+        return CORM_ERR_NULL;
+    }
+    if (dst_path[0] == '\0') {
+        corm_set_err_msg(db, "Backup destination path cannot be empty");
+        return CORM_ERR_TYPE;
+    }
+
+    sqlite3* src = (sqlite3*)db->conn;
+    sqlite3* dst = NULL;
+    int      rc = sqlite3_open_v2(dst_path, &dst, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL);
+    if (rc != SQLITE_OK) {
+        int xrc = dst ? sqlite3_extended_errcode(dst) : rc;
+        db->os_errno = xrc;
+        corm_set_err_msg(db, "%s", dst ? sqlite3_errmsg(dst) : "sqlite3_open_v2 failed");
+        sqlite3_close(dst);
+        return corm_map_sqlite_err(xrc);
+    }
+
+    sqlite3_backup* bk = sqlite3_backup_init(dst, "main", src, "main");
+    if (!bk) {
+        int xrc = sqlite3_extended_errcode(dst);
+        db->os_errno = xrc;
+        corm_set_err_msg(db, "%s", sqlite3_errmsg(dst));
+        sqlite3_close(dst);
+        return corm_map_sqlite_err(xrc);
+    }
+
+    const int pages_per_step = 64;
+    int       busy_ms = 5000;
+    if (db->config.timeout_ms > 0) {
+        busy_ms = db->config.timeout_ms > INT_MAX ? INT_MAX : db->config.timeout_ms;
+    }
+    int slept_ms = 0;
+    do {
+        rc = sqlite3_backup_step(bk, pages_per_step);
+        if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) {
+            if (slept_ms >= busy_ms) {
+                break;
+            }
+            sqlite3_sleep(25);
+            slept_ms += 25;
+        } else {
+            slept_ms = 0;
+        }
+    } while (rc == SQLITE_OK || rc == SQLITE_BUSY || rc == SQLITE_LOCKED);
+
+    int finish_rc = sqlite3_backup_finish(bk);
+    if (rc != SQLITE_DONE || finish_rc != SQLITE_OK) {
+        int xrc = sqlite3_extended_errcode(dst);
+        if (xrc == SQLITE_OK) {
+            xrc = (rc != SQLITE_DONE) ? rc : finish_rc;
+        }
+        db->os_errno = xrc;
+        corm_set_err_msg(db, "%s", sqlite3_errmsg(dst));
+        sqlite3_close(dst);
+        return corm_map_sqlite_err(xrc);
+    }
+
+    int close_rc = sqlite3_close(dst);
+    if (close_rc != SQLITE_OK) {
+        db->os_errno = close_rc;
+        corm_set_err_msg(db, "sqlite3_close failed after backup");
+        return corm_map_sqlite_err(close_rc);
+    }
+    return CORM_OK;
+}
+
 static corm_backend_t sqlite3_backend = {
     CORM_BACKEND_HEADER,
     .name = "sqlite3",
@@ -635,6 +706,7 @@ static corm_backend_t sqlite3_backend = {
     .create_index = corm__sqlite_create_index,
     .drop_index = corm__sqlite_drop_index,
     .interrupt = sqlite_interrupt,
+    .backup = sqlite_backup,
 };
 
 /* Constructor — auto-register on load */

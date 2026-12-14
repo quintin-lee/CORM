@@ -464,6 +464,18 @@ corm_locked_drop_index(corm_t* db, const char* table, const char* name)
     return err;
 }
 
+static corm_err_t
+corm_locked_backup(corm_t* db, const char* dst_path)
+{
+    if (!db || !db->backend_real || !db->backend_real->backup) {
+        return CORM_ERR_NULL;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    corm_err_t err = db->backend_real->backup(db, dst_path);
+    pthread_mutex_unlock(&db->backend_lock);
+    return err;
+}
+
 static void
 corm_init_locked_backend_ops(corm_t* db)
 {
@@ -506,6 +518,9 @@ corm_init_locked_backend_ops(corm_t* db)
         db->backend_real->advisory_unlock ? corm_locked_advisory_unlock : NULL;
     db->backend_ops.create_index = db->backend_real->create_index ? corm_locked_create_index : NULL;
     db->backend_ops.drop_index = db->backend_real->drop_index ? corm_locked_drop_index : NULL;
+    if (db->backend_ops.backup) {
+        db->backend_ops.backup = corm_locked_backup;
+    }
     db->backend = &db->backend_ops;
 }
 
@@ -731,6 +746,31 @@ corm_ping(corm_t* db)
     pthread_mutex_lock(&db->backend_lock);
     corm_record_op_begin_locked(db);
     corm_err_t rc = db->backend->ping(db);
+    corm_record_op_finish_locked(db, rc, NULL, NULL, NULL);
+    pthread_mutex_unlock(&db->backend_lock);
+    return rc;
+}
+
+corm_err_t
+corm_backup(corm_t* db, const char* dst_path)
+{
+    if (!db || !db->backend || !dst_path) {
+        return CORM_ERR_NULL;
+    }
+    if (dst_path[0] == '\0') {
+        pthread_mutex_lock(&db->backend_lock);
+        corm_set_error(db, CORM_ERR_TYPE, "Backup destination path cannot be empty");
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_TYPE;
+    }
+    pthread_mutex_lock(&db->backend_lock);
+    if (!db->backend->backup) {
+        corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support online backup");
+        pthread_mutex_unlock(&db->backend_lock);
+        return CORM_ERR_UNSUPPORTED;
+    }
+    corm_record_op_begin_locked(db);
+    corm_err_t rc = db->backend->backup(db, dst_path);
     corm_record_op_finish_locked(db, rc, NULL, NULL, NULL);
     pthread_mutex_unlock(&db->backend_lock);
     return rc;

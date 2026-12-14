@@ -1029,6 +1029,8 @@ test_raw_placeholder_rewriting(void)
     assert(corm_raw_params(pg, "SELECT data ? 'k' FROM t", NULL, 0, &res) == CORM_OK);
     corm_result_release(res);
     assert(strcmp(g_rw_last_sql, "SELECT data ? 'k' FROM t") == 0);
+    /* Backend without backup hook returns CORM_ERR_UNSUPPORTED */
+    assert(corm_backup(pg, "/tmp/unused_backup.db") == CORM_ERR_UNSUPPORTED);
     corm_close(pg);
 
     /* 2. PostgreSQL with rewrite_placeholders = false (default) leaves '?' untouched */

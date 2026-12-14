@@ -158,6 +158,12 @@ typedef struct corm_backend {
      * Invoked with db->backend_lock NOT held; the implementation must acquire
      * any backend-specific locks it needs. */
     void (*interrupt)(struct corm* db);
+
+    /* ── Optional online backup support ── */
+    /** Perform an online backup of the database to @p dst_path.
+     * May be NULL if the backend does not support online file backup.
+     * Invoked with db->backend_lock already held when called via corm_backup(). */
+    corm_err_t (*backup)(struct corm* db, const char* dst_path);
 } corm_backend_t;
 
 #ifdef __cplusplus

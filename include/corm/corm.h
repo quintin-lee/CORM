@@ -55,6 +55,12 @@ CORM_API corm_err_t corm_close_ptr(corm_t** dbp);
 /** Ping the database to verify connectivity. */
 CORM_API corm_err_t corm_ping(corm_t* db);
 
+/** Perform an online hot backup of the database to @p dst_path.
+ *  Implemented by backends that provide the optional backup() vtable hook
+ *  (e.g. SQLite3 via sqlite3_backup_*()). Returns CORM_ERR_UNSUPPORTED on
+ *  backends that do not support online file backup. */
+CORM_API corm_err_t corm_backup(corm_t* db, const char* dst_path);
+
 /** Return true when the connection's backend implements interrupt().
  *  When false, corm_future_cancel() only marks the future canceled and
  *  cannot abort an already executing query. */
