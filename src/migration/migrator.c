@@ -12,13 +12,32 @@
 /* ── Helpers ── */
 
 static const char*
-migrations_table_sql(const corm_t* db)
+migrations_table_sql(const corm_migrator_t* m)
 {
-    if (db && db->backend && db->backend->type == CORM_BACKEND_ORACLE) {
-        /* Oracle unquoted identifiers cannot begin with '_'. */
-        return "\"" CORM_MIGRATIONS_TABLE "\"";
+    return m->table_sql;
+}
+
+static corm_err_t
+init_migrator_table_name(corm_migrator_t* m, const char* table_name)
+{
+    const char* name = table_name ? table_name : CORM_MIGRATIONS_TABLE;
+    if (!corm_is_simple_identifier(name) || strlen(name) > CORM_MIGRATIONS_TABLE_MAX_LEN) {
+        corm_set_error(m->db,
+                       CORM_ERR_TYPE,
+                       "Invalid migration table name '%.64s' (must match [A-Za-z_][A-Za-z0-9_]*, "
+                       "max %d chars)",
+                       name,
+                       CORM_MIGRATIONS_TABLE_MAX_LEN);
+        return CORM_ERR_TYPE;
     }
-    return CORM_MIGRATIONS_TABLE;
+    snprintf(m->table_name, sizeof(m->table_name), "%s", name);
+    if (m->db && m->db->backend && m->db->backend->type == CORM_BACKEND_ORACLE) {
+        /* Oracle unquoted identifiers cannot begin with '_' and fold to uppercase. */
+        snprintf(m->table_sql, sizeof(m->table_sql), "\"%s\"", m->table_name);
+    } else {
+        snprintf(m->table_sql, sizeof(m->table_sql), "%s", m->table_name);
+    }
+    return CORM_OK;
 }
 
 /* Parse a positive numeric version from `V<digits>__...` or `<digits>_...`. */
@@ -70,16 +89,17 @@ corm_migrator_compute_checksum(const char* sql, char out_hex[65])
 }
 
 static bool
-table_has_checksum_column(corm_t* db, bool* out_table_exists)
+table_has_checksum_column(const corm_migrator_t* m, bool* out_table_exists)
 {
     *out_table_exists = false;
+    corm_t* db = m ? m->db : NULL;
     if (!db || !db->backend || !db->backend->describe_table) {
         return false;
     }
     corm_column_info_t* cols = NULL;
     int                 col_cnt = 0;
-    corm_err_t derr = db->backend->describe_table(db, CORM_MIGRATIONS_TABLE, &cols, &col_cnt);
-    bool       has_checksum = false;
+    corm_err_t          derr = db->backend->describe_table(db, m->table_name, &cols, &col_cnt);
+    bool                has_checksum = false;
     if (derr == CORM_OK && col_cnt > 0) {
         *out_table_exists = true;
         for (int i = 0; i < col_cnt; i++) {
@@ -98,50 +118,65 @@ table_has_checksum_column(corm_t* db, bool* out_table_exists)
 }
 
 static corm_err_t
-ensure_checksum_column(corm_t* db, corm_backend_type_t bt)
+ensure_checksum_column(const corm_migrator_t* m, corm_backend_type_t bt)
 {
     bool table_exists = false;
-    if (table_has_checksum_column(db, &table_exists) || !table_exists) {
+    if (table_has_checksum_column(m, &table_exists) || !table_exists) {
         return CORM_OK;
     }
-    if (bt == CORM_BACKEND_ORACLE) {
-        return corm_exec(
-            db, "ALTER TABLE \"" CORM_MIGRATIONS_TABLE "\" ADD (checksum VARCHAR2(64) DEFAULT '')");
+    const char* alter_tail = (bt == CORM_BACKEND_ORACLE) ? "ADD (checksum VARCHAR2(64) DEFAULT '')"
+                             : (bt == CORM_BACKEND_MYSQL)
+                                 ? "ADD COLUMN checksum VARCHAR(64) NOT NULL DEFAULT ''"
+                                 : "ADD COLUMN checksum TEXT NOT NULL DEFAULT ''";
+    corm_strbuf_t sql;
+    corm_strbuf_init(&sql);
+    corm_err_t sb_err =
+        corm_strbuf_appendf(&sql, "ALTER TABLE %s %s", migrations_table_sql(m), alter_tail);
+    if (sb_err != CORM_OK) {
+        corm_strbuf_free(&sql);
+        return sb_err;
     }
-    if (bt == CORM_BACKEND_MYSQL) {
-        return corm_exec(db,
-                         "ALTER TABLE " CORM_MIGRATIONS_TABLE
-                         " ADD COLUMN checksum VARCHAR(64) NOT NULL DEFAULT ''");
-    }
-    return corm_exec(
-        db, "ALTER TABLE " CORM_MIGRATIONS_TABLE " ADD COLUMN checksum TEXT NOT NULL DEFAULT ''");
+    corm_err_t err = corm_exec(m->db, corm_strbuf_cstr(&sql));
+    corm_strbuf_free(&sql);
+    return err;
 }
 
 static corm_err_t
-ensure_tracking_table(corm_t* db)
+ensure_tracking_table(const corm_migrator_t* m)
 {
+    corm_t*             db = m->db;
     corm_backend_type_t bt = (db && db->backend) ? db->backend->type : CORM_BACKEND_SQLITE;
+    corm_strbuf_t       sql;
+    corm_strbuf_init(&sql);
+
     if (bt == CORM_BACKEND_ORACLE) {
         bool exists = false;
-        bool has_cs = table_has_checksum_column(db, &exists);
+        bool has_cs = table_has_checksum_column(m, &exists);
         if (exists) {
-            return has_cs ? CORM_OK : ensure_checksum_column(db, bt);
+            corm_strbuf_free(&sql);
+            return has_cs ? CORM_OK : ensure_checksum_column(m, bt);
         }
-        return corm_exec(db,
-                         "CREATE TABLE \"" CORM_MIGRATIONS_TABLE
-                         "\" (name VARCHAR2(255) PRIMARY KEY, applied_at NUMBER(19) NOT NULL, "
-                         "checksum VARCHAR2(64) DEFAULT '')");
+        corm_err_t sb_err = corm_strbuf_appendf(
+            &sql,
+            "CREATE TABLE %s (name VARCHAR2(255) PRIMARY KEY, applied_at NUMBER(19) NOT NULL, "
+            "checksum VARCHAR2(64) DEFAULT '')",
+            migrations_table_sql(m));
+        if (sb_err != CORM_OK) {
+            corm_strbuf_free(&sql);
+            return sb_err;
+        }
+        corm_err_t err = corm_exec(db, corm_strbuf_cstr(&sql));
+        corm_strbuf_free(&sql);
+        return err;
     }
 
-    const char*   cols_sql = (bt == CORM_BACKEND_MYSQL)
-                                 ? "name VARCHAR(255) PRIMARY KEY, applied_at BIGINT NOT NULL, "
-                                   "checksum VARCHAR(64) NOT NULL DEFAULT ''"
-                                 : "name TEXT PRIMARY KEY, applied_at BIGINT NOT NULL, "
-                                   "checksum TEXT NOT NULL DEFAULT ''";
-    corm_strbuf_t sql;
-    corm_strbuf_init(&sql);
-    corm_err_t sb_err = corm_strbuf_appendf(
-        &sql, "CREATE TABLE IF NOT EXISTS " CORM_MIGRATIONS_TABLE " (%s)", cols_sql);
+    const char* cols_sql = (bt == CORM_BACKEND_MYSQL)
+                               ? "name VARCHAR(255) PRIMARY KEY, applied_at BIGINT NOT NULL, "
+                                 "checksum VARCHAR(64) NOT NULL DEFAULT ''"
+                               : "name TEXT PRIMARY KEY, applied_at BIGINT NOT NULL, "
+                                 "checksum TEXT NOT NULL DEFAULT ''";
+    corm_err_t  sb_err = corm_strbuf_appendf(
+        &sql, "CREATE TABLE IF NOT EXISTS %s (%s)", migrations_table_sql(m), cols_sql);
     if (sb_err != CORM_OK) {
         corm_strbuf_free(&sql);
         return sb_err;
@@ -151,24 +186,24 @@ ensure_tracking_table(corm_t* db)
     if (err != CORM_OK) {
         return err;
     }
-    return ensure_checksum_column(db, bt);
+    return ensure_checksum_column(m, bt);
 }
 
 static corm_err_t
-build_rollback_select_sql(const corm_t* db, corm_strbuf_t* sql, int steps)
+build_rollback_select_sql(const corm_migrator_t* m, corm_strbuf_t* sql, int steps)
 {
-    if (db->backend && db->backend->type == CORM_BACKEND_ORACLE) {
+    if (m->db->backend && m->db->backend->type == CORM_BACKEND_ORACLE) {
         return corm_strbuf_appendf(sql,
                                    "SELECT name FROM %s"
                                    " ORDER BY applied_at DESC, name DESC"
                                    " FETCH NEXT %d ROWS ONLY",
-                                   migrations_table_sql(db),
+                                   migrations_table_sql(m),
                                    steps);
     }
     return corm_strbuf_appendf(sql,
                                "SELECT name FROM %s"
                                " ORDER BY applied_at DESC, name DESC LIMIT %d",
-                               migrations_table_sql(db),
+                               migrations_table_sql(m),
                                steps);
 }
 
@@ -180,15 +215,15 @@ placeholder1(corm_t* db, char* buf, size_t bufsz)
 }
 
 static corm_err_t
-build_insert_tracking_sql(corm_t* db, corm_strbuf_t* out)
+build_insert_tracking_sql(const corm_migrator_t* m, corm_strbuf_t* out)
 {
     char ph1[16], ph2[16], ph3[16];
-    corm_dialect_placeholder_str(db->backend->type, 0, ph1, sizeof(ph1));
-    corm_dialect_placeholder_str(db->backend->type, 1, ph2, sizeof(ph2));
-    corm_dialect_placeholder_str(db->backend->type, 2, ph3, sizeof(ph3));
+    corm_dialect_placeholder_str(m->db->backend->type, 0, ph1, sizeof(ph1));
+    corm_dialect_placeholder_str(m->db->backend->type, 1, ph2, sizeof(ph2));
+    corm_dialect_placeholder_str(m->db->backend->type, 2, ph3, sizeof(ph3));
     return corm_strbuf_appendf(out,
                                "INSERT INTO %s (name, applied_at, checksum) VALUES (%s, %s, %s)",
-                               migrations_table_sql(db),
+                               migrations_table_sql(m),
                                ph1,
                                ph2,
                                ph3);
@@ -196,9 +231,13 @@ build_insert_tracking_sql(corm_t* db, corm_strbuf_t* out)
 
 /* Query whether `name` is applied and (optionally) copy its stored checksum. */
 static corm_err_t
-lookup_migration_record(
-    corm_t* db, const char* name, int* applied, char* checksum_out, size_t checksum_sz)
+lookup_migration_record(const corm_migrator_t* m,
+                        const char*            name,
+                        int*                   applied,
+                        char*                  checksum_out,
+                        size_t                 checksum_sz)
 {
+    corm_t* db = m->db;
     if (checksum_out && checksum_sz > 0) {
         checksum_out[0] = '\0';
     }
@@ -208,7 +247,7 @@ lookup_migration_record(
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
     corm_err_t sb_err = corm_strbuf_appendf(
-        &sql, "SELECT checksum FROM %s WHERE name = %s", migrations_table_sql(db), ph);
+        &sql, "SELECT checksum FROM %s WHERE name = %s", migrations_table_sql(m), ph);
     if (sb_err != CORM_OK) {
         corm_strbuf_free(&sql);
         return sb_err;
@@ -305,7 +344,7 @@ corm_migrator_add_entry(
 /* ── Public API ── */
 
 corm_err_t
-corm_migrator_create(corm_t* db, corm_migrator_t** out)
+corm_migrator_create_with_table(corm_t* db, const char* table_name, corm_migrator_t** out)
 {
     if (!db || !out) {
         return CORM_ERR_NULL;
@@ -318,7 +357,13 @@ corm_migrator_create(corm_t* db, corm_migrator_t** out)
     m->db = db;
     m->count = 0;
 
-    corm_err_t err = ensure_tracking_table(db);
+    corm_err_t err = init_migrator_table_name(m, table_name);
+    if (err != CORM_OK) {
+        corm_free(m);
+        return err;
+    }
+
+    err = ensure_tracking_table(m);
     if (err != CORM_OK) {
         corm_free(m);
         return err;
@@ -326,6 +371,18 @@ corm_migrator_create(corm_t* db, corm_migrator_t** out)
 
     *out = m;
     return CORM_OK;
+}
+
+corm_err_t
+corm_migrator_create(corm_t* db, corm_migrator_t** out)
+{
+    return corm_migrator_create_with_table(db, NULL, out);
+}
+
+const char*
+corm_migrator_table_name(const corm_migrator_t* m)
+{
+    return m ? m->table_name : NULL;
 }
 
 corm_err_t
@@ -355,7 +412,7 @@ corm_migrator_verify(corm_migrator_t* m)
         int        applied = 0;
         char       stored_cs[65];
         corm_err_t err = lookup_migration_record(
-            m->db, m->entries[i].desc.name, &applied, stored_cs, sizeof(stored_cs));
+            m, m->entries[i].desc.name, &applied, stored_cs, sizeof(stored_cs));
         if (err != CORM_OK) {
             return err;
         }
@@ -391,7 +448,7 @@ corm_migrator_baseline(corm_migrator_t* m, int64_t baseline_version)
 
     corm_strbuf_t insert_sql;
     corm_strbuf_init(&insert_sql);
-    if (build_insert_tracking_sql(m->db, &insert_sql) != CORM_OK) {
+    if (build_insert_tracking_sql(m, &insert_sql) != CORM_OK) {
         corm_strbuf_free(&insert_sql);
         corm_rollback(m->db);
         unlock_migrations(m->db);
@@ -405,8 +462,7 @@ corm_migrator_baseline(corm_migrator_t* m, int64_t baseline_version)
         }
         int  applied_now = 0;
         char stored_cs[65];
-        err = lookup_migration_record(
-            m->db, e->desc.name, &applied_now, stored_cs, sizeof(stored_cs));
+        err = lookup_migration_record(m, e->desc.name, &applied_now, stored_cs, sizeof(stored_cs));
         if (err != CORM_OK) {
             goto fail_tx;
         }
@@ -459,7 +515,7 @@ corm_migrator_up(corm_migrator_t* m, int steps)
 
     corm_strbuf_t insert_sql;
     corm_strbuf_init(&insert_sql);
-    if (build_insert_tracking_sql(m->db, &insert_sql) != CORM_OK) {
+    if (build_insert_tracking_sql(m, &insert_sql) != CORM_OK) {
         corm_strbuf_free(&insert_sql);
         corm_rollback(m->db);
         unlock_migrations(m->db);
@@ -472,8 +528,7 @@ corm_migrator_up(corm_migrator_t* m, int steps)
         corm_migrator_entry_t* e = &m->entries[i];
         int                    applied_now = 0;
         char                   stored_cs[65];
-        err = lookup_migration_record(
-            m->db, e->desc.name, &applied_now, stored_cs, sizeof(stored_cs));
+        err = lookup_migration_record(m, e->desc.name, &applied_now, stored_cs, sizeof(stored_cs));
         if (err != CORM_OK) {
             goto fail_tx;
         }
@@ -553,7 +608,7 @@ corm_migrator_down(corm_migrator_t* m, int steps)
 
     corm_strbuf_t sql;
     corm_strbuf_init(&sql);
-    if (build_rollback_select_sql(m->db, &sql, steps) != CORM_OK) {
+    if (build_rollback_select_sql(m, &sql, steps) != CORM_OK) {
         corm_strbuf_free(&sql);
         corm_rollback(m->db);
         unlock_migrations(m->db);
@@ -580,8 +635,7 @@ corm_migrator_down(corm_migrator_t* m, int steps)
     corm_strbuf_t del_sql;
     corm_strbuf_init(&del_sql);
     if (corm_strbuf_appendf(
-            &del_sql, "DELETE FROM %s WHERE name = %s", migrations_table_sql(m->db), ph) !=
-        CORM_OK) {
+            &del_sql, "DELETE FROM %s WHERE name = %s", migrations_table_sql(m), ph) != CORM_OK) {
         corm_strbuf_free(&del_sql);
         corm_result_release(res);
         corm_rollback(m->db);
@@ -666,10 +720,9 @@ corm_migrator_status(corm_migrator_t* m, corm_migration_info_t** out, int* count
     placeholder1(m->db, ph, sizeof(ph));
     corm_strbuf_t at_sql;
     corm_strbuf_init(&at_sql);
-    if (corm_strbuf_appendf(&at_sql,
-                            "SELECT applied_at FROM %s WHERE name = %s",
-                            migrations_table_sql(m->db),
-                            ph) != CORM_OK) {
+    if (corm_strbuf_appendf(
+            &at_sql, "SELECT applied_at FROM %s WHERE name = %s", migrations_table_sql(m), ph) !=
+        CORM_OK) {
         corm_strbuf_free(&at_sql);
         corm_free(info);
         return CORM_ERR_NOMEM;
@@ -686,7 +739,7 @@ corm_migrator_status(corm_migrator_t* m, corm_migration_info_t** out, int* count
         }
 
         int        applied = 0;
-        corm_err_t aerr = lookup_migration_record(m->db, mname, &applied, NULL, 0);
+        corm_err_t aerr = lookup_migration_record(m, mname, &applied, NULL, 0);
         if (aerr != CORM_OK) {
             corm_strbuf_free(&at_sql);
             corm_free(info);

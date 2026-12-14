@@ -677,6 +677,98 @@ test_migrator_baseline(void)
     PASS();
 }
 
+static void
+test_migrator_custom_table_name(void)
+{
+    TEST("corm_migrator_create_with_table supports custom tracking tables & validates names");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+
+    assert(corm_migrator_table_name(NULL) == NULL);
+
+    /* Invalid table names must be rejected with CORM_ERR_TYPE */
+    corm_migrator_t* bad = NULL;
+    const char*      bad_names[] = {
+        "",
+        "123_starts_with_digit",
+        "bad name",
+        "schema.table",
+        "mig; DROP TABLE users",
+        "mig--comment",
+        "\"quoted\"",
+    };
+    for (size_t i = 0; i < sizeof(bad_names) / sizeof(bad_names[0]); i++) {
+        assert(corm_migrator_create_with_table(db, bad_names[i], &bad) == CORM_ERR_TYPE);
+        assert(bad == NULL);
+    }
+    char too_long[140];
+    memset(too_long, 'a', 129);
+    too_long[129] = '\0';
+    assert(corm_migrator_create_with_table(db, too_long, &bad) == CORM_ERR_TYPE);
+    assert(bad == NULL);
+
+    /* NULL arguments */
+    assert(corm_migrator_create_with_table(NULL, "schema_migrations", &bad) == CORM_ERR_NULL);
+    assert(corm_migrator_create_with_table(db, "schema_migrations", NULL) == CORM_ERR_NULL);
+
+    /* Custom table name: creates schema_migrations, NOT _corm_migrations */
+    corm_migrator_t* m1 = NULL;
+    assert(corm_migrator_create_with_table(db, "schema_migrations", &m1) == CORM_OK);
+    assert(strcmp(corm_migrator_table_name(m1), "schema_migrations") == 0);
+    assert(table_exists(db, "schema_migrations") == 1);
+    assert(table_exists(db, "_corm_migrations") == 0);
+
+    corm_migration_t v1 = {
+        .name = "V1__init",
+        .up_sql = "CREATE TABLE custom_t1 (id INT PRIMARY KEY);",
+        .down_sql = "DROP TABLE custom_t1;",
+    };
+    corm_migration_t v2 = {
+        .name = "V2__more",
+        .up_sql = "CREATE TABLE custom_t2 (id INT PRIMARY KEY);",
+        .down_sql = "DROP TABLE custom_t2;",
+    };
+    assert(corm_migrator_add(m1, &v1) == CORM_OK);
+    assert(corm_migrator_add(m1, &v2) == CORM_OK);
+
+    /* Baseline, up, verify, status, down all operate on schema_migrations */
+    assert(corm_migrator_baseline(m1, 1) == CORM_OK);
+    assert(table_exists(db, "custom_t1") == 0);
+    assert(corm_migrator_up(m1, 0) == CORM_OK);
+    assert(table_exists(db, "custom_t2") == 1);
+    assert(corm_migrator_verify(m1) == CORM_OK);
+
+    corm_migration_info_t* info = NULL;
+    int                    cnt = 0;
+    assert(corm_migrator_status(m1, &info, &cnt) == CORM_OK);
+    assert(cnt == 2 && info[0].applied == 1 && info[1].applied == 1);
+    corm_migrator_info_free(info, cnt);
+
+    assert(corm_migrator_down(m1, 1) == CORM_OK);
+    assert(table_exists(db, "custom_t2") == 0);
+
+    /* Independent second custom table on same DB does not collide */
+    corm_migrator_t* m2 = NULL;
+    assert(corm_migrator_create_with_table(db, "module_b_migrations", &m2) == CORM_OK);
+    assert(strcmp(corm_migrator_table_name(m2), "module_b_migrations") == 0);
+    assert(table_exists(db, "module_b_migrations") == 1);
+    assert(corm_migrator_add(m2, &v1) == CORM_OK);
+    assert(corm_migrator_up(m2, 0) == CORM_OK);
+    assert(table_exists(db, "custom_t1") == 1);
+
+    /* NULL table_name defaults to _corm_migrations */
+    corm_migrator_t* mdef = NULL;
+    assert(corm_migrator_create_with_table(db, NULL, &mdef) == CORM_OK);
+    assert(strcmp(corm_migrator_table_name(mdef), "_corm_migrations") == 0);
+    assert(table_exists(db, "_corm_migrations") == 1);
+
+    corm_migrator_free(mdef);
+    corm_migrator_free(m2);
+    corm_migrator_free(m1);
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -699,6 +791,7 @@ main(void)
     test_migrator_load_dir_dialect_and_dup();
     test_migrator_checksum_tamper_and_legacy_upgrade();
     test_migrator_baseline();
+    test_migrator_custom_table_name();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

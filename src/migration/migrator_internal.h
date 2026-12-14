@@ -9,8 +9,9 @@
 #include "internal/corm_internal.h"
 #include <stdint.h>
 
-/* Internal tracking table name */
+/* Internal tracking table name (default) and max custom identifier length */
 #define CORM_MIGRATIONS_TABLE "_corm_migrations"
+#define CORM_MIGRATIONS_TABLE_MAX_LEN 128
 
 /* Maximum number of registered migrations */
 #define CORM_MAX_MIGRATIONS 1024
@@ -25,6 +26,8 @@ typedef struct {
 
 struct corm_migrator {
     corm_t*               db;
+    char                  table_name[CORM_MIGRATIONS_TABLE_MAX_LEN + 1];
+    char                  table_sql[CORM_MIGRATIONS_TABLE_MAX_LEN + 4];
     corm_migrator_entry_t entries[CORM_MAX_MIGRATIONS];
     int                   count;
 };
