@@ -197,10 +197,10 @@ def current_branch() -> str:
 
 
 def dirty_files() -> list[str]:
-    out = git_capture("status", "--porcelain", check=True)
+    res = run(["git", "status", "--porcelain"], capture=True, check=True)
     files: list[str] = []
-    for line in out.splitlines():
-        if not line.strip():
+    for line in res.stdout.splitlines():
+        if len(line) < 4:
             continue
         path = line[3:].strip()
         if " -> " in path:
