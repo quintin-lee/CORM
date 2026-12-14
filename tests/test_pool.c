@@ -861,6 +861,144 @@ test_pool_sqlite_memory_protection_and_with_conn(void)
     printf("test_pool_sqlite_memory_protection_and_with_conn PASSED\n");
 }
 
+/* ── corm_pool_acquire_timeout / corm_pool_set_on_open ── */
+
+static int g_on_open_calls = 0;
+static void
+on_open_counter_cb(corm_pool_t* pool, corm_t* db, void* ctx)
+{
+    (void)pool;
+    int* counter = (int*)ctx;
+    assert(db != NULL);
+    *counter += 1;
+}
+
+void
+test_pool_acquire_timeout_override(void)
+{
+    corm_config_t cfg = {.struct_size = sizeof(corm_config_t),
+                         .max_open_conns = 1,
+                         .max_idle_conns = 1,
+                         .timeout_ms = 3000};
+    corm_pool_t*  pool = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", &cfg, &pool) == CORM_OK);
+
+    corm_t* db1 = NULL;
+    assert(corm_pool_acquire(pool, &db1) == CORM_OK);
+
+    /* Per-call timeout must override the pool's 3000ms default: the call
+     * must give up fast with CORM_ERR_TIMEOUT. */
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    corm_t*         db2 = NULL;
+    corm_err_t      err = corm_pool_acquire_timeout(pool, &db2, 100);
+    struct timespec t1;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    assert(err == CORM_ERR_TIMEOUT && db2 == NULL);
+    long waited_ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+    assert(waited_ms < 2000);
+
+    /* Once a slot frees up, the same per-call timeout succeeds. */
+    assert(corm_pool_release(pool, db1) == CORM_OK);
+    assert(corm_pool_acquire_timeout(pool, &db2, 100) == CORM_OK && db2 != NULL);
+    assert(corm_pool_release(pool, db2) == CORM_OK);
+
+    assert(corm_pool_acquire_timeout(NULL, &db1, 0) == CORM_ERR_NULL);
+    assert(corm_pool_acquire_timeout(pool, NULL, 0) == CORM_ERR_NULL);
+    corm_pool_destroy(pool);
+    printf("test_pool_acquire_timeout_override PASSED\n");
+}
+
+struct inf_block_ctx {
+    corm_pool_t* pool;
+    corm_t*      holder;
+    corm_t*      db;
+    corm_err_t   err;
+};
+
+static void*
+inf_block_fn(void* arg)
+{
+    struct inf_block_ctx* c = (struct inf_block_ctx*)arg;
+    /* timeout_ms == 0: no deadline, must block until the holder releases */
+    c->err = corm_pool_acquire_timeout(c->pool, &c->db, 0);
+    return NULL;
+}
+
+void
+test_pool_acquire_timeout_zero_blocks(void)
+{
+    corm_config_t cfg = {.struct_size = sizeof(corm_config_t),
+                         .max_open_conns = 1,
+                         .max_idle_conns = 1,
+                         .timeout_ms = 5000};
+    corm_pool_t*  pool = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", &cfg, &pool) == CORM_OK);
+
+    struct inf_block_ctx ctx = {0};
+    assert(corm_pool_acquire(pool, &ctx.holder) == CORM_OK);
+
+    pthread_t tid;
+    ctx.pool = pool;
+    ctx.db = NULL;
+    ctx.err = CORM_OK;
+    assert(pthread_create(&tid, NULL, inf_block_fn, &ctx) == 0);
+
+    struct timespec sleep_ts = {.tv_sec = 0, .tv_nsec = 300000000L}; /* 300ms */
+    nanosleep(&sleep_ts, NULL);
+    assert(corm_pool_release(pool, ctx.holder) == CORM_OK);
+    pthread_join(tid, NULL);
+
+    assert(ctx.err == CORM_OK && ctx.db != NULL);
+    assert(corm_pool_release(pool, ctx.db) == CORM_OK);
+    corm_pool_destroy(pool);
+    printf("test_pool_acquire_timeout_zero_blocks PASSED\n");
+}
+
+void
+test_pool_on_open_hook(void)
+{
+    /* Phase A: hook fires once per NEW connection, never on idle reuse. */
+    corm_config_t cfg = {.struct_size = sizeof(corm_config_t),
+                         .max_open_conns = 2,
+                         .max_idle_conns = 2,
+                         .timeout_ms = 3000};
+    corm_pool_t*  pool = NULL;
+    assert(corm_pool_create("sqlite3://file:corm_test_pool_onopen?mode=memory&cache=shared",
+                            &cfg,
+                            &pool) == CORM_OK);
+    corm_pool_set_on_open(pool, on_open_counter_cb, &g_on_open_calls);
+
+    corm_t *db1 = NULL, *db2 = NULL;
+    assert(corm_pool_acquire(pool, &db1) == CORM_OK);
+    assert(g_on_open_calls == 1);
+    assert(corm_pool_acquire(pool, &db2) == CORM_OK);
+    assert(db2 != db1 && g_on_open_calls == 2);
+    assert(corm_pool_release(pool, db1) == CORM_OK);
+    assert(corm_pool_acquire(pool, &db1) == CORM_OK);
+    assert(g_on_open_calls == 2);            /* idle reuse: hook must not fire */
+    corm_pool_set_on_open(pool, NULL, NULL); /* clear */
+    assert(corm_pool_release(pool, db1) == CORM_OK);
+    assert(corm_pool_release(pool, db2) == CORM_OK);
+    corm_pool_destroy(pool);
+
+    /* Phase B: after clearing the hook, newly dialed connections do not call it. */
+    corm_config_t cfg2 = {.struct_size = sizeof(corm_config_t), .timeout_ms = 3000};
+    corm_pool_t*  pool2 = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", &cfg2, &pool2) == CORM_OK);
+    corm_pool_set_on_open(pool2, on_open_counter_cb, &g_on_open_calls);
+    corm_pool_set_on_open(pool2, NULL, NULL);
+    corm_t* db3 = NULL;
+    assert(corm_pool_acquire(pool2, &db3) == CORM_OK);
+    assert(g_on_open_calls == 2); /* hook was cleared before any dial */
+    assert(corm_pool_release(pool2, db3) == CORM_OK);
+    corm_pool_destroy(pool2);
+
+    /* NULL pool must be a no-op, not a crash. */
+    corm_pool_set_on_open(NULL, on_open_counter_cb, &g_on_open_calls);
+    printf("test_pool_on_open_hook PASSED\n");
+}
+
 int
 main(void)
 {
@@ -881,5 +1019,8 @@ main(void)
     test_pool_dead_conn_evict_and_recover();
     test_pool_try_acquire();
     test_pool_sqlite_memory_protection_and_with_conn();
+    test_pool_acquire_timeout_override();
+    test_pool_acquire_timeout_zero_blocks();
+    test_pool_on_open_hook();
     return 0;
 }

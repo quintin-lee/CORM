@@ -55,6 +55,23 @@ CORM_API corm_err_t corm_pool_create(const char*          dsn,
  *         available within timeout_ms; CORM_ERR_GENERIC during shutdown */
 CORM_API corm_err_t corm_pool_acquire(corm_pool_t* pool, struct corm** out_db);
 
+/** Acquire a connection from the pool with a per-call timeout.
+ *
+ *  Same FIFO fairness and shutdown semantics as corm_pool_acquire(), but
+ *  @p timeout_ms overrides config.timeout_ms for this single call, so one
+ *  caller can demand a tighter (or looser) deadline than the pool default
+ *  without affecting other acquirers.
+ *
+ * @param pool       Pool handle from corm_pool_create()
+ * @param out_db     Receives a borrowed corm_t pointer (do NOT call corm_close)
+ * @param timeout_ms Per-call timeout in ms; negative = use the pool's
+ *                   configured timeout, 0 = block indefinitely
+ * @return CORM_OK on success; CORM_ERR_TIMEOUT when no connection became
+ *         available within timeout_ms; CORM_ERR_GENERIC during shutdown */
+CORM_API corm_err_t corm_pool_acquire_timeout(corm_pool_t*  pool,
+                                              struct corm** out_db,
+                                              int64_t       timeout_ms);
+
 /** Acquire an idle connection WITHOUT opening a new one or blocking.
  *
  * Never opens: when no idle connection is available the call returns
@@ -84,6 +101,32 @@ CORM_API corm_err_t corm_pool_release(corm_pool_t* pool, struct corm* db);
  * @param ctx Opaque caller context pointer
  * @return CORM_OK or an error code propagated back to the caller */
 typedef corm_err_t (*corm_pool_conn_fn)(struct corm* db, void* ctx);
+
+/** Callback function type for corm_pool_set_on_open().
+ *
+ *  Invoked after the pool dials a NEW connection, before the connection is
+ *  tracked/handed to the acquirer. Idle-connection reuse never invokes it.
+ *  The hook runs OUTSIDE the pool mutex, so blocking I/O is allowed — the
+ *  typical use is applying per-connection dialect setup (PRAGMA / SET).
+ *
+ * @param pool  Pool that opened the connection
+ * @param db    Freshly opened connection (borrowed; do NOT call corm_close)
+ * @param ctx   Opaque context pointer passed to corm_pool_set_on_open() */
+typedef void (*corm_pool_on_open_fn)(corm_pool_t* pool, struct corm* db, void* ctx);
+
+/** Register an on-open hook that runs after the pool dials a new connection.
+ *
+ *  Lets callers apply per-connection setup (dialect PRAGMAs, SET statements)
+ *  at dial time instead of re-applying it on every borrow. The hook fires
+ *  once per physical connection: subsequent acquires that reuse an idle
+ *  connection do not re-invoke it. Passing @p fn == NULL clears the hook.
+ *  The (fn, ctx) pair is swapped atomically under the pool lock; an
+ *  in-flight acquire that snapshotted the old pair keeps using it.
+ *
+ * @param pool Pool handle (NULL is ignored)
+ * @param fn   Callback, or NULL to clear
+ * @param ctx  Opaque context forwarded to @p fn */
+CORM_API void corm_pool_set_on_open(corm_pool_t* pool, corm_pool_on_open_fn fn, void* ctx);
 
 /** Borrow a connection from the pool, invoke @p fn(db, ctx), and always
  *  release the connection back to the pool before returning.

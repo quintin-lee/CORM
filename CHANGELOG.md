@@ -2,6 +2,12 @@
 
 All notable changes to CORM will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **pool**: add `corm_pool_acquire_timeout()` for per-call acquire timeouts (negative = pool default, 0 = block indefinitely)
+- **pool**: add `corm_pool_set_on_open()` hook invoked after the pool dials a new connection (idle reuse never re-invokes it; runs outside the pool lock so blocking dialect setup such as PRAGMA/SET is safe; NULL clears)
+
 ## [1.0.2] - 2026-12-14
 
 ### Added

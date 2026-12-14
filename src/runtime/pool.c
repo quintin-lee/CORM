@@ -729,8 +729,10 @@ pool_open_with_retry(corm_pool_t*           pool,
     return err;
 }
 
-corm_err_t
-corm_pool_acquire(corm_pool_t* pool, corm_t** out_db)
+/* Core acquire loop shared by corm_pool_acquire() and corm_pool_acquire_timeout().
+ * @p timeout_ms < 0 selects the pool's configured timeout_ms. */
+static corm_err_t
+pool_acquire_impl(corm_pool_t* pool, corm_t** out_db, int64_t timeout_ms)
 {
     if (!pool || !out_db) {
         return CORM_ERR_NULL;
@@ -743,10 +745,11 @@ corm_pool_acquire(corm_pool_t* pool, corm_t** out_db)
     }
     pool->acquiring++;
 
+    int64_t         effective_ms = timeout_ms < 0 ? pool->config.timeout_ms : timeout_ms;
     clockid_t       wait_clk = pool->cond_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME;
-    bool            has_deadline = pool->config.timeout_ms > 0;
+    bool            has_deadline = effective_ms > 0;
     struct timespec deadline =
-        has_deadline ? pool_deadline_ms(wait_clk, pool->config.timeout_ms) : (struct timespec){0};
+        has_deadline ? pool_deadline_ms(wait_clk, effective_ms) : (struct timespec){0};
 
 retry_acquire_locked:
     if (atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
@@ -805,6 +808,18 @@ retry_acquire_locked:
     corm_t*    db = NULL;
     corm_err_t err = pool_open_with_retry(pool, wait_clk, has_deadline, &deadline, &db);
     if (err == CORM_OK) {
+        /* Run the on-open hook OUTSIDE the pool lock: it may do blocking I/O
+         * (dialect PRAGMA / SET setup at dial time). The snapshot is safe
+         * because corm_pool_destroy() drains in-flight acquires first. */
+        corm_pool_on_open_fn hook = NULL;
+        void*                hook_ctx = NULL;
+        pthread_mutex_lock(&pool->lock);
+        hook = pool->on_open_fn;
+        hook_ctx = pool->on_open_ctx;
+        pthread_mutex_unlock(&pool->lock);
+        if (hook != NULL) {
+            hook(pool, db, hook_ctx);
+        }
         pthread_mutex_lock(&pool->lock);
         corm_err_t terr = pool_track_active(pool, db);
         if (terr == CORM_OK) {
@@ -826,6 +841,30 @@ retry_acquire_locked:
     pool_acquiring_dec_locked(pool);
     pthread_mutex_unlock(&pool->lock);
     return err;
+}
+
+corm_err_t
+corm_pool_acquire(corm_pool_t* pool, corm_t** out_db)
+{
+    return pool_acquire_impl(pool, out_db, -1);
+}
+
+corm_err_t
+corm_pool_acquire_timeout(corm_pool_t* pool, corm_t** out_db, int64_t timeout_ms)
+{
+    return pool_acquire_impl(pool, out_db, timeout_ms);
+}
+
+void
+corm_pool_set_on_open(corm_pool_t* pool, corm_pool_on_open_fn fn, void* ctx)
+{
+    if (pool == NULL) {
+        return;
+    }
+    pthread_mutex_lock(&pool->lock);
+    pool->on_open_fn = fn;
+    pool->on_open_ctx = ctx;
+    pthread_mutex_unlock(&pool->lock);
 }
 
 corm_err_t
