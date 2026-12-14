@@ -48,6 +48,19 @@ typedef struct corm_migrator corm_migrator_t;
  *  does not exist. */
 CORM_API corm_err_t corm_migrator_create(struct corm* db, corm_migrator_t** out);
 
+/** Create a migrator using a custom tracking table name.
+ *  If @p table_name is NULL, defaults to `_corm_migrations`.
+ *  Otherwise @p table_name must be a valid SQL simple identifier matching
+ *  `[A-Za-z_][A-Za-z0-9_]*` (1..128 chars); invalid names return CORM_ERR_TYPE.
+ *  Automatically creates the tracking table if it does not exist. */
+CORM_API corm_err_t corm_migrator_create_with_table(struct corm*      db,
+                                                    const char*       table_name,
+                                                    corm_migrator_t** out);
+
+/** Return the tracking table name used by @p m (e.g. "_corm_migrations" or
+ *  the custom name passed to corm_migrator_create_with_table()), or NULL if @p m is NULL. */
+CORM_API const char* corm_migrator_table_name(const corm_migrator_t* m);
+
 /** Add a migration descriptor. Must be called in the order migrations
  *  should be applied (oldest first). \p migration data is deep-copied. */
 CORM_API corm_err_t corm_migrator_add(corm_migrator_t* m, const corm_migration_t* migration);

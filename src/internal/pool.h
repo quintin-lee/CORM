@@ -6,6 +6,7 @@
 #define CORM_POOL_INTERNAL_H
 
 #include "corm/corm.h"
+#include "corm/pool.h"
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -52,6 +53,10 @@ struct corm_pool {
     pthread_cond_t      drain_cond;  /**< Signaled when acquiring drops to 0 during destroy */
     bool                cond_monotonic;
     int                 acquiring;   /**< Threads currently inside corm_pool_acquire() */
+
+    /* On-open hook (swapped atomically under pool->lock by corm_pool_set_on_open) */
+    corm_pool_on_open_fn on_open_fn;  /**< Invoked after a NEW connection is dialed */
+    void*                on_open_ctx; /**< Opaque context forwarded to on_open_fn */
 
     /* ── Health checker ── */
     atomic_int   health_check_seq; /**< Incremented each wake cycle; waiters use it as epoch */

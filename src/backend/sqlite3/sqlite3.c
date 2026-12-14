@@ -127,6 +127,21 @@ sqlite_bind_params(sqlite3_stmt* stmt, corm_value_t* params, int param_count)
     return CORM_OK;
 }
 
+/* Fail closed when the caller-supplied param count does not match the number
+ * of placeholders in the prepared statement: under-binding would silently
+ * leave the remaining placeholders bound to SQL NULL. */
+static corm_err_t
+sqlite_check_param_count(corm_t* db, sqlite3_stmt* stmt, int param_count, const char* sql)
+{
+    int expected = sqlite3_bind_parameter_count(stmt);
+    if (expected == param_count) {
+        return CORM_OK;
+    }
+    corm_set_err_msg(db, "Parameter count mismatch: expected %d, got %d", expected, param_count);
+    corm_set_err_sql(db, sql);
+    return CORM_ERR_BOUNDS;
+}
+
 static bool
 sqlite_has_more_sql(const char* tail)
 {
@@ -360,6 +375,18 @@ corm__sqlite_exec(corm_t* db, const char* sql, corm_value_t* params, int param_c
 
         bool cached = (is_first && !has_more && db->stmt_cache != NULL);
 
+        if (is_first) {
+            corm_err_t pcerr = sqlite_check_param_count(db, stmt, param_count, cur);
+            if (pcerr != CORM_OK) {
+                if (cached) {
+                    sqlite_cleanup_stmt(db, cur);
+                } else {
+                    sqlite3_finalize(stmt);
+                }
+                return pcerr;
+            }
+        }
+
         if (is_first && param_count > 0) {
             corm_err_t berr = sqlite_bind_params(stmt, params, param_count);
             if (berr != CORM_OK) {
@@ -440,6 +467,12 @@ sqlite_query(
         corm_set_err_msg(db, "Query cannot contain multiple statements");
         corm_set_err_sql(db, sql);
         return CORM_ERR_BOUNDS;
+    }
+
+    corm_err_t pcerr = sqlite_check_param_count(db, stmt, param_count, sql);
+    if (pcerr != CORM_OK) {
+        sqlite_finish_stmt(db, stmt, sql, true);
+        return pcerr;
     }
 
     corm_err_t err = sqlite_bind_params(stmt, params, param_count);

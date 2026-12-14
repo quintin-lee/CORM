@@ -256,6 +256,9 @@ endif()
 set(CORM_SOURCES
     src/core/alloc.c
     src/core/corm.c
+    src/core/corm_dsn.c
+    src/core/corm_backend_locks.c
+    src/core/corm_exec_record.c
     src/core/corm_tx.c
     src/core/corm_error.c
     src/core/result.c
@@ -606,6 +609,7 @@ add_test(NAME test_corm_gen COMMAND test_corm_gen)
 if(CORM_WITH_MYSQL AND MYSQL_FOUND)
     add_executable(test_mysql_integration tests/test_mysql_integration.c)
     target_link_libraries(test_mysql_integration corm ${MYSQL_LIBRARY} pthread)
+    target_include_directories(test_mysql_integration PRIVATE src)
 endif()
 
 if(CORM_WITH_POSTGRES AND PostgreSQL_FOUND)

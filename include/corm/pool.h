@@ -30,10 +30,20 @@ typedef struct corm_pool_stats {
 
 /** Create a connection pool for the given DSN.
  *
- *  For isolated SQLite in-memory DSNs (e.g. `:memory:`, `sqlite3://:memory:`,
- *  or `file:...?mode=memory` without `cache=shared`), the pool automatically
- *  clamps `max_open_conns = 1` and `max_idle_conns = 1` so multiple borrows
- *  share the same in-memory database rather than creating isolated copies.
+ *  SQLite clamping defaults:
+ *  - Isolated SQLite in-memory DSNs (e.g. `:memory:`, `sqlite3://:memory:`,
+ *    or `file:...?mode=memory` without `cache=shared`) are ALWAYS clamped to
+ *    `max_open_conns = 1` and `max_idle_conns = 1` so multiple borrows share
+ *    the same in-memory database rather than creating isolated copies.
+ *  - Writable file-based SQLite DSNs (e.g. `sqlite3:///path/to/app.db`,
+ *    `/path/to/app.db`, `sqlite3://file:/path/to/app.db`) are clamped to
+ *    `max_open_conns = 1` and `max_idle_conns = 1` by default
+ *    (`config->sqlite_single_writer >= 0`, i.e. DEFAULT or ON) so concurrent
+ *    writers serialize fairly on the pool FIFO instead of hitting
+ *    SQLITE_BUSY / `database is locked` starvation. Set
+ *    `config->sqlite_single_writer = CORM_SQLITE_SINGLE_WRITER_OFF` to opt
+ *    out, or open a separate read-only pool with `mode=ro` / `immutable=1`
+ *    (read-only URIs and shared-cache in-memory URIs are never clamped).
  *
  * @param dsn      Database DSN (e.g. "sqlite3://:memory:")
  * @param config   Pool configuration pointer (NULL = CORM_DEFAULT_CONFIG)
@@ -54,6 +64,23 @@ CORM_API corm_err_t corm_pool_create(const char*          dsn,
  * @return CORM_OK on success; CORM_ERR_TIMEOUT when no connection became
  *         available within timeout_ms; CORM_ERR_GENERIC during shutdown */
 CORM_API corm_err_t corm_pool_acquire(corm_pool_t* pool, struct corm** out_db);
+
+/** Acquire a connection from the pool with a per-call timeout.
+ *
+ *  Same FIFO fairness and shutdown semantics as corm_pool_acquire(), but
+ *  @p timeout_ms overrides config.timeout_ms for this single call, so one
+ *  caller can demand a tighter (or looser) deadline than the pool default
+ *  without affecting other acquirers.
+ *
+ * @param pool       Pool handle from corm_pool_create()
+ * @param out_db     Receives a borrowed corm_t pointer (do NOT call corm_close)
+ * @param timeout_ms Per-call timeout in ms; negative = use the pool's
+ *                   configured timeout, 0 = block indefinitely
+ * @return CORM_OK on success; CORM_ERR_TIMEOUT when no connection became
+ *         available within timeout_ms; CORM_ERR_GENERIC during shutdown */
+CORM_API corm_err_t corm_pool_acquire_timeout(corm_pool_t*  pool,
+                                              struct corm** out_db,
+                                              int64_t       timeout_ms);
 
 /** Acquire an idle connection WITHOUT opening a new one or blocking.
  *
@@ -85,6 +112,32 @@ CORM_API corm_err_t corm_pool_release(corm_pool_t* pool, struct corm* db);
  * @return CORM_OK or an error code propagated back to the caller */
 typedef corm_err_t (*corm_pool_conn_fn)(struct corm* db, void* ctx);
 
+/** Callback function type for corm_pool_set_on_open().
+ *
+ *  Invoked after the pool dials a NEW connection, before the connection is
+ *  tracked/handed to the acquirer. Idle-connection reuse never invokes it.
+ *  The hook runs OUTSIDE the pool mutex, so blocking I/O is allowed — the
+ *  typical use is applying per-connection dialect setup (PRAGMA / SET).
+ *
+ * @param pool  Pool that opened the connection
+ * @param db    Freshly opened connection (borrowed; do NOT call corm_close)
+ * @param ctx   Opaque context pointer passed to corm_pool_set_on_open() */
+typedef void (*corm_pool_on_open_fn)(corm_pool_t* pool, struct corm* db, void* ctx);
+
+/** Register an on-open hook that runs after the pool dials a new connection.
+ *
+ *  Lets callers apply per-connection setup (dialect PRAGMAs, SET statements)
+ *  at dial time instead of re-applying it on every borrow. The hook fires
+ *  once per physical connection: subsequent acquires that reuse an idle
+ *  connection do not re-invoke it. Passing @p fn == NULL clears the hook.
+ *  The (fn, ctx) pair is swapped atomically under the pool lock; an
+ *  in-flight acquire that snapshotted the old pair keeps using it.
+ *
+ * @param pool Pool handle (NULL is ignored)
+ * @param fn   Callback, or NULL to clear
+ * @param ctx  Opaque context forwarded to @p fn */
+CORM_API void corm_pool_set_on_open(corm_pool_t* pool, corm_pool_on_open_fn fn, void* ctx);
+
 /** Borrow a connection from the pool, invoke @p fn(db, ctx), and always
  *  release the connection back to the pool before returning.
  *
@@ -103,11 +156,24 @@ CORM_API corm_err_t corm_pool_with_conn(corm_pool_t* pool, corm_pool_conn_fn fn,
  * @param out_stats Receives the snapshot (never NULL) */
 CORM_API void corm_pool_get_stats(const corm_pool_t* pool, corm_pool_stats_t* out_stats);
 
-/** Destroy the pool and all idle connections.
+/** Destroy the pool, join its health-checker thread, and close all idle connections.
  *
- * Refuses with CORM_ERR_BUSY while connections are checked out: the caller
- * releases everything and retries. Destroying under active borrowers would
- * leak connections and leave dangling corm_t pointers.
+ * Concurrency & shutdown safety:
+ * - Refuses with CORM_ERR_BUSY (without toggling shutdown) while any
+ *   connection is checked out or being dialed (`active > 0`): release all
+ *   borrowed handles via corm_pool_release() and retry.
+ * - Safe to call concurrently with in-flight corm_pool_acquire(),
+ *   corm_pool_acquire_timeout(), corm_pool_try_acquire(), and
+ *   corm_pool_get_stats() calls: once shutdown begins, queued waiters and
+ *   in-flight acquirers wake immediately with CORM_ERR_GENERIC, and
+ *   corm_pool_destroy() blocks on its drain barrier until all in-flight
+ *   acquire calls have exited (`acquiring == 0`).
+ * - Joins the background health-reaper pthread before closing idle
+ *   connections via corm_close() (outside the pool lock) and freeing @p pool,
+ *   leaving zero background threads behind on return.
+ * - Do NOT call corm_pool_destroy() concurrently with itself on the same
+ *   pool, and do NOT invoke any pool API after corm_pool_destroy() returns
+ *   CORM_OK. See docs/THREAD_SAFETY.md for the full concurrency matrix.
  *
  * @param pool Pool handle (may be NULL, returns CORM_OK)
  * @return CORM_OK on success, CORM_ERR_BUSY if connections are checked out */

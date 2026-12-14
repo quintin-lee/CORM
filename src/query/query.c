@@ -7,40 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ── Query builder ── */
-
-corm_query_t*
-corm_query_new(corm_t* db, corm_model_t* model)
-{
-    corm_query_t* q = (corm_query_t*)corm_ctx_calloc(db, 1, sizeof(corm_query_t));
-    if (!q) {
-        return NULL;
-    }
-    q->db = db;
-    q->model = model;
-    q->op = CORM_OP_SELECT;
-    q->limit = 0;
-    q->offset = 0;
-    q->param_count = 0;
-    q->param_cap = 0;
-    q->params = NULL;
-    q->expr_where = NULL;
-    q->build_err = CORM_OK;
-    corm_strbuf_init(&q->select_cols);
-    corm_strbuf_init(&q->where);
-    corm_strbuf_init(&q->order);
-    corm_strbuf_init(&q->group);
-    corm_strbuf_init(&q->having);
-    corm_strbuf_init(&q->joins);
-    corm_strbuf_init(&q->set_clause);
-    corm_strbuf_init(&q->conflict_cols);
-    corm_strbuf_init(&q->conflict_action);
-    corm_strbuf_init(&q->returning);
-    corm_strbuf_init(&q->last_build_sql);
-    corm_strbuf_init(&q->last_exec_sql);
-    return q;
-}
-
 static void
 query_clear_set_items(corm_query_t* q)
 {
@@ -49,6 +15,7 @@ query_clear_set_items(corm_query_t* q)
         corm_param_free(&q->set_items[i].value);
     }
     q->set_count = 0;
+    q->set_raw_expr = false;
 }
 
 static void
@@ -240,6 +207,39 @@ query_parse_select_fields(corm_query_t* q, const char* columns)
     }
 }
 
+/* ── Query builder ── */
+
+corm_query_t*
+corm_query_new(corm_t* db, corm_model_t* model)
+{
+    corm_query_t* q = (corm_query_t*)corm_ctx_calloc(db, 1, sizeof(corm_query_t));
+    if (!q) {
+        return NULL;
+    }
+    q->db = db;
+    q->model = model;
+    q->op = CORM_OP_SELECT;
+    q->limit = 0;
+    q->offset = 0;
+    q->param_count = 0;
+    q->param_cap = 0;
+    q->params = NULL;
+    q->expr_where = NULL;
+    q->build_err = CORM_OK;
+    corm_strbuf_init(&q->select_cols);
+    corm_strbuf_init(&q->where);
+    corm_strbuf_init(&q->order);
+    corm_strbuf_init(&q->group);
+    corm_strbuf_init(&q->having);
+    corm_strbuf_init(&q->joins);
+    corm_strbuf_init(&q->set_clause);
+    corm_strbuf_init(&q->conflict_cols);
+    corm_strbuf_init(&q->conflict_action);
+    corm_strbuf_init(&q->returning);
+    corm_strbuf_init(&q->last_build_sql);
+    corm_strbuf_init(&q->last_exec_sql);
+    return q;
+}
 void
 corm_query_free_structured_fields(corm_query_t* q)
 {
@@ -380,6 +380,12 @@ corm_query_select(corm_query_t* q, const char* columns)
     }
     if (!columns) {
         query_set_err(q, CORM_ERR_NULL);
+        return q;
+    }
+    /* SELECT column lists reach raw SQL text; reject anything that is not a
+     * column list (extra clauses, comments, semicolons, injected DDL). */
+    if (!corm_is_valid_select_clause(columns)) {
+        query_set_err(q, CORM_ERR_TYPE);
         return q;
     }
     corm_strbuf_clear(&q->select_cols);
@@ -1007,6 +1013,13 @@ corm_query_set(corm_query_t* q, const char* field, corm_value_t val)
     if (!q) {
         return NULL;
     }
+    if (q->set_raw_expr) {
+        /* Raw expr SET terms carry no structured metadata for non-SQL backends
+         * (e.g. MongoDB $set documents); mixing them with structured set()
+         * would silently drop the raw term. Fail closed instead. */
+        query_set_err(q, CORM_ERR_UNSUPPORTED);
+        return q;
+    }
     if (!field) {
         query_set_err(q, CORM_ERR_NULL);
         return q;
@@ -1061,7 +1074,14 @@ corm_query_set_expr(corm_query_t* q, const char* field, const char* expr)
         query_set_err(q, CORM_ERR_TYPE);
         return q;
     }
-    query_clear_set_items(q);
+    if (q->set_count > 0) {
+        /* Previously this cleared set_items while set_clause kept growing, so
+         * the MongoDB $set document (built only from set_items) silently lost
+         * every earlier structured set(). Fail closed instead. */
+        query_set_err(q, CORM_ERR_UNSUPPORTED);
+        return q;
+    }
+    q->set_raw_expr = true;
     if (q->set_clause.len > 0 && !query_append_str(q, &q->set_clause, ", ")) {
         return q;
     }

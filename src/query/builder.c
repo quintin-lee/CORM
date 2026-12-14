@@ -38,13 +38,11 @@ corm_query_cte_param_count(const corm_query_t* q)
     }
     return n;
 }
-
 static bool
 is_ident_char_or_digit(char c)
 {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
 }
-
 static bool
 is_ident_start_char(char c)
 {
@@ -75,7 +73,6 @@ pg_dollar_tag_len(const char* p)
     }
     return (size_t)(t - p + 1);
 }
-
 static const char*
 skip_block_comment(const char* p, corm_backend_type_t bt)
 {
@@ -100,7 +97,6 @@ skip_block_comment(const char* p, corm_backend_type_t bt)
     }
     return (*p == '\0') ? NULL : (p + 1);
 }
-
 static const char*
 skip_dollar_quote(const char* p, bool* handled)
 {
@@ -180,7 +176,6 @@ ph_step_string_states(ph_scan_state_t* st, const char** pp, corm_backend_type_t 
     }
     return 0;
 }
-
 static int
 ph_step_line_comment(ph_scan_state_t* st, const char** pp, corm_backend_type_t bt)
 {
@@ -199,7 +194,6 @@ ph_step_line_comment(ph_scan_state_t* st, const char** pp, corm_backend_type_t b
     *pp = p;
     return 1;
 }
-
 static int
 ph_step_block_comment(ph_scan_state_t* st, const char** pp, corm_backend_type_t bt)
 {
@@ -215,7 +209,6 @@ ph_step_block_comment(ph_scan_state_t* st, const char** pp, corm_backend_type_t 
     *pp = p;
     return 1;
 }
-
 static int
 ph_step_pg_literal(ph_scan_state_t* st, const char** pp, corm_backend_type_t bt, const char* text)
 {
@@ -241,7 +234,6 @@ ph_step_pg_literal(ph_scan_state_t* st, const char** pp, corm_backend_type_t bt,
     }
     return 0;
 }
-
 static int
 ph_step_plain_char(ph_scan_state_t* st, const char** pp, corm_backend_type_t bt)
 {
@@ -260,7 +252,6 @@ ph_step_plain_char(ph_scan_state_t* st, const char** pp, corm_backend_type_t bt)
     }
     return 0;
 }
-
 static const char*
 find_next_placeholder_impl(const char*         text,
                            corm_backend_type_t bt,
@@ -348,7 +339,6 @@ corm_find_next_renum_placeholder(const char* text, corm_backend_type_t bt, size_
 {
     return find_next_placeholder_impl(text, bt, true, out_len);
 }
-
 static corm_err_t
 append_renum_placeholders(corm_strbuf_t*      sql,
                           corm_backend_type_t bt,
@@ -439,7 +429,6 @@ rebind_expr_where(corm_query_t* q, corm_backend_type_t bt)
     }
     return CORM_OK;
 }
-
 static const corm_field_t*
 find_soft_delete_field(const corm_query_t* q)
 {
@@ -500,7 +489,6 @@ build_where_clause(corm_query_t*       q,
     }
     return CORM_OK;
 }
-
 static corm_err_t
 append_lock_clause(corm_strbuf_t* sql, corm_backend_type_t bt, corm_lock_mode_t mode)
 {
@@ -534,71 +522,51 @@ append_lock_clause(corm_strbuf_t* sql, corm_backend_type_t bt, corm_lock_mode_t 
 
 /* ── SELECT SQL builder ── */
 
+/* Render the WITH clause for CTEs — before SELECT, param_idx starting at 0. */
 static corm_err_t
-build_select_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
+build_select_with_ctes(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 {
-    /* ── WITH clause (CTEs) — rendered before SELECT with param_idx starting at 0 ── */
-    if (q->cte_count > 0 && bt != CORM_BACKEND_MONGODB) {
-        int cte_pi = 0;
-        SQL_TRY(corm_strbuf_append(sql, "WITH "));
-        bool need_recursive = false;
-        for (int i = 0; i < q->cte_count; i++) {
-            if (q->ctes[i].recursive) {
-                need_recursive = true;
-                break;
-            }
+    int cte_pi = 0;
+    SQL_TRY(corm_strbuf_append(sql, "WITH "));
+    bool need_recursive = false;
+    for (int i = 0; i < q->cte_count; i++) {
+        if (q->ctes[i].recursive) {
+            need_recursive = true;
+            break;
         }
-        if (need_recursive && bt != CORM_BACKEND_ORACLE) {
-            SQL_TRY(corm_strbuf_append(sql, "RECURSIVE "));
+    }
+    if (need_recursive && bt != CORM_BACKEND_ORACLE) {
+        SQL_TRY(corm_strbuf_append(sql, "RECURSIVE "));
+    }
+    for (int i = 0; i < q->cte_count; i++) {
+        if (i > 0) {
+            SQL_TRY(corm_strbuf_append(sql, ", "));
         }
-        for (int i = 0; i < q->cte_count; i++) {
-            if (i > 0) {
-                SQL_TRY(corm_strbuf_append(sql, ", "));
-            }
-            SQL_TRY(qident(sql, bt, q->ctes[i].name));
-            SQL_TRY(corm_strbuf_append(sql, " AS ("));
-            /* Re-render CTE SQL with this backend's placeholder style, renumbering params */
-            corm_strbuf_t cte_sql;
-            corm_strbuf_init(&cte_sql);
-            corm_err_t cerr = append_renum_placeholders(&cte_sql, bt, q->ctes[i].sql, &cte_pi);
-            if (cerr != CORM_OK) {
-                corm_strbuf_free(&cte_sql);
-                return cerr;
-            }
-            cerr = corm_strbuf_append(sql, corm_strbuf_cstr(&cte_sql));
+        SQL_TRY(qident(sql, bt, q->ctes[i].name));
+        SQL_TRY(corm_strbuf_append(sql, " AS ("));
+        /* Re-render CTE SQL with this backend's placeholder style, renumbering params */
+        corm_strbuf_t cte_sql;
+        corm_strbuf_init(&cte_sql);
+        corm_err_t cerr = append_renum_placeholders(&cte_sql, bt, q->ctes[i].sql, &cte_pi);
+        if (cerr != CORM_OK) {
             corm_strbuf_free(&cte_sql);
-            if (cerr != CORM_OK) {
-                return cerr;
-            }
-            SQL_TRY(corm_strbuf_append(sql, ")"));
+            return cerr;
         }
-        SQL_TRY(corm_strbuf_append(sql, " "));
+        cerr = corm_strbuf_append(sql, corm_strbuf_cstr(&cte_sql));
+        corm_strbuf_free(&cte_sql);
+        if (cerr != CORM_OK) {
+            return cerr;
+        }
+        SQL_TRY(corm_strbuf_append(sql, ")"));
     }
-    SQL_TRY(corm_strbuf_append(sql, "SELECT "));
-    if (q->distinct) {
-        SQL_TRY(corm_strbuf_append(sql, "DISTINCT "));
-    }
-    if (q->select_cols.len > 0) {
-        SQL_TRY(corm_strbuf_append(sql, corm_strbuf_cstr(&q->select_cols)));
-    } else {
-        SQL_TRY(corm_strbuf_append(sql, "*"));
-    }
-    SQL_TRY(corm_strbuf_append(sql, " FROM "));
-    SQL_TRY(qident(sql, bt, corm_query_effective_table(q)));
-    const corm_field_t* sd = find_soft_delete_field(q);
-    int                 where_pi = q->cte_count > 0 ? corm_query_cte_param_count(q) : 0;
-    if (q->joins.len > 0) {
-        SQL_TRY(corm_strbuf_append(sql, " "));
-        SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->joins), &where_pi));
-    }
-    SQL_TRY(build_where_clause(q, sql, bt, sd, &where_pi));
-    if (q->group.len > 0) {
-        SQL_TRY(corm_strbuf_appendf(sql, " GROUP BY %s", corm_strbuf_cstr(&q->group)));
-    }
-    if (q->having.len > 0) {
-        SQL_TRY(corm_strbuf_append(sql, " HAVING "));
-        SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->having), &where_pi));
-    }
+    SQL_TRY(corm_strbuf_append(sql, " "));
+    return CORM_OK;
+}
+
+/* Append ORDER BY guard, LIMIT/OFFSET (per-dialect) and the locking clause. */
+static corm_err_t
+build_select_limit_offset(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
+{
     if (q->order.len > 0) {
         const char* ord = corm_strbuf_cstr(&q->order);
         if (!corm_is_valid_order_clause(ord)) {
@@ -633,6 +601,40 @@ build_select_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
         }
     }
     SQL_TRY(append_lock_clause(sql, bt, q->lock_mode));
+    return CORM_OK;
+}
+static corm_err_t
+build_select_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
+{
+    if (q->cte_count > 0 && bt != CORM_BACKEND_MONGODB) {
+        SQL_TRY(build_select_with_ctes(q, sql, bt));
+    }
+    SQL_TRY(corm_strbuf_append(sql, "SELECT "));
+    if (q->distinct) {
+        SQL_TRY(corm_strbuf_append(sql, "DISTINCT "));
+    }
+    if (q->select_cols.len > 0) {
+        SQL_TRY(corm_strbuf_append(sql, corm_strbuf_cstr(&q->select_cols)));
+    } else {
+        SQL_TRY(corm_strbuf_append(sql, "*"));
+    }
+    SQL_TRY(corm_strbuf_append(sql, " FROM "));
+    SQL_TRY(qident(sql, bt, corm_query_effective_table(q)));
+    const corm_field_t* sd = find_soft_delete_field(q);
+    int                 where_pi = q->cte_count > 0 ? corm_query_cte_param_count(q) : 0;
+    if (q->joins.len > 0) {
+        SQL_TRY(corm_strbuf_append(sql, " "));
+        SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->joins), &where_pi));
+    }
+    SQL_TRY(build_where_clause(q, sql, bt, sd, &where_pi));
+    if (q->group.len > 0) {
+        SQL_TRY(corm_strbuf_appendf(sql, " GROUP BY %s", corm_strbuf_cstr(&q->group)));
+    }
+    if (q->having.len > 0) {
+        SQL_TRY(corm_strbuf_append(sql, " HAVING "));
+        SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->having), &where_pi));
+    }
+    SQL_TRY(build_select_limit_offset(q, sql, bt));
     return CORM_OK;
 }
 
@@ -672,7 +674,6 @@ oracle_append_merge_on(corm_strbuf_t* sql, const char* cols)
     }
     return ci > 0 ? CORM_OK : CORM_ERR_TYPE;
 }
-
 static const char*
 skip_ws_ptr(const char* p)
 {
@@ -681,7 +682,6 @@ skip_ws_ptr(const char* p)
     }
     return p;
 }
-
 static bool
 match_ci_word_ws(const char** pp, const char* word, size_t wlen, bool require_trail_ws)
 {
@@ -700,7 +700,6 @@ match_ci_word_ws(const char** pp, const char* word, size_t wlen, bool require_tr
     }
     return false;
 }
-
 static const char*
 skip_do_update_set_prefix(const char* action)
 {
@@ -711,7 +710,6 @@ skip_do_update_set_prefix(const char* action)
     }
     return *p ? p : NULL;
 }
-
 static bool
 is_do_nothing_action(const char* action)
 {
@@ -720,6 +718,55 @@ is_do_nothing_action(const char* action)
            *p == '\0';
 }
 
+/* Copy a single-quoted literal (handling '' escapes) verbatim; advance *pp past it. */
+static corm_err_t
+rewrite_copy_literal(corm_strbuf_t* rewritten, const char** pp)
+{
+    const char* p = *pp;
+    const char* start = p++;
+    while (*p) {
+        if (*p == '\'') {
+            if (p[1] == '\'') {
+                p += 2;
+                continue;
+            }
+            p++;
+            break;
+        }
+        p++;
+    }
+    *pp = p;
+    return corm_strbuf_appendn(rewritten, start, (size_t)(p - start));
+}
+
+/* Rewrite excluded.<col>/VALUES(<col>) to dialect source-alias form; advance *pp. */
+static corm_err_t
+rewrite_emit_excluded_ref(corm_strbuf_t* rewritten, corm_backend_type_t bt, const char** pp)
+{
+    const char* p = *pp;
+    const char* col_start = p + 9; /* skip "excluded." */
+    const char* col_end = col_start;
+    while (is_ident_char_or_digit(*col_end)) {
+        col_end++;
+    }
+    size_t clen = (size_t)(col_end - col_start);
+    if (clen >= 128) {
+        return CORM_ERR_BOUNDS;
+    }
+    char col_buf[128];
+    memcpy(col_buf, col_start, clen);
+    col_buf[clen] = '\0';
+    *pp = col_end;
+    if (bt == CORM_BACKEND_MYSQL) {
+        SQL_TRY(corm_strbuf_append(rewritten, "VALUES("));
+        SQL_TRY(qident(rewritten, bt, col_buf));
+        SQL_TRY(corm_strbuf_append(rewritten, ")"));
+    } else {
+        SQL_TRY(corm_strbuf_append(rewritten, "src."));
+        SQL_TRY(qident(rewritten, bt, col_buf));
+    }
+    return CORM_OK;
+}
 static corm_err_t
 rewrite_excluded_clause(corm_strbuf_t*      rewritten,
                         corm_backend_type_t bt,
@@ -733,19 +780,7 @@ rewrite_excluded_clause(corm_strbuf_t*      rewritten,
 
     while (*p && err == CORM_OK) {
         if (*p == '\'') {
-            const char* start = p++;
-            while (*p) {
-                if (*p == '\'') {
-                    if (p[1] == '\'') {
-                        p += 2;
-                        continue;
-                    }
-                    p++;
-                    break;
-                }
-                p++;
-            }
-            err = corm_strbuf_appendn(rewritten, start, (size_t)(p - start));
+            err = rewrite_copy_literal(rewritten, &p);
             expect_lhs = false;
             continue;
         }
@@ -784,33 +819,7 @@ rewrite_excluded_clause(corm_strbuf_t*      rewritten,
         expect_lhs = false;
         if ((p == set_expr || !is_ident_char_or_digit(p[-1])) &&
             corm_ascii_strncasecmp(p, "excluded.", 9) == 0 && is_ident_start_char(p[9])) {
-            const char* col_start = p + 9;
-            const char* col_end = col_start;
-            while (is_ident_char_or_digit(*col_end)) {
-                col_end++;
-            }
-            size_t clen = (size_t)(col_end - col_start);
-            if (clen >= 128) {
-                return CORM_ERR_BOUNDS;
-            }
-            char col_buf[128];
-            memcpy(col_buf, col_start, clen);
-            col_buf[clen] = '\0';
-            if (bt == CORM_BACKEND_MYSQL) {
-                err = corm_strbuf_append(rewritten, "VALUES(");
-                if (err == CORM_OK) {
-                    err = qident(rewritten, bt, col_buf);
-                }
-                if (err == CORM_OK) {
-                    err = corm_strbuf_append(rewritten, ")");
-                }
-            } else {
-                err = corm_strbuf_append(rewritten, "src.");
-                if (err == CORM_OK) {
-                    err = qident(rewritten, bt, col_buf);
-                }
-            }
-            p = col_end;
+            err = rewrite_emit_excluded_ref(rewritten, bt, &p);
             continue;
         }
         if (*p == '(') {
@@ -824,7 +833,6 @@ rewrite_excluded_clause(corm_strbuf_t*      rewritten,
     }
     return err;
 }
-
 static corm_err_t
 oracle_append_merge_update(corm_strbuf_t* sql, const char* set_expr, int* val_pi)
 {
@@ -841,7 +849,6 @@ oracle_append_merge_update(corm_strbuf_t* sql, const char* set_expr, int* val_pi
     corm_strbuf_free(&rewritten);
     return err;
 }
-
 static corm_err_t
 build_oracle_merge_sql(corm_query_t* q, corm_strbuf_t* sql, const char* cols, const char* action)
 {
@@ -941,7 +948,6 @@ build_insert_cols_values(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_
     }
     return corm_strbuf_append(sql, ")");
 }
-
 static corm_err_t
 append_mysql_upsert(corm_strbuf_t* sql, const char* cols, const char* action, int* val_pi)
 {
@@ -1048,7 +1054,6 @@ append_insert_returning(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t
     }
     return CORM_OK;
 }
-
 static corm_err_t
 build_insert_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 {
@@ -1148,7 +1153,6 @@ build_delete_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
     }
     return CORM_OK;
 }
-
 corm_err_t
 corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 {

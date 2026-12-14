@@ -61,8 +61,9 @@ struct corm_query {
     int               cte_count, cte_cap;
 
     /* ── Structured metadata for non-SQL backends ── */
-    corm_set_item_t*   set_items;
-    int                set_count, set_cap;
+    corm_set_item_t* set_items;
+    int              set_count, set_cap;
+    bool set_raw_expr; /*< A raw SET expr term is active; structured set() is rejected */
     corm_order_item_t* order_items;
     int                order_count, order_cap;
     char**             select_fields;

@@ -1171,6 +1171,46 @@ test_expr_subquery_bypasses_cache(void)
     printf("PASS\n");
 }
 
+/* SEC-79: table-version (:ver:/fence:) keys bypass the LRU eviction path
+ * (mem_set returns early before the max_bytes check), so the public
+ * corm_cache_set API must not be able to grow ver_buckets without bound. */
+static void
+test_sec79_mem_ver_key_bounds(void)
+{
+    corm_cache_t* cache = NULL;
+    assert(corm_cache_memory_open(&cache) == CORM_OK);
+    corm_cache_memory_set_limits(cache, 4096, 65536); /* small ver budget */
+
+    /* 1. Oversized value for a version key is rejected (max_bytes applies). */
+    size_t         big_len = 8 * 1024 * 1024; /* 8MB > 64KB budget */
+    unsigned char* big = (unsigned char*)malloc(big_len);
+    assert(big != NULL);
+    memset(big, 'x', big_len);
+    assert(corm_cache_set(cache, "tbl:ver:huge", big, big_len, 0) == CORM_ERR_BOUNDS);
+    free(big);
+
+    /* 2. Entry-count cap on distinct version keys. */
+    char key[80];
+    for (int i = 0; i < 4096; i++) {
+        assert(snprintf(key, sizeof(key), "tbl%d:ver:col%d", i % 64, i) > 0);
+        assert(corm_cache_set(cache, key, "5", 1, 0) == CORM_OK);
+    }
+    assert(snprintf(key, sizeof(key), "tbl4097:ver:overflow") > 0);
+    assert(corm_cache_set(cache, key, "5", 1, 0) == CORM_ERR_BOUNDS);
+
+    /* 3. Existing version keys remain readable and updatable. */
+    void*  out = NULL;
+    size_t out_len = 0;
+    assert(snprintf(key, sizeof(key), "tbl%d:ver:col%d", 0 % 64, 0) > 0);
+    assert(corm_cache_get(cache, key, &out, &out_len) == CORM_OK);
+    assert(out_len == 1 && memcmp(out, "5", 1) == 0);
+    corm_free(out);
+    assert(corm_cache_set(cache, key, "6", 1, 0) == CORM_OK);
+
+    corm_cache_close(cache);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -1189,6 +1229,7 @@ main(void)
     test_prod17_redis_circuit_breaker_backoff();
     test_prod18_lock_fencing_timestamps_and_namespaces();
     test_prod19_memory_cache_hardening();
+    test_sec79_mem_ver_key_bounds();
     test_expr_subquery_bypasses_cache();
     printf("\nAll cache & lock tests passed!\n");
     return 0;

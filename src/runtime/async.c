@@ -7,6 +7,7 @@
 #include "internal/corm_internal.h"
 #include "corm/query.h"
 #include <errno.h>
+#include <sched.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
@@ -15,6 +16,8 @@
 #define CORM_ASYNC_MAX_INFLIGHT 64
 #define CORM_ASYNC_CANCEL_REQ 0x1
 #define CORM_ASYNC_INTERRUPT 0x2
+
+static void async_free_query_copy(corm_query_t* qc);
 
 /* ── strbuf clone ── */
 
@@ -108,18 +111,150 @@ free_params(corm_t* ctx, corm_value_t* p, int n)
     corm_ctx_free(ctx, p);
 }
 
+/* ── Async tracking & lifecycle helpers ── */
+
+static void
+async_link_locked(corm_t* db, corm_future_t* f)
+{
+    f->owner_db = db;
+    f->db_prev = NULL;
+    f->db_next = db->async_head;
+    if (db->async_head) {
+        db->async_head->db_prev = f;
+    }
+    db->async_head = f;
+}
+
+static void
+async_unlink_locked(corm_t* db, corm_future_t* f)
+{
+    if (f->owner_db != db) {
+        return;
+    }
+    if (f->db_prev) {
+        f->db_prev->db_next = f->db_next;
+    } else if (db->async_head == f) {
+        db->async_head = f->db_next;
+    }
+    if (f->db_next) {
+        f->db_next->db_prev = f->db_prev;
+    }
+    f->db_prev = NULL;
+    f->db_next = NULL;
+    f->owner_db = NULL;
+}
+
+static bool
+future_is_canceled(corm_future_t* f)
+{
+    pthread_mutex_lock(&f->lock);
+    bool canceled = (f->canceled & CORM_ASYNC_CANCEL_REQ) != 0;
+    pthread_mutex_unlock(&f->lock);
+    return canceled;
+}
+
+static void
+future_destroy_final(corm_future_t* f)
+{
+    if (f->result) {
+        corm_result_release(f->result);
+        f->result = NULL;
+    }
+    if (f->query_copy) {
+        async_free_query_copy(f->query_copy);
+        f->query_copy = NULL;
+        f->params_copy = NULL;
+        f->param_count = 0;
+    } else {
+        free_params(NULL, f->params_copy, f->param_count);
+        f->params_copy = NULL;
+        f->param_count = 0;
+    }
+    pthread_mutex_destroy(&f->lock);
+    pthread_cond_destroy(&f->cond);
+    corm_free(f);
+}
+
+static void
+future_unref(corm_future_t* f)
+{
+    pthread_mutex_lock(&f->lock);
+    f->refs--;
+    bool last = (f->refs == 0);
+    pthread_mutex_unlock(&f->lock);
+    if (last) {
+        future_destroy_final(f);
+    }
+}
+
+/* Join the worker pthread exactly once and release query_copy while db is
+ * still alive. Safe to invoke concurrently from corm_close() and
+ * corm_future_free(). */
+static void
+future_join_once(corm_future_t* f)
+{
+    pthread_mutex_lock(&f->lock);
+    while (!f->joined && f->joining) {
+        pthread_cond_wait(&f->cond, &f->lock);
+    }
+    if (f->joined) {
+        pthread_mutex_unlock(&f->lock);
+        return;
+    }
+    f->joining = 1;
+    pthread_t tid = f->tid;
+    pthread_mutex_unlock(&f->lock);
+
+    pthread_join(tid, NULL);
+
+    pthread_mutex_lock(&f->lock);
+    corm_query_t* qc = f->query_copy;
+    f->query_copy = NULL;
+    f->params_copy = NULL;
+    f->param_count = 0;
+    pthread_mutex_unlock(&f->lock);
+
+    if (qc) {
+        async_free_query_copy(qc);
+    }
+
+    pthread_mutex_lock(&f->lock);
+    f->joined = 1;
+    f->joining = 0;
+    pthread_cond_broadcast(&f->cond);
+    pthread_mutex_unlock(&f->lock);
+}
+
+/* Re-issue backend->interrupt(db) periodically while waiting for an incomplete
+ * future to finish, closing the race window where an initial interrupt fires
+ * before the worker enters sqlite3_step / PQexec / etc. */
+static void
+async_wait_and_interrupt(corm_t* db, corm_future_t* f)
+{
+    if (!db || !db->backend || !db->backend->interrupt) {
+        return;
+    }
+    while (corm_future_wait_timeout(f, 10) == 0) {
+        db->backend->interrupt(db);
+    }
+}
+
 /* ── Worker thread ── */
 
 static void
 async_release_slot(corm_t* db)
 {
-    pthread_mutex_lock(&db->backend_lock);
+    pthread_mutex_lock(&db->async_lock);
     db->async_inflight--;
-    pthread_mutex_unlock(&db->backend_lock);
+    if (db->async_inflight == 0) {
+        pthread_cond_broadcast(&db->async_cond);
+    }
+    pthread_mutex_unlock(&db->async_lock);
 }
 
 static corm_err_t
-async_exec_structured(corm_query_t*   q,
+async_exec_structured(corm_future_t*  f,
+                      corm_query_t*   q,
                       corm_backend_t* bt,
                       corm_result_t** out_res,
                       int64_t*        out_affected,
@@ -130,6 +265,10 @@ async_exec_structured(corm_query_t*   q,
     if (bt->find_query && q->op == CORM_OP_SELECT) {
         *handled = true;
         pthread_mutex_lock(&q->db->backend_lock);
+        if (future_is_canceled(f)) {
+            pthread_mutex_unlock(&q->db->backend_lock);
+            return CORM_ERR_ABORTED;
+        }
         err = bt->find_query(q->db, q, out_res);
         pthread_mutex_unlock(&q->db->backend_lock);
         return err;
@@ -137,6 +276,10 @@ async_exec_structured(corm_query_t*   q,
     if (bt->update_query && q->op == CORM_OP_UPDATE) {
         *handled = true;
         pthread_mutex_lock(&q->db->backend_lock);
+        if (future_is_canceled(f)) {
+            pthread_mutex_unlock(&q->db->backend_lock);
+            return CORM_ERR_ABORTED;
+        }
         int ga = 0;
         err = bt->update_query(q->db, q, &ga);
         if (err == CORM_OK) {
@@ -148,6 +291,10 @@ async_exec_structured(corm_query_t*   q,
     if (bt->delete_query && q->op == CORM_OP_DELETE) {
         *handled = true;
         pthread_mutex_lock(&q->db->backend_lock);
+        if (future_is_canceled(f)) {
+            pthread_mutex_unlock(&q->db->backend_lock);
+            return CORM_ERR_ABORTED;
+        }
         int ga = 0;
         err = bt->delete_query(q->db, q, &ga);
         if (err == CORM_OK) {
@@ -235,13 +382,19 @@ async_exec_sql(corm_future_t*  f,
             return err;
         }
         pthread_mutex_lock(&q->db->backend_lock);
-        err = bt->query(q->db, corm_strbuf_cstr(&sql), all_params, all_count, out_res);
+        if (future_is_canceled(f)) {
+            err = CORM_ERR_ABORTED;
+        } else {
+            err = bt->query(q->db, corm_strbuf_cstr(&sql), all_params, all_count, out_res);
+        }
         pthread_mutex_unlock(&q->db->backend_lock);
         corm_free(merged);
     } else {
         pthread_mutex_lock(&q->db->backend_lock);
         int got_affected = 0;
-        if (bt->exec2 != NULL) {
+        if (future_is_canceled(f)) {
+            err = CORM_ERR_ABORTED;
+        } else if (bt->exec2 != NULL) {
             err = bt->exec2(
                 q->db, corm_strbuf_cstr(&sql), q->params, q->param_count, NULL, &got_affected);
         } else if (bt->exec != NULL) {
@@ -271,16 +424,13 @@ corm_future_worker(void* arg)
 {
     corm_future_t*  f = (corm_future_t*)arg;
     corm_query_t*   q = f->query_copy;
-    corm_backend_t* bt = q->db ? q->db->backend : NULL;
+    corm_t*         db = q->db;
+    corm_backend_t* bt = db ? db->backend : NULL;
     corm_err_t      err = CORM_OK;
     corm_result_t*  res = NULL;
     int64_t         affected = 0;
 
-    pthread_mutex_lock(&f->lock);
-    bool canceled = (f->canceled & CORM_ASYNC_CANCEL_REQ) != 0;
-    pthread_mutex_unlock(&f->lock);
-
-    if (canceled) {
+    if (future_is_canceled(f)) {
         err = CORM_ERR_ABORTED;
         goto done;
     }
@@ -294,7 +444,7 @@ corm_future_worker(void* arg)
     }
 
     bool handled = false;
-    err = async_exec_structured(q, bt, &res, &affected, &handled);
+    err = async_exec_structured(f, q, bt, &res, &affected, &handled);
     if (!handled) {
         err = async_exec_sql(f, q, bt, &res, &affected);
     }
@@ -302,7 +452,7 @@ corm_future_worker(void* arg)
     if (err == CORM_OK &&
         (q->op == CORM_OP_INSERT || q->op == CORM_OP_UPDATE || q->op == CORM_OP_DELETE) &&
         corm_query_effective_table(q) != NULL) {
-        corm_err_t inv_err = corm_cache_on_table_write(q->db, corm_query_effective_table(q));
+        corm_err_t inv_err = corm_cache_on_table_write(db, corm_query_effective_table(q));
         if (inv_err != CORM_OK) {
             err = inv_err;
         }
@@ -310,6 +460,14 @@ corm_future_worker(void* arg)
 
 done:
     pthread_mutex_lock(&f->lock);
+    if ((f->canceled & CORM_ASYNC_CANCEL_REQ) != 0) {
+        if (res) {
+            corm_result_release(res);
+            res = NULL;
+        }
+        affected = 0;
+        err = CORM_ERR_ABORTED;
+    }
     f->err = err;
     f->result = res;
     f->affected_rows = affected;
@@ -322,8 +480,8 @@ done:
         pthread_cond_wait(&f->cond, &f->lock);
     }
     pthread_mutex_unlock(&f->lock);
-    if (q->db) {
-        async_release_slot(q->db);
+    if (db) {
+        async_release_slot(db);
     }
     return NULL;
 }
@@ -513,7 +671,7 @@ async_clone_query(corm_future_t* f, const corm_query_t* src)
         return CORM_ERR_NOMEM;
     }
 
-    corm_strbuf_t* sbs[10] = {
+    corm_strbuf_t* sbs[12] = {
         &qc->select_cols,
         &qc->where,
         &qc->order,
@@ -524,8 +682,10 @@ async_clone_query(corm_future_t* f, const corm_query_t* src)
         &qc->conflict_cols,
         &qc->conflict_action,
         &qc->returning,
+        &qc->last_build_sql,
+        &qc->last_exec_sql,
     };
-    const corm_strbuf_t* ssbs[10] = {
+    const corm_strbuf_t* ssbs[12] = {
         &src->select_cols,
         &src->where,
         &src->order,
@@ -536,8 +696,13 @@ async_clone_query(corm_future_t* f, const corm_query_t* src)
         &src->conflict_cols,
         &src->conflict_action,
         &src->returning,
+        &src->last_build_sql,
+        &src->last_exec_sql,
     };
-    for (int i = 0; i < 10; i++) {
+    /* Keep in sync with async_free_query_copy(): all 12 strbufs are freed
+     * there, so all 12 must be deep-copied here or the worker inherits
+     * empty error context for last_build_sql/last_exec_sql. */
+    for (int i = 0; i < 12; i++) {
         strbuf_clone(sbs[i], ssbs[i]);
         if (!sbs[i]->buf && ssbs[i]->len > 0) {
             async_free_query_copy(qc);
@@ -568,6 +733,131 @@ async_clone_query(corm_future_t* f, const corm_query_t* src)
 }
 
 corm_err_t
+corm_async_db_init(corm_t* db)
+{
+    if (!db) {
+        return CORM_ERR_NULL;
+    }
+    if (pthread_mutex_init(&db->async_lock, NULL) != 0) {
+        return CORM_ERR_NOMEM;
+    }
+    if (pthread_cond_init(&db->async_cond, NULL) != 0) {
+        pthread_mutex_destroy(&db->async_lock);
+        return CORM_ERR_NOMEM;
+    }
+    db->async_head = NULL;
+    return CORM_OK;
+}
+
+void
+corm_async_db_destroy(corm_t* db)
+{
+    if (!db) {
+        return;
+    }
+    pthread_cond_destroy(&db->async_cond);
+    pthread_mutex_destroy(&db->async_lock);
+}
+
+int
+corm_async_inflight_count(corm_t* db)
+{
+    if (!db) {
+        return 0;
+    }
+    pthread_mutex_lock(&db->async_lock);
+    int count = db->async_inflight;
+    pthread_mutex_unlock(&db->async_lock);
+    return count;
+}
+
+corm_err_t
+corm_async_begin_close(corm_t* db)
+{
+    if (!db) {
+        return CORM_ERR_NULL;
+    }
+
+    pthread_mutex_lock(&db->async_lock);
+    if (db->closing) {
+        pthread_mutex_unlock(&db->async_lock);
+        return CORM_ERR_CLOSED;
+    }
+    db->closing = 1;
+    bool has_inflight = (db->async_inflight > 0);
+    pthread_mutex_unlock(&db->async_lock);
+
+    /* When no async worker is running, check tx_depth under backend_lock.
+     * (When has_inflight is true, tx_depth is guaranteed 0 because tx and
+     * async are mutually exclusive, and locking backend_lock before
+     * interrupting a slow worker would stall cancellation.) */
+    if (!has_inflight) {
+        pthread_mutex_lock(&db->backend_lock);
+        if (db->tx_depth > 0) {
+            corm_set_error(db,
+                           CORM_ERR_BUSY,
+                           "Cannot close: transaction still open, commit or roll back first");
+            pthread_mutex_lock(&db->async_lock);
+            db->closing = 0;
+            pthread_mutex_unlock(&db->async_lock);
+            pthread_mutex_unlock(&db->backend_lock);
+            return CORM_ERR_BUSY;
+        }
+        pthread_mutex_unlock(&db->backend_lock);
+    }
+
+    /* Detach every tracked future, mark unfinished ones canceled, and pin
+     * each future via refs++ so concurrent corm_future_free() cannot UAF it. */
+    corm_future_t* local_head = NULL;
+    bool           need_interrupt = false;
+    pthread_mutex_lock(&db->async_lock);
+    while (db->async_head != NULL) {
+        corm_future_t* f = db->async_head;
+        if (pthread_mutex_trylock(&f->lock) != 0) {
+            /* Respect f->lock -> db->async_lock order used by corm_future_free(). */
+            pthread_mutex_unlock(&db->async_lock);
+            sched_yield();
+            pthread_mutex_lock(&db->async_lock);
+            continue;
+        }
+        async_unlink_locked(db, f);
+        f->refs++;
+        if (!f->completed) {
+            f->canceled |= CORM_ASYNC_CANCEL_REQ;
+            need_interrupt = true;
+            pthread_cond_broadcast(&f->cond);
+        }
+        pthread_mutex_unlock(&f->lock);
+        f->drain_next = local_head;
+        local_head = f;
+    }
+    pthread_mutex_unlock(&db->async_lock);
+
+    if (need_interrupt && db->backend && db->backend->interrupt) {
+        db->backend->interrupt(db);
+    }
+
+    while (local_head != NULL) {
+        corm_future_t* next = local_head->drain_next;
+        local_head->drain_next = NULL;
+        if (need_interrupt) {
+            async_wait_and_interrupt(db, local_head);
+        }
+        future_join_once(local_head);
+        future_unref(local_head);
+        local_head = next;
+    }
+
+    /* Wait for any in-flight submit or unlinked worker to release its slot. */
+    pthread_mutex_lock(&db->async_lock);
+    while (db->async_inflight > 0) {
+        pthread_cond_wait(&db->async_cond, &db->async_lock);
+    }
+    pthread_mutex_unlock(&db->async_lock);
+    return CORM_OK;
+}
+
+corm_err_t
 corm_query_async(const corm_query_t* query, corm_future_t** out_future)
 {
     if (!query || !out_future || !query->db) {
@@ -581,15 +871,32 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
 
     /* Refuse overlap with an open transaction before cloning anything:
      * the worker would otherwise execute inside (or around) another
-     * thread's tx. Callers get CORM_ERR_BUSY instead of silent mixing. */
+     * thread's tx. Callers get CORM_ERR_BUSY instead of silent mixing.
+     * When async_inflight > 0, tx_depth is already guaranteed 0, so we
+     * reserve a slot under async_lock without blocking on backend_lock
+     * (which an executing async worker may currently hold). */
     corm_t* db = query->db;
-    pthread_mutex_lock(&db->backend_lock);
-    if (db->closing || db->tx_depth > 0 || db->async_inflight >= CORM_ASYNC_MAX_INFLIGHT) {
-        pthread_mutex_unlock(&db->backend_lock);
+    pthread_mutex_lock(&db->async_lock);
+    if (db->closing || db->async_inflight >= CORM_ASYNC_MAX_INFLIGHT) {
+        pthread_mutex_unlock(&db->async_lock);
         return CORM_ERR_BUSY;
     }
-    db->async_inflight++;
-    pthread_mutex_unlock(&db->backend_lock);
+    if (db->async_inflight > 0) {
+        db->async_inflight++;
+        pthread_mutex_unlock(&db->async_lock);
+    } else {
+        pthread_mutex_unlock(&db->async_lock);
+        pthread_mutex_lock(&db->backend_lock);
+        pthread_mutex_lock(&db->async_lock);
+        if (db->closing || db->tx_depth > 0 || db->async_inflight >= CORM_ASYNC_MAX_INFLIGHT) {
+            pthread_mutex_unlock(&db->async_lock);
+            pthread_mutex_unlock(&db->backend_lock);
+            return CORM_ERR_BUSY;
+        }
+        db->async_inflight++;
+        pthread_mutex_unlock(&db->async_lock);
+        pthread_mutex_unlock(&db->backend_lock);
+    }
 
     corm_future_t* f = (corm_future_t*)corm_malloc(sizeof(corm_future_t));
     if (!f) {
@@ -598,6 +905,7 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
     }
     memset(f, 0, sizeof(*f));
     f->status = CORM_FUTURE_PENDING;
+    f->refs = 1;
     f->completed = 0;
     if (pthread_mutex_init(&f->lock, NULL) != 0) {
         corm_free(f);
@@ -620,14 +928,29 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
         return err;
     }
 
+    /* Spawn and publish into db->async_head under db->async_lock so
+     * corm_close() either sees the live thread or aborts this submit cleanly. */
+    pthread_mutex_lock(&db->async_lock);
+    if (db->closing) {
+        db->async_inflight--;
+        if (db->async_inflight == 0) {
+            pthread_cond_broadcast(&db->async_cond);
+        }
+        pthread_mutex_unlock(&db->async_lock);
+        future_destroy_final(f);
+        return CORM_ERR_BUSY;
+    }
     if (pthread_create(&f->tid, NULL, corm_future_worker, f) != 0) {
-        async_free_query_copy(f->query_copy);
-        pthread_mutex_destroy(&f->lock);
-        pthread_cond_destroy(&f->cond);
-        corm_free(f);
-        async_release_slot(db);
+        db->async_inflight--;
+        if (db->async_inflight == 0) {
+            pthread_cond_broadcast(&db->async_cond);
+        }
+        pthread_mutex_unlock(&db->async_lock);
+        future_destroy_final(f);
         return CORM_ERR_GENERIC;
     }
+    async_link_locked(db, f);
+    pthread_mutex_unlock(&db->async_lock);
 
     *out_future = f;
     return CORM_OK;
@@ -790,23 +1113,14 @@ corm_future_free(corm_future_t* future)
     if (!future) {
         return;
     }
-    corm_future_wait(future);
-    pthread_join(future->tid, NULL);
-    if (future->result) {
-        corm_result_release(future->result);
-        future->result = NULL;
+    future_join_once(future);
+    pthread_mutex_lock(&future->lock);
+    corm_t* db = future->owner_db;
+    if (db != NULL) {
+        pthread_mutex_lock(&db->async_lock);
+        async_unlink_locked(db, future);
+        pthread_mutex_unlock(&db->async_lock);
     }
-    if (future->query_copy) {
-        async_free_query_copy(future->query_copy);
-        future->query_copy = NULL;
-        future->params_copy = NULL;
-        future->param_count = 0;
-    } else {
-        free_params(NULL, future->params_copy, future->param_count);
-        future->params_copy = NULL;
-        future->param_count = 0;
-    }
-    pthread_mutex_destroy(&future->lock);
-    pthread_cond_destroy(&future->cond);
-    corm_free(future);
+    pthread_mutex_unlock(&future->lock);
+    future_unref(future);
 }

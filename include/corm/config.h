@@ -35,6 +35,12 @@ typedef void (*corm_logger_fn)(corm_log_level_t level,
                                uint64_t         elapsed_us,
                                void*            user_data);
 
+/** Tri-state values for corm_config_t.sqlite_single_writer. */
+#define CORM_SQLITE_SINGLE_WRITER_DEFAULT 0 /**< Default: ON for writable file-based SQLite pools */
+#define CORM_SQLITE_SINGLE_WRITER_ON 1      /**< Enforce max_open=1 / max_idle=1 on file SQLite */
+#define CORM_SQLITE_SINGLE_WRITER_OFF                                                              \
+    (-1) /**< Opt out: honor caller max_open/max_idle on file SQLite */
+
 /** Connection pool configuration for corm_open_with_config() / corm_pool_create(). */
 typedef struct {
     size_t struct_size;          /**< sizeof(corm_config_t) for ABI compatibility */
@@ -60,12 +66,34 @@ typedef struct {
     bool   rewrite_placeholders; /**< Automatically rewrite '?' placeholders (outside
                                 * quotes/comments) to dialect-native ($1.. / :1..)
                                 * in corm_raw_params() / corm_exec_params() when true */
+    int    sqlite_single_writer; /**< File-based SQLite single-writer pool mode:
+                                * >= 0 (DEFAULT=0 / ON=1): clamp writable file-based
+                                * SQLite pools to max_open_conns=1, max_idle_conns=1
+                                * so concurrent writers serialize fairly on the pool
+                                * FIFO instead of hitting SQLITE_BUSY starvation.
+                                * Read-only SQLite URIs (mode=ro / immutable=1) and
+                                * shared-cache in-memory URIs are NOT clamped.
+                                * < 0 (CORM_SQLITE_SINGLE_WRITER_OFF): opt out on
+                                * file-based SQLite (isolated :memory: is still clamped). */
 } corm_config_t;
 
 /** Default config: max_open=100, max_idle=2, lifetime=0, idle_timeout=0,
  * timeout=30000ms, verbose=false, sanitize_errors=false,
- * max_query_complexity=64, rewrite_placeholders=false */
-#define CORM_DEFAULT_CONFIG {sizeof(corm_config_t), 100, 2, 0, 0, 30000, false, 0, false, 64, false}
+ * max_query_complexity=64, rewrite_placeholders=false,
+ * sqlite_single_writer=CORM_SQLITE_SINGLE_WRITER_ON */
+#define CORM_DEFAULT_CONFIG                                                                        \
+    {sizeof(corm_config_t),                                                                        \
+     100,                                                                                          \
+     2,                                                                                            \
+     0,                                                                                            \
+     0,                                                                                            \
+     30000,                                                                                        \
+     false,                                                                                        \
+     0,                                                                                            \
+     false,                                                                                        \
+     64,                                                                                           \
+     false,                                                                                        \
+     CORM_SQLITE_SINGLE_WRITER_ON}
 
 /** Initialize a corm_config_t to CORM_DEFAULT_CONFIG with struct_size populated. */
 CORM_API void corm_config_init(corm_config_t* cfg);

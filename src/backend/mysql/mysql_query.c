@@ -522,6 +522,8 @@ mysql_stmt_query(corm_t*         db,
         goto stmt_err;
     }
     if (mysql_stmt_field_count(stmt) == 0) {
+        db->last_insert_id_val = (int64_t)mysql_stmt_insert_id(stmt);
+        db->rows_affected_val = (int)mysql_stmt_affected_rows(stmt);
         mysql_stmt_finish(entry, entry_owned);
         corm_mysql_free_bind(bind, params, param_count);
         *out = NULL;
@@ -646,6 +648,10 @@ corm_mysql_query(
                     break;
                 }
             }
+            /* Snapshot after draining so multi-statement calls report the
+             * final statement's stats, matching corm_mysql_exec's behavior. */
+            db->last_insert_id_val = (int64_t)mysql_insert_id(handle);
+            db->rows_affected_val = (int)mysql_affected_rows(handle);
         }
         if (qerr != CORM_OK) {
             corm_set_err_sql(db, sql);

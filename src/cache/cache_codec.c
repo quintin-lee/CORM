@@ -16,10 +16,18 @@
 
 #define SHA256_ROTR(a, b) (((a) >> (b)) | ((a) << (32 - (b))))
 
+/* Maximum serialized payload enforce by the codec: keeps cached blobs bounded and
+ * symmetric with the decode-side cell/byte guards below. */
+#define CORM_CACHE_MAX_ENCODE_BYTES ((size_t)64 << 20)
+
+/* Cell budget mirror of the decode-side guard (corm_cache_result_decode). */
+#define CORM_CACHE_MAX_CELLS (1048576ULL)
+
 typedef struct {
     uint8_t* buf;
     size_t   len;
     size_t   cap;
+    size_t   budget;
 } byte_writer_t;
 
 typedef struct {
@@ -58,6 +66,9 @@ bw_reserve(byte_writer_t* bw, size_t add)
         return false;
     }
     size_t need = bw->len + add;
+    if (need > bw->budget) {
+        return false;
+    }
     if (need <= bw->cap) {
         return true;
     }
@@ -466,12 +477,61 @@ sha256_expr(corm_sha256_ctx_t* ctx, const corm_expr_t* e, int depth)
 
 /* ── Intra-Cache Codec & Hashing API ── */
 
+/* Serialize one result cell (null byte + type tag + payload) into bw. */
+static bool
+encode_result_cell(byte_writer_t* bw, const corm_value_t* v)
+{
+    if (!bw_u8(bw, v->is_null ? 1 : 0)) {
+        return false;
+    }
+    if (v->is_null) {
+        return true;
+    }
+    if (!bw_u32(bw, (uint32_t)v->type)) {
+        return false;
+    }
+    switch (v->type) {
+    case CORM_INT:
+    case CORM_INT64:
+    case CORM_DATETIME:
+        return bw_u64(bw, (uint64_t)v->v.i);
+    case CORM_FLOAT:
+    case CORM_DOUBLE: {
+        uint64_t raw = 0;
+        memcpy(&raw, &v->v.f, sizeof(raw));
+        return bw_u64(bw, raw);
+    }
+    case CORM_BOOL:
+        return bw_u8(bw, v->v.b ? 1 : 0);
+    case CORM_BLOB: {
+        if (v->v.blob.data && v->v.blob.len > UINT32_MAX) {
+            return false;
+        }
+        uint32_t blen = v->v.blob.data ? (uint32_t)v->v.blob.len : 0;
+        return bw_u32(bw, blen) && bw_bytes(bw, v->v.blob.data, blen);
+    }
+    default: {
+        const char* s = v->v.s ? v->v.s : "";
+        size_t      slen_sz = strlen(s);
+        if (slen_sz > UINT32_MAX) {
+            return false;
+        }
+        uint32_t slen = (uint32_t)slen_sz;
+        return bw_u32(bw, slen) && bw_bytes(bw, s, slen);
+    }
+    }
+}
+
 /* Serialize a `corm_result_t` into versioned binary wire format ("CRMC" v1) with size bounds. */
 bool
 corm_cache_result_encode(const corm_result_t* res, uint8_t** out_buf, size_t* out_len)
 {
     if (!res || !out_buf || !out_len || res->column_count < 0 || res->column_count > 4096 ||
         res->row_count < 0 || res->row_count > 1000000) {
+        return false;
+    }
+    uint64_t cells = (uint64_t)res->column_count * (uint64_t)res->row_count;
+    if (cells > CORM_CACHE_MAX_CELLS) {
         return false;
     }
     if (res->column_count == 0 && res->row_count > 0) {
@@ -483,97 +543,32 @@ corm_cache_result_encode(const corm_result_t* res, uint8_t** out_buf, size_t* ou
     if (res->row_count > 0 && !res->rows) {
         return false;
     }
-    byte_writer_t bw = {0};
+    byte_writer_t bw = {.budget = CORM_CACHE_MAX_ENCODE_BYTES};
     if (!bw_bytes(&bw, "CRMC", 4) || !bw_u32(&bw, 1) || !bw_u32(&bw, (uint32_t)res->column_count) ||
         !bw_u32(&bw, (uint32_t)res->row_count)) {
-        corm_free(bw.buf);
-        return false;
+        goto fail;
     }
 
     for (int c = 0; c < res->column_count; c++) {
         const char* cname = res->column_names[c] ? res->column_names[c] : "";
         size_t      clen_sz = strlen(cname);
         if (clen_sz > UINT32_MAX) {
-            corm_free(bw.buf);
-            return false;
+            goto fail;
         }
         uint32_t clen = (uint32_t)clen_sz;
         if (!bw_u32(&bw, clen) || !bw_bytes(&bw, cname, clen) ||
             !bw_u32(&bw, (uint32_t)res->column_types[c])) {
-            corm_free(bw.buf);
-            return false;
+            goto fail;
         }
     }
 
     for (int r = 0; r < res->row_count; r++) {
         if (!res->rows[r]) {
-            corm_free(bw.buf);
-            return false;
+            goto fail;
         }
         for (int c = 0; c < res->column_count; c++) {
-            const corm_value_t* v = &res->rows[r][c];
-            if (!bw_u8(&bw, v->is_null ? 1 : 0)) {
-                corm_free(bw.buf);
-                return false;
-            }
-            if (v->is_null) {
-                continue;
-            }
-            if (!bw_u32(&bw, (uint32_t)v->type)) {
-                corm_free(bw.buf);
-                return false;
-            }
-            switch (v->type) {
-            case CORM_INT:
-            case CORM_INT64:
-            case CORM_DATETIME:
-                if (!bw_u64(&bw, (uint64_t)v->v.i)) {
-                    corm_free(bw.buf);
-                    return false;
-                }
-                break;
-            case CORM_FLOAT:
-            case CORM_DOUBLE: {
-                uint64_t raw = 0;
-                memcpy(&raw, &v->v.f, sizeof(raw));
-                if (!bw_u64(&bw, raw)) {
-                    corm_free(bw.buf);
-                    return false;
-                }
-                break;
-            }
-            case CORM_BOOL:
-                if (!bw_u8(&bw, v->v.b ? 1 : 0)) {
-                    corm_free(bw.buf);
-                    return false;
-                }
-                break;
-            case CORM_BLOB: {
-                if (v->v.blob.data && v->v.blob.len > UINT32_MAX) {
-                    corm_free(bw.buf);
-                    return false;
-                }
-                uint32_t blen = v->v.blob.data ? (uint32_t)v->v.blob.len : 0;
-                if (!bw_u32(&bw, blen) || !bw_bytes(&bw, v->v.blob.data, blen)) {
-                    corm_free(bw.buf);
-                    return false;
-                }
-                break;
-            }
-            default: {
-                const char* s = v->v.s ? v->v.s : "";
-                size_t      slen_sz = strlen(s);
-                if (slen_sz > UINT32_MAX) {
-                    corm_free(bw.buf);
-                    return false;
-                }
-                uint32_t slen = (uint32_t)slen_sz;
-                if (!bw_u32(&bw, slen) || !bw_bytes(&bw, s, slen)) {
-                    corm_free(bw.buf);
-                    return false;
-                }
-                break;
-            }
+            if (!encode_result_cell(&bw, &res->rows[r][c])) {
+                goto fail;
             }
         }
     }
@@ -581,6 +576,10 @@ corm_cache_result_encode(const corm_result_t* res, uint8_t** out_buf, size_t* ou
     *out_buf = bw.buf;
     *out_len = bw.len;
     return true;
+
+fail:
+    corm_free(bw.buf);
+    return false;
 }
 
 /* Deserialize and bounds-validate a binary cached result payload into a new `corm_result_t`. */

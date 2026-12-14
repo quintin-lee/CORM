@@ -2,6 +2,17 @@
 
 All notable changes to CORM will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **pool**: add `corm_pool_acquire_timeout()` for per-call acquire timeouts (negative = pool default, 0 = block indefinitely)
+- **pool**: add `corm_pool_set_on_open()` hook invoked after the pool dials a new connection (idle reuse never re-invokes it; runs outside the pool lock so blocking dialect setup such as PRAGMA/SET is safe; NULL clears)
+- **pool**: default writable file-based SQLite pools to single-writer (`max_open_conns=1`, `max_idle_conns=1`) via `corm_config_t.sqlite_single_writer` (`CORM_SQLITE_SINGLE_WRITER_DEFAULT`/`ON` by default; `CORM_SQLITE_SINGLE_WRITER_OFF` opts out; read-only `mode=ro`/`immutable=1` URIs and shared-cache in-memory URIs are not clamped)
+- **docs**: expand `docs/THREAD_SAFETY.md` with a complete thread-safety, ownership, cross-thread pointer, and deterministic LIFO teardown matrix
+
+### Changed
+- **core/async**: make `corm_close()` / `corm_close_ptr()` deterministically cancel & interrupt incomplete in-flight async futures (`CORM_ERR_ABORTED`), join all async worker pthreads, and drain `async_inflight` to 0 before returning; `corm_future_free()` is now safe before, concurrently with, or after `corm_close()` without double-joining or touching closed connections
+
 ## [1.0.2] - 2026-12-14
 
 ### Added

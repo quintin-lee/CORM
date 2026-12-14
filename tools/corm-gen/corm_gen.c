@@ -105,7 +105,12 @@ read_table_columns_from_db(sqlite3* db, tbl_t* tables, int idx)
     int rc;
     while ((rc = sqlite3_step(cs)) == SQLITE_ROW) {
         if (tbl->col_count >= SQLITE_MAX_COLUMNS) {
-            break;
+            char tname[SQLITE_MAX_NAME];
+            snprintf(tname, sizeof(tname), "%s", tbl->name);
+            sqlite3_finalize(cs);
+            free(tables);
+            sqlite3_close(db);
+            die_fmt("table %s exceeds the %d-column cap", tname, SQLITE_MAX_COLUMNS);
         }
         col_t* c = &tbl->cols[tbl->col_count];
         memset(c, 0, sizeof(*c));

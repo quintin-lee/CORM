@@ -889,6 +889,14 @@ test_mock_oracle_tx_migrate_and_migrator(void)
     assert(g_ora.applied_count == 0);
     corm_migrator_free(migr);
 
+    /* Custom migration tracking table name on Oracle is quoted */
+    mock_ora_reset();
+    corm_migrator_t* custom_migr = NULL;
+    assert(corm_migrator_create_with_table(db, "schema_migrations", &custom_migr) == CORM_OK);
+    assert(strcmp(corm_migrator_table_name(custom_migr), "schema_migrations") == 0);
+    assert(mock_ora_any_sql_contains("CREATE TABLE \"schema_migrations\""));
+    corm_migrator_free(custom_migr);
+
     /* Batch insert inside transaction */
     mock_ora_reset();
     ora_user_t rows[3] = {

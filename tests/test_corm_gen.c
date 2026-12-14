@@ -76,6 +76,15 @@ static int failures = 0;
 static int g_sql_seq = 0;
 
 static int
+run_gen_file(const char* sql_path, const char* out_dir)
+{
+    char cmd[2048];
+    snprintf(
+        cmd, sizeof(cmd), "%s --sql %s --output %s 2>/dev/null", gen_path(), sql_path, out_dir);
+    return system(cmd);
+}
+
+static int
 run_gen(const char* sql, const char* out_dir, const char* prefix)
 {
     char path[512];
@@ -690,6 +699,82 @@ main(void)
             remove(dbp);
             system(rmcmd3);
         }
+        printf("PASS\n");
+    }
+
+    TEST("[SEC-80] reject tables exceeding the 64-column cap (db and SQL paths)");
+    {
+        /* A real SQLite table may have up to 2000 columns; the tool's own
+         * cols[64] array must fail closed instead of silently truncating,
+         * otherwise the generated model drops columns (INSERTs omit them). */
+        if (system("python3 -c \"import sqlite3\" 2>/dev/null") == 0) {
+            char dbp[256], outd[128], dbcmd[2048], rmcmd[160];
+            snprintf(dbp, sizeof(dbp), "/tmp/cg_sec80_%ld.db", (long)getpid());
+            snprintf(outd, sizeof(outd), "/tmp/cg_sec80_%ld", (long)getpid());
+            snprintf(rmcmd, sizeof(rmcmd), "rm -rf %s %s", outd, dbp);
+            remove(dbp);
+            system(rmcmd);
+            char pycmd[2048];
+            snprintf(
+                pycmd,
+                sizeof(pycmd),
+                "python3 -c \"import sqlite3; c=sqlite3.connect('%s'); "
+                "c.execute('CREATE TABLE wide_t (id INTEGER PRIMARY KEY, ' + ', '.join('c' + "
+                "str(i).zfill(2) + ' TEXT' for i in range(70)) + ')'); c.commit(); c.close()\"",
+                dbp);
+            ASSERT(system(pycmd) == 0, "failed creating wide-column db");
+            snprintf(
+                dbcmd, sizeof(dbcmd), "%s --db %s --output %s 2>/dev/null", gen_path(), dbp, outd);
+            ASSERT(system(dbcmd) != 0, "--db path silently truncated 70-column table");
+            system(rmcmd);
+        }
+
+        /* SQL DDL path: 65 columns must also fail closed (not 64 fields). */
+        char sqlp[256], sql_out[128], rmcmd2[160];
+        snprintf(sqlp, sizeof(sqlp), "/tmp/cg_sec80_%ld.sql", (long)getpid());
+        snprintf(sql_out, sizeof(sql_out), "/tmp/cg_sec80_sql_%ld", (long)getpid());
+        snprintf(rmcmd2, sizeof(rmcmd2), "rm -rf %s %s", sql_out, sqlp);
+        FILE* sf = fopen(sqlp, "w");
+        if (sf) {
+            fputs("CREATE TABLE sqlwide (id INTEGER PRIMARY KEY, ", sf);
+            for (int i = 0; i < 65; i++) {
+                fprintf(sf, "%sc%02d TEXT", i ? ", " : "", i);
+            }
+            fputs(");\n", sf);
+            fclose(sf);
+        }
+        ASSERT(run_gen_file(sqlp, sql_out) != 0, "SQL path silently truncated 65-column table");
+        system(rmcmd2);
+        printf("PASS\n");
+    }
+
+    TEST("[SEC-81] emitted output files are write-checked (no silent truncation)");
+    {
+        /* Writes must be verified: with SIGXFSZ trapped and ulimit -f 0 (any write >0 bytes fails),
+         * stdio write failures are silent — the tool must still exit
+         * non-zero instead of reporting success over truncated files. */
+        char sqlp[256], outd[128], rmcmd3[160], cmd[4096];
+        snprintf(sqlp, sizeof(sqlp), "/tmp/cg_sec81_%ld.sql", (long)getpid());
+        snprintf(outd, sizeof(outd), "/tmp/cg_sec81_%ld", (long)getpid());
+        snprintf(rmcmd3, sizeof(rmcmd3), "rm -rf %s %s", outd, sqlp);
+        FILE* sf = fopen(sqlp, "w");
+        if (sf) {
+            /* Padding comments make the emitted file exceed the 512-byte cap. */
+            for (int i = 0; i < 40; i++) {
+                fprintf(sf, "-- padding comment line %d ----------------------------------\n", i);
+            }
+            fputs("CREATE TABLE sec81_t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n", sf);
+            fclose(sf);
+        }
+        snprintf(cmd,
+                 sizeof(cmd),
+                 "bash -c 'trap \"\" XFSZ; ulimit -f 0; \"%s\" --sql %s --output %s "
+                 "2>/dev/null; exit $?'",
+                 gen_path(),
+                 sqlp,
+                 outd);
+        ASSERT(system(cmd) != 0, "write failure produced exit 0 with truncated files");
+        system(rmcmd3);
         printf("PASS\n");
     }
 

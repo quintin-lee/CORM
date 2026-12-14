@@ -295,7 +295,10 @@ preload_fetch_chunks(corm_t*                db,
                     break;
                 }
             }
-            if (chunks[c]->column_count != chunks[0]->column_count) {
+            if (!chunks[0] || chunks[c]->column_count != chunks[0]->column_count) {
+                /* chunks[0] may legitimately be NULL on a success path
+                 * (see preload_execute_single's own guard); a schema check
+                 * against it is then meaningless — fail closed instead. */
                 return CORM_ERR_GENERIC;
             }
         }
@@ -443,7 +446,8 @@ preload_fetch_chunks_scoped(corm_t*             db,
                     break;
                 }
             }
-            if (chunks[c]->column_count != chunks[0]->column_count) {
+            if (!chunks[0] || chunks[c]->column_count != chunks[0]->column_count) {
+                /* Same NULL-chunks[0] contract as preload_fetch_chunks above. */
                 return CORM_ERR_GENERIC;
             }
         }

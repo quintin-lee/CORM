@@ -3,6 +3,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include "corm/corm.h"
+#include "internal/corm_internal.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -440,6 +441,118 @@ mysql_pool_worker(void* arg)
         }
     }
     return NULL;
+}
+
+static int
+test_mysql_query_path_last_insert_id(void)
+{
+    corm_t* db = NULL;
+    char    dsn_buf[256];
+    build_mysql_dsn(dsn_buf, sizeof(dsn_buf));
+
+    corm_err_t err = corm_open(dsn_buf, &db);
+    if (err != CORM_OK || !db) {
+        fprintf(stderr, "MySQL open failed: %s\n", corm_err_string(err));
+        return 0;
+    }
+
+    if (corm_exec(db,
+                  "CREATE TABLE IF NOT EXISTS test_qpath(id INT AUTO_INCREMENT PRIMARY KEY, "
+                  "name VARCHAR(64))") != CORM_OK) {
+        fprintf(stderr, "MySQL CREATE test_qpath failed\n");
+        corm_close(db);
+        return 0;
+    }
+    if (corm_exec(db, "DELETE FROM test_qpath") != CORM_OK) {
+        fprintf(stderr, "MySQL DELETE test_qpath failed\n");
+        corm_close(db);
+        return 0;
+    }
+
+    int64_t before_id = 0;
+    int     before_affected = -1;
+    if (db->backend_real->exec2(db,
+                                "INSERT INTO test_qpath(name) VALUES ('pre')",
+                                NULL,
+                                0,
+                                &before_id,
+                                &before_affected) != CORM_OK ||
+        before_id <= 0 || before_affected != 1) {
+        fprintf(stderr, "MySQL exec2 INSERT baseline failed\n");
+        corm_close(db);
+        return 0;
+    }
+
+    /* The defect (review Major M1): the non-parameterized query path
+     * (corm_raw of an INSERT) never refreshed last_insert_id/rows_affected,
+     * so these accessors keep returning the previous exec's stale values. */
+    corm_result_t* res = NULL;
+    err = corm_raw(db, "INSERT INTO test_qpath(name) VALUES ('qpath')", &res);
+    if (err != CORM_OK) {
+        fprintf(stderr, "MySQL corm_raw INSERT failed: %s\n", corm_err_string(err));
+        corm_result_release(res);
+        corm_close(db);
+        return 0;
+    }
+    corm_result_release(res);
+
+    if (db->backend->last_insert_id(db) <= before_id) {
+        fprintf(stderr,
+                "MySQL query path last_insert_id stale after corm_raw INSERT: got %lld, want "
+                "> %lld\n",
+                (long long)db->backend->last_insert_id(db),
+                (long long)before_id);
+        corm_close(db);
+        return 0;
+    }
+    if (db->backend->rows_affected(db) != 1) {
+        fprintf(stderr,
+                "MySQL query path rows_affected stale after corm_raw INSERT: got %d, want 1\n",
+                db->backend->rows_affected(db));
+        corm_close(db);
+        return 0;
+    }
+
+    /* Parameterized path (corm_raw_params INSERT → mysql_stmt_query): the
+     * field_count == 0 early-return branch has the same gap. */
+    corm_value_t   pm = {.type = CORM_STRING, .is_null = false, .v.s = "qpath_param"};
+    corm_result_t* res2 = NULL;
+    err = corm_raw_params(db, "INSERT INTO test_qpath(name) VALUES (?)", &pm, 1, &res2);
+    if (err != CORM_OK) {
+        fprintf(stderr, "MySQL corm_raw_params INSERT failed: %s\n", corm_err_string(err));
+        corm_result_release(res2);
+        corm_close(db);
+        return 0;
+    }
+    corm_result_release(res2);
+
+    if (db->backend->last_insert_id(db) <= before_id + 1) {
+        fprintf(stderr,
+                "MySQL query path last_insert_id stale after corm_raw_params INSERT: got %lld, "
+                "want > %lld\n",
+                (long long)db->backend->last_insert_id(db),
+                (long long)(before_id + 1));
+        corm_close(db);
+        return 0;
+    }
+    if (db->backend->rows_affected(db) != 1) {
+        fprintf(stderr,
+                "MySQL query path rows_affected stale after corm_raw_params INSERT: got %d, "
+                "want 1\n",
+                db->backend->rows_affected(db));
+        corm_close(db);
+        return 0;
+    }
+
+    printf("MySQL query path last_insert_id/rows_affected refreshed correctly\n");
+
+    if (corm_exec(db, "DROP TABLE test_qpath") != CORM_OK) {
+        fprintf(stderr, "MySQL DROP test_qpath failed\n");
+        corm_close(db);
+        return 0;
+    }
+    corm_close(db);
+    return 1;
 }
 
 static int
@@ -973,6 +1086,9 @@ main(void)
 
     total++;
     passed += test_mysql_simple_query();
+
+    total++;
+    passed += test_mysql_query_path_last_insert_id();
 
     total++;
     passed += test_mysql_pool_concurrency_and_observability();

@@ -109,9 +109,13 @@ struct corm {
     int      tx_poisoned;           /**< Rollback failed; pool must discard on release */
     int      has_pending_isolation; /**< Deferred SET TRANSACTION ISOLATION LEVEL for next BEGIN */
     corm_isolation_level_t pending_isolation;
+
+    /* ── Async future tracking & deterministic shutdown ── */
+    pthread_mutex_t async_lock; /**< Non-recursive: guards async_head, async_inflight, closing */
+    pthread_cond_t  async_cond; /**< Signaled when async_inflight drops to 0 */
+    struct corm_future* async_head; /**< Doubly-linked list of tracked futures on this handle */
     int async_inflight; /**< Futures running on this handle; tx/async overlap is refused */
-    int closing;        /**< Set by corm_close under backend_lock: refuses new submits so
-                      check-then-teardown cannot race a concurrent submit */
+    int closing;        /**< Set by corm_close under async_lock: refuses new submits */
 
     /* ── Attached query cache (non-owning) ── */
     uint8_t             dsn_hash[32];
@@ -124,6 +128,23 @@ struct corm {
 };
 
 #include "corm_error_internal.h"
+
+corm_err_t corm_async_db_init(corm_t* db);
+void       corm_async_db_destroy(corm_t* db);
+corm_err_t corm_async_begin_close(corm_t* db);
+int        corm_async_inflight_count(corm_t* db);
+
+/* Locked backend vtable wrappers (src/core/corm_backend_locks.c). */
+void corm_init_locked_backend_ops(corm_t* db);
+
+/* DSN scheme routing (src/core/corm_dsn.c). */
+corm_err_t  corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_body);
+corm_err_t  corm_dsn_parse_ex(const char*          dsn,
+                              corm_backend_type_t* out_type,
+                              const char**         out_body,
+                              char*                why,
+                              size_t               why_sz);
+const char* corm_backend_type_name(corm_backend_type_t type);
 
 bool corm_is_valid_order_clause(const char* s);
 bool corm_is_valid_returning_clause(const char* s);
@@ -138,6 +159,11 @@ bool corm_is_valid_default_value(const char* val);
  * parentheses, comparison operators, commas, dots. Rejects semicolons,
  * comments, and DDL/DML keywords (SELECT/INSERT/UPDATE/DELETE/DROP/etc.). */
 bool corm_is_valid_join_clause(const char* s);
+
+/* Validate a SELECT column list. Allows bare/qualified identifiers, "*",
+ * commas, dots, parentheses and aggregate-style tokens (e.g. COUNT(*)).
+ * Rejects semicolons, comments, quotes, and DDL/DML keywords. */
+bool corm_is_valid_select_clause(const char* s);
 
 /* Validate a raw GROUP BY clause. Allows identifiers, commas, ASC/DESC,
  * NULLS FIRST/LAST. Rejects dangerous characters and keywords. */

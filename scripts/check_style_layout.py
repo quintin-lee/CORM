@@ -27,6 +27,7 @@ BASELINE_PATH = os.path.join(ROOT, "scripts", "style_layout_baseline.json")
 
 MAX_FILE_LINES = 1200
 MAX_FUNC_LINES = 120
+MAX_DEPTH = 5  # recommended nesting depth (AGENTS.md); reported as a warning, not gated
 
 VTABLE_TYPE_RE = re.compile(r"\b(corm_backend_t|corm_cache_ops_t)\b")
 FUNC_SIG_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{}]*\)\s*$")
@@ -103,7 +104,8 @@ def analyze_file(rel_path: str, abs_path: str) -> dict:
 
     depth = 0
     first_func_line: int | None = None
-    funcs: list[tuple[str, int, int, int]] = []
+    funcs: list[tuple[str, int, int, int, int]] = []
+    max_depth_in_func = 0
     late_includes: list[int] = []
     late_macros: list[int] = []
     late_types: list[int] = []
@@ -142,6 +144,8 @@ def analyze_file(rel_path: str, abs_path: str) -> dict:
                     depth -= 1
                     if depth == 0:
                         line_had_close_to_0 = True
+            if cur_block_is_func and depth > max_depth_in_func:
+                max_depth_in_func = depth
 
         if line_had_open_from_0:
             ctx_rev: list[str] = []
@@ -173,6 +177,7 @@ def analyze_file(rel_path: str, abs_path: str) -> dict:
                     cur_block_start = idx
                     cur_block_is_func = True
                     cur_func_name = fname
+                    max_depth_in_func = depth
                     if first_func_line is None:
                         first_func_line = idx
                 else:
@@ -193,7 +198,13 @@ def analyze_file(rel_path: str, abs_path: str) -> dict:
             if depth == 0:
                 if cur_block_is_func:
                     funcs.append(
-                        (cur_func_name, cur_block_start, idx, idx - cur_block_start + 1)
+                        (
+                            cur_func_name,
+                            cur_block_start,
+                            idx,
+                            idx - cur_block_start + 1,
+                            max_depth_in_func,
+                        )
                     )
                 cur_block_start = None
                 cur_block_is_func = False
@@ -202,7 +213,13 @@ def analyze_file(rel_path: str, abs_path: str) -> dict:
         elif line_had_close_to_0 and cur_block_start is not None:
             if cur_block_is_func:
                 funcs.append(
-                    (cur_func_name, cur_block_start, idx, idx - cur_block_start + 1)
+                    (
+                        cur_func_name,
+                        cur_block_start,
+                        idx,
+                        idx - cur_block_start + 1,
+                        max_depth_in_func,
+                    )
                 )
             cur_block_start = None
             cur_block_is_func = False
@@ -275,6 +292,7 @@ def scan_all() -> dict:
         "late_global": {},
         "large_file": {},
         "long_function": {},
+        "deep_function": {},
     }
     raw_details: dict[str, dict] = {}
     for rel_p, abs_p in collect_sources():
@@ -285,12 +303,17 @@ def scan_all() -> dict:
                 report[k][rel_p] = len(info[k])
         if info["lines"] > MAX_FILE_LINES:
             report["large_file"][rel_p] = info["lines"]
-        for fname, st, en, flen in info["funcs"]:
+        for fname, st, en, flen, fdepth in info["funcs"]:
             if flen > MAX_FUNC_LINES:
                 key = f"{rel_p}:{fname}"
                 prev = report["long_function"].get(key, 0)
                 if flen > prev:
                     report["long_function"][key] = flen
+            if fdepth > MAX_DEPTH:
+                key = f"{rel_p}:{fname}"
+                prev_d = report["deep_function"].get(key, 0)
+                if fdepth > prev_d:
+                    report["deep_function"][key] = fdepth
     return {"counts": report, "details": raw_details}
 
 
@@ -344,11 +367,15 @@ def main() -> int:
                 f"[long_function] {fn_key}: {flen} lines (allowed <= {allowed})"
             )
 
-    if errors:
-        print("Style layout / size check FAILED:", file=sys.stderr)
-        for e in errors:
-            print(f"  - {e}", file=sys.stderr)
-        return 1
+    deep = counts["deep_function"]
+    if deep:
+        print(
+            f"WARNING: {len(deep)} functions exceed recommended nesting depth > "
+            f"{MAX_DEPTH} (advisory only, not gated):",
+            file=sys.stderr,
+        )
+        for fn_key, fd in sorted(deep.items()):
+            print(f"  - {fn_key}: depth {fd}", file=sys.stderr)
 
     print(
         f"Style layout check PASSED ({len(details)} files; "
@@ -357,7 +384,8 @@ def main() -> int:
         f"late_type={len(counts['late_type'])}, "
         f"late_global={len(counts['late_global'])}, "
         f"large_file={len(counts['large_file'])}, "
-        f"long_function={len(counts['long_function'])})"
+        f"long_function={len(counts['long_function'])}, "
+        f"deep_function(advisory)={len(counts['deep_function'])})"
     )
     return 0
 

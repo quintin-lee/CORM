@@ -42,14 +42,34 @@ CORM_API corm_err_t corm_open_with_config(const char*          dsn,
                                           const corm_config_t* config,
                                           corm_t**             out);
 
-/** Close a database connection and free all resources.
- *  The handle becomes invalid after this call: call it exactly once.
- *  Concurrent or repeated calls on the same non-NULL handle are undefined
- *  behavior. Use corm_close_ptr() when the pointer may be closed twice. */
+/** Close a database connection deterministically and free all resources.
+ *
+ *  Deterministic shutdown contract:
+ *  - Sets the closing barrier under the async lock so concurrent
+ *    corm_query_async() submissions fail immediately with CORM_ERR_BUSY.
+ *  - Refuses with CORM_ERR_BUSY (leaving the handle valid) if a transaction
+ *    is still open (tx_depth > 0); commit or roll back first.
+ *  - Cancels every incomplete in-flight corm_future_t associated with @p db
+ *    (marking them cancelled and calling backend->interrupt() when supported
+ *    so incomplete futures deterministically finish with CORM_ERR_ABORTED),
+ *    joins every async worker pthread, drains async_inflight to 0, and frees
+ *    internal query copies before closing the backend and freeing @p db.
+ *  - Callers still holding a corm_future_t* handle may safely inspect its
+ *    completed status/error/result and call corm_future_free() after
+ *    corm_close() returns (corm_future_free() will not touch the closed db
+ *    or double-join the worker thread).
+ *  - CORM registers no atexit() or global destructor teardown hooks; embedders
+ *    should invoke corm_close() / corm_close_ptr() explicitly in LIFO order.
+ *
+ *  The handle becomes invalid once this call returns CORM_OK: call it
+ *  exactly once. Concurrent or repeated calls on the same non-NULL handle
+ *  are undefined behavior. Use corm_close_ptr() when the pointer may be
+ *  closed twice. */
 CORM_API corm_err_t corm_close(corm_t* db);
 
 /** Close a database connection and set @p dbp to NULL on success.
- *  Passing NULL or a pointer to NULL is a safe no-op. */
+ *  Passing NULL or a pointer to NULL is a safe no-op.
+ *  Inherits the deterministic async-worker join/drain guarantees of corm_close(). */
 CORM_API corm_err_t corm_close_ptr(corm_t** dbp);
 
 /** Ping the database to verify connectivity. */
@@ -342,13 +362,16 @@ corm_check_abi(const corm_t* db)
 }
 
 #if defined(__GNUC__) || defined(__clang__)
-/** RAII scope guard cleanup function for corm_t pointers (corm_close_ptr). */
+/** Lexical-scope RAII cleanup helper for local corm_t* variables (NOT atexit).
+ *  Ignores the corm_err_t returned by corm_close_ptr(). Library/server
+ *  integrators managing long-lived connections should call corm_close() or
+ *  corm_close_ptr() explicitly in deterministic LIFO teardown instead. */
 static inline void
 corm_auto_db_cleanup(corm_t** dbp)
 {
     (void)corm_close_ptr(dbp);
 }
-/** Automatic RAII cleanup macro for database connection pointers. */
+/** Automatic lexical-scope RAII cleanup macro for local corm_t* pointers. */
 #define CORM_AUTO_DB corm_t* __attribute__((cleanup(corm_auto_db_cleanup)))
 #endif
 
