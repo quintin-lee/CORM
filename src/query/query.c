@@ -382,6 +382,12 @@ corm_query_select(corm_query_t* q, const char* columns)
         query_set_err(q, CORM_ERR_NULL);
         return q;
     }
+    /* SELECT column lists reach raw SQL text; reject anything that is not a
+     * column list (extra clauses, comments, semicolons, injected DDL). */
+    if (!corm_is_valid_select_clause(columns)) {
+        query_set_err(q, CORM_ERR_TYPE);
+        return q;
+    }
     corm_strbuf_clear(&q->select_cols);
     query_append_str(q, &q->select_cols, columns);
     query_parse_select_fields(q, columns);

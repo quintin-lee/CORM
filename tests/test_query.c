@@ -969,6 +969,75 @@ test_find_in_batches(void)
     PASS();
 }
 
+static void
+test_select_clause_validation(void)
+{
+    TEST("corm_query_select rejects non-column-list clauses (fail-closed)");
+    corm_t* db;
+    corm_open("sqlite3://:memory:", &db);
+    corm_register_model(db, &test_user_model);
+    corm_model_t* models[] = {&test_user_model};
+    corm_auto_migrate(db, models, 1);
+
+    typedef struct {
+        int  id;
+        char name[256];
+        int  age;
+    } TestUser;
+    TestUser users[3] = {
+        {.name = "User1", .age = 20},
+        {.name = "User2", .age = 25},
+        {.name = "User3", .age = 30},
+    };
+    for (int i = 0; i < 3; i++) {
+        corm_create_one(db, &test_user_model, &users[i], NULL);
+    }
+
+    /* Valid column lists (identifiers, qualified, star, aggregates) still accepted */
+    static const char* valid[] = {
+        "id",
+        "id, name",
+        "*",
+        "test_users.id",
+        "COUNT(*)",
+        "id,name  ",
+        "sq_emps.name",
+        "1",
+    };
+    for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++) {
+        corm_query_t* q = corm_query_new(db, &test_user_model);
+        corm_query_select(q, valid[i]);
+        assert(corm_query_error(q) == CORM_OK);
+        corm_query_free(q);
+    }
+
+    /* Injection / DDL payloads rejected fail-closed */
+    static const char* bad[] = {
+        "1; DELETE FROM test_users; --",
+        "name FROM test_users",
+        "name\" FROM x",
+        "name -- comment",
+        "id, name); DROP TABLE test_users",
+        "1 UNION ALL SELECT 1",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        corm_query_t* q = corm_query_new(db, &test_user_model);
+        corm_query_select(q, bad[i]);
+        assert(corm_query_error(q) == CORM_ERR_TYPE);
+        corm_query_free(q);
+    }
+
+    /* Table intact after rejected clauses */
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    int64_t       count = 0;
+    assert(corm_query_count(q, &count) == CORM_OK);
+    assert(count == 3);
+    corm_query_free(q);
+
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -995,6 +1064,7 @@ main(void)
     test_row_level_locking();
     test_table_override_and_scopes();
     test_find_in_batches();
+    test_select_clause_validation();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

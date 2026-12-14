@@ -662,3 +662,9 @@ corm_is_valid_set_expr(const char* s)
 {
     return validate_clause_tokens(s, true);
 }
+
+bool
+corm_is_valid_select_clause(const char* s)
+{
+    return validate_clause_tokens(s, true);
+}

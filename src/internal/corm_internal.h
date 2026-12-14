@@ -139,6 +139,11 @@ bool corm_is_valid_default_value(const char* val);
  * comments, and DDL/DML keywords (SELECT/INSERT/UPDATE/DELETE/DROP/etc.). */
 bool corm_is_valid_join_clause(const char* s);
 
+/* Validate a SELECT column list. Allows bare/qualified identifiers, "*",
+ * commas, dots, parentheses and aggregate-style tokens (e.g. COUNT(*)).
+ * Rejects semicolons, comments, quotes, and DDL/DML keywords. */
+bool corm_is_valid_select_clause(const char* s);
+
 /* Validate a raw GROUP BY clause. Allows identifiers, commas, ASC/DESC,
  * NULLS FIRST/LAST. Rejects dangerous characters and keywords. */
 bool corm_is_valid_group_clause(const char* s);
