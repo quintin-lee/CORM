@@ -86,6 +86,14 @@ CORM_API corm_err_t corm_transaction(corm_t* db, corm_tx_fn fn, void* arg);
 /** ROLLBACK the current transaction. */
 CORM_API corm_err_t corm_rollback(corm_t* db);
 
+/** Return true if a transaction is currently active on @p db (tx_depth > 0).
+ *  Returns false if @p db is NULL or no transaction is active. */
+CORM_API bool corm_in_transaction(const corm_t* db);
+
+/** Return the current transaction nesting depth on @p db (0 = no active tx).
+ *  Returns 0 if @p db is NULL. */
+CORM_API int corm_tx_depth(const corm_t* db);
+
 /** Set transaction isolation level before BEGIN.
  *  Emits "SET TRANSACTION ISOLATION LEVEL ..." then returns CORM_OK.
  *  Only takes effect on the next transaction. */

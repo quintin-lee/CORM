@@ -926,6 +926,54 @@ test_optimistic_lock(void)
     PASS();
 }
 
+/* ── Transaction state query (corm_in_transaction / corm_tx_depth) ── */
+static void
+test_in_transaction_and_depth(void)
+{
+    TEST("corm_in_transaction and corm_tx_depth track plain and nested tx");
+    assert(corm_in_transaction(NULL) == false);
+    assert(corm_tx_depth(NULL) == 0);
+
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_in_transaction(db) == false);
+    assert(corm_tx_depth(db) == 0);
+
+    assert(corm_begin(db) == CORM_OK);
+    assert(corm_in_transaction(db) == true);
+    assert(corm_tx_depth(db) == 1);
+    assert(corm_commit(db) == CORM_OK);
+    assert(corm_in_transaction(db) == false);
+    assert(corm_tx_depth(db) == 0);
+
+    assert(corm_begin(db) == CORM_OK);
+    assert(corm_in_transaction(db) == true);
+    assert(corm_rollback(db) == CORM_OK);
+    assert(corm_in_transaction(db) == false);
+
+    corm_tx_t *tx1 = NULL, *tx2 = NULL;
+    assert(corm_tx_begin(db, &tx1) == CORM_OK);
+    assert(corm_in_transaction(db) == true);
+    assert(corm_tx_depth(db) == 1);
+
+    assert(corm_tx_begin(db, &tx2) == CORM_OK);
+    assert(corm_in_transaction(db) == true);
+    assert(corm_tx_depth(db) == 2);
+
+    assert(corm_tx_rollback(tx2) == CORM_OK);
+    corm_tx_free(tx2);
+    assert(corm_in_transaction(db) == true);
+    assert(corm_tx_depth(db) == 1);
+
+    assert(corm_tx_commit(tx1) == CORM_OK);
+    corm_tx_free(tx1);
+    assert(corm_in_transaction(db) == false);
+    assert(corm_tx_depth(db) == 0);
+
+    corm_close(db);
+    PASS();
+}
+
 /* ── Result column lookup by name (corm_result_col_index) ── */
 static void
 test_result_col_index(void)
@@ -1129,6 +1177,7 @@ main(void)
     test_open_stub_backend_reports_nobackend();
     test_backend_interrupt_capability();
     test_optimistic_lock();
+    test_in_transaction_and_depth();
     test_result_col_index();
     test_raw_placeholder_rewriting();
 

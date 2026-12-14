@@ -755,3 +755,21 @@ corm_tx_free(corm_tx_t* tx)
     }
     corm_free(tx);
 }
+
+bool
+corm_in_transaction(const corm_t* db)
+{
+    return corm_tx_depth(db) > 0;
+}
+
+int
+corm_tx_depth(const corm_t* db)
+{
+    if (!db) {
+        return 0;
+    }
+    pthread_mutex_lock((pthread_mutex_t*)&db->backend_lock);
+    int depth = db->tx_depth;
+    pthread_mutex_unlock((pthread_mutex_t*)&db->backend_lock);
+    return depth > 0 ? depth : 0;
+}
