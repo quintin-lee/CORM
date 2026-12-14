@@ -15,7 +15,8 @@ test_connection_pool(void)
                          .max_idle_conns = 2,
                          .timeout_ms = 5000};
     corm_pool_t*  pool = NULL;
-    corm_err_t    err = corm_pool_create("sqlite3://:memory:", &cfg, &pool);
+    corm_err_t    err = corm_pool_create(
+        "sqlite3://file:corm_test_pool_basic?mode=memory&cache=shared", &cfg, &pool);
     assert(err == CORM_OK);
 
     corm_t *db1 = NULL, *db2 = NULL;
@@ -60,7 +61,9 @@ test_pool_idle_limit(void)
                          .conn_max_lifetime_ms = 0,
                          .timeout_ms = 5000};
     corm_pool_t*  pool = NULL;
-    assert(corm_pool_create("sqlite3://:memory:", &cfg, &pool) == CORM_OK);
+    assert(corm_pool_create("sqlite3://file:corm_test_pool_idle?mode=memory&cache=shared",
+                            &cfg,
+                            &pool) == CORM_OK);
 
     corm_t* dbs[5];
     for (int i = 0; i < 5; i++) {
@@ -149,7 +152,8 @@ test_pool_stats(void)
                          .max_idle_conns = 2,
                          .timeout_ms = 5000};
     corm_pool_t*  pool = NULL;
-    corm_err_t    err = corm_pool_create("sqlite3://:memory:", &cfg, &pool);
+    corm_err_t    err = corm_pool_create(
+        "sqlite3://file:corm_test_pool_stats?mode=memory&cache=shared", &cfg, &pool);
     assert(err == CORM_OK);
 
     /* Initially all zeros */
@@ -503,7 +507,9 @@ test_prod20_pool_monotonic_waiters_tail_evict_and_long_dsn(void)
     cfg2.max_open_conns = 4;
     cfg2.max_idle_conns = 4;
     cfg2.idle_timeout_ms = 60;
-    assert(corm_pool_create("sqlite3://:memory:", &cfg2, &pool) == CORM_OK);
+    assert(corm_pool_create("sqlite3://file:corm_test_pool_evict?mode=memory&cache=shared",
+                            &cfg2,
+                            &pool) == CORM_OK);
 
     corm_t *a = NULL, *b = NULL;
     assert(corm_pool_acquire(pool, &a) == CORM_OK);
@@ -745,6 +751,116 @@ test_pool_try_acquire(void)
     printf("test_pool_try_acquire PASSED\n");
 }
 
+static corm_err_t
+with_conn_create_cb(corm_t* db, void* ctx)
+{
+    const char* table_sql = (const char*)ctx;
+    return corm_exec(db, table_sql);
+}
+
+static corm_err_t
+with_conn_count_cb(corm_t* db, void* ctx)
+{
+    int64_t*       out = (int64_t*)ctx;
+    corm_result_t* res = NULL;
+    corm_err_t     err = corm_raw(db, "SELECT COUNT(*) FROM wc_items", &res);
+    if (err != CORM_OK) {
+        return err;
+    }
+    *out = corm_result_int(res, 0, 0);
+    corm_result_release(res);
+    return CORM_OK;
+}
+
+static corm_err_t
+with_conn_fail_cb(corm_t* db, void* ctx)
+{
+    (void)db;
+    int* called = (int*)ctx;
+    *called = 1;
+    return CORM_ERR_QUERY;
+}
+
+/* Verify that isolated SQLite in-memory DSNs automatically clamp the pool to
+ * max_open_conns=1, max_idle_conns=1, while cache=shared URIs remain multi-conn. */
+static void
+test_pool_sqlite_memory_protection_and_with_conn(void)
+{
+    const char* isolated_dsns[] = {
+        "sqlite3://:memory:",
+        ":memory:",
+        "sqlite3://file::memory:",
+        "sqlite3://file:corm_iso_mem?mode=memory",
+        "sqlite3://file:corm_iso_mem2?mode=memory&cache=private",
+    };
+
+    for (size_t i = 0; i < sizeof(isolated_dsns) / sizeof(isolated_dsns[0]); i++) {
+        corm_config_t cfg = CORM_DEFAULT_CONFIG;
+        cfg.max_open_conns = 8;
+        cfg.max_idle_conns = 4;
+        cfg.timeout_ms = 50;
+
+        corm_pool_t* pool = NULL;
+        assert(corm_pool_create(isolated_dsns[i], &cfg, &pool) == CORM_OK);
+        assert(pool->config.max_open_conns == 1);
+        assert(pool->config.max_idle_conns == 1);
+
+        /* First acquire succeeds; second must time out (single shared memory conn) */
+        corm_t *db1 = NULL, *db2 = NULL;
+        assert(corm_pool_acquire(pool, &db1) == CORM_OK && db1 != NULL);
+        assert(corm_pool_acquire(pool, &db2) == CORM_ERR_TIMEOUT);
+        assert(corm_pool_release(pool, db1) == CORM_OK);
+        assert(corm_pool_destroy(pool) == CORM_OK);
+    }
+
+    /* Default config (NULL) on :memory: is also clamped and shares schema across borrows */
+    corm_pool_t* mpool = NULL;
+    assert(corm_pool_create("sqlite3://:memory:", NULL, &mpool) == CORM_OK);
+    assert(mpool->config.max_open_conns == 1 && mpool->config.max_idle_conns == 1);
+
+    /* corm_pool_with_conn NULL guards */
+    assert(corm_pool_with_conn(NULL, with_conn_create_cb, NULL) == CORM_ERR_NULL);
+    assert(corm_pool_with_conn(mpool, NULL, NULL) == CORM_ERR_NULL);
+
+    /* Sequential corm_pool_with_conn borrows see the exact same in-memory DB */
+    assert(corm_pool_with_conn(mpool,
+                               with_conn_create_cb,
+                               (void*)"CREATE TABLE wc_items (id INTEGER PRIMARY KEY); "
+                                      "INSERT INTO wc_items VALUES (1), (2), (3);") == CORM_OK);
+    int64_t cnt = 0;
+    assert(corm_pool_with_conn(mpool, with_conn_count_cb, &cnt) == CORM_OK);
+    assert(cnt == 3);
+
+    /* Error path in callback must propagate error AND release connection cleanly */
+    int called = 0;
+    assert(corm_pool_with_conn(mpool, with_conn_fail_cb, &called) == CORM_ERR_QUERY);
+    assert(called == 1);
+
+    corm_pool_stats_t st;
+    corm_pool_get_stats(mpool, &st);
+    assert(st.active == 0 && st.idle == 1 && st.total == 1);
+    assert(corm_pool_destroy(mpool) == CORM_OK);
+
+    /* Shared-cache in-memory URI must NOT be clamped */
+    corm_config_t scfg = CORM_DEFAULT_CONFIG;
+    scfg.max_open_conns = 3;
+    scfg.max_idle_conns = 3;
+    scfg.timeout_ms = 500;
+    corm_pool_t* spool = NULL;
+    assert(corm_pool_create("sqlite3://file:corm_shared_mem_ok?mode=memory&cache=shared",
+                            &scfg,
+                            &spool) == CORM_OK);
+    assert(spool->config.max_open_conns == 3);
+    corm_t *s1 = NULL, *s2 = NULL;
+    assert(corm_pool_acquire(spool, &s1) == CORM_OK);
+    assert(corm_pool_acquire(spool, &s2) == CORM_OK);
+    assert(corm_pool_release(spool, s1) == CORM_OK);
+    assert(corm_pool_release(spool, s2) == CORM_OK);
+    assert(corm_pool_destroy(spool) == CORM_OK);
+
+    printf("test_pool_sqlite_memory_protection_and_with_conn PASSED\n");
+}
+
 int
 main(void)
 {
@@ -764,5 +880,6 @@ main(void)
     test_pool_fair_under_contention();
     test_pool_dead_conn_evict_and_recover();
     test_pool_try_acquire();
+    test_pool_sqlite_memory_protection_and_with_conn();
     return 0;
 }

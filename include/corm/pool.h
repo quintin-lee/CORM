@@ -30,6 +30,11 @@ typedef struct corm_pool_stats {
 
 /** Create a connection pool for the given DSN.
  *
+ *  For isolated SQLite in-memory DSNs (e.g. `:memory:`, `sqlite3://:memory:`,
+ *  or `file:...?mode=memory` without `cache=shared`), the pool automatically
+ *  clamps `max_open_conns = 1` and `max_idle_conns = 1` so multiple borrows
+ *  share the same in-memory database rather than creating isolated copies.
+ *
  * @param dsn      Database DSN (e.g. "sqlite3://:memory:")
  * @param config   Pool configuration pointer (NULL = CORM_DEFAULT_CONFIG)
  * @param out_pool Receives the new pool handle
@@ -72,6 +77,24 @@ CORM_API corm_err_t corm_pool_try_acquire(corm_pool_t* pool, struct corm** out_d
  * @param pool Pool handle
  * @param db   Connection previously acquired via corm_pool_acquire() */
 CORM_API corm_err_t corm_pool_release(corm_pool_t* pool, struct corm* db);
+
+/** Callback function type for corm_pool_with_conn().
+ *
+ * @param db  Borrowed connection (do NOT call corm_close or corm_pool_release)
+ * @param ctx Opaque caller context pointer
+ * @return CORM_OK or an error code propagated back to the caller */
+typedef corm_err_t (*corm_pool_conn_fn)(struct corm* db, void* ctx);
+
+/** Borrow a connection from the pool, invoke @p fn(db, ctx), and always
+ *  release the connection back to the pool before returning.
+ *
+ *  Prevents leaking pooled connections on early-return error paths.
+ *
+ * @param pool Pool handle from corm_pool_create()
+ * @param fn   Callback to execute with the borrowed connection
+ * @param ctx  Opaque context pointer forwarded to @p fn
+ * @return CORM_OK on success, or an error code */
+CORM_API corm_err_t corm_pool_with_conn(corm_pool_t* pool, corm_pool_conn_fn fn, void* ctx);
 
 /** Get a snapshot of pool statistics — all reads are lock-free except
  * `idle` which is read under the pool mutex for consistency.

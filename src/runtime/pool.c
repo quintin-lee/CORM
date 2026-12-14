@@ -340,6 +340,89 @@ pool_untrack_active(corm_pool_t* pool, corm_t* db)
     return true;
 }
 
+/* Detect SQLite in-memory DSNs without shared cache (`:memory:`, `file::memory:`,
+ * or `file:...?mode=memory` without `cache=shared`). Opening >1 connection on
+ * such DSNs would create isolated in-memory databases per connection. */
+static bool
+pool_dsn_is_isolated_sqlite_memory(const char* dsn)
+{
+    corm_backend_type_t bt;
+    const char*         body = NULL;
+    if (corm_dsn_parse(dsn, &bt, &body) != CORM_OK || bt != CORM_BACKEND_SQLITE || !body) {
+        return false;
+    }
+    if (strcmp(body, ":memory:") == 0) {
+        return true;
+    }
+    if (strncmp(body, "file:", 5) != 0) {
+        return false;
+    }
+    const char* path = body + 5;
+    const char* q = strchr(path, '?');
+    const char* frag = strchr(path, '#');
+    const char* path_end = q ? q : (frag ? frag : path + strlen(path));
+    size_t      path_len = (size_t)(path_end - path);
+    bool        is_mem_path = (path_len == 8 && strncmp(path, ":memory:", 8) == 0);
+    bool        has_mode_memory = false;
+    bool        has_cache_shared = false;
+
+    if (q) {
+        const char* p = q + 1;
+        while (*p && *p != '#') {
+            const char* end = p;
+            while (*end && *end != '&' && *end != '#') {
+                end++;
+            }
+            size_t len = (size_t)(end - p);
+            if (len == 11 && strncmp(p, "mode=memory", 11) == 0) {
+                has_mode_memory = true;
+            } else if (len == 12 && strncmp(p, "cache=shared", 12) == 0) {
+                has_cache_shared = true;
+            }
+            p = (*end == '&') ? end + 1 : end;
+        }
+    }
+    return (is_mem_path || has_mode_memory) && !has_cache_shared;
+}
+
+static corm_err_t
+pool_init_condvars(corm_pool_t* pool, bool* cond_init, bool* health_cond_init)
+{
+#if !defined(__APPLE__) && !defined(_WIN32)
+    pthread_condattr_t cattr;
+    if (pthread_condattr_init(&cattr) == 0) {
+        if (pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC) == 0 &&
+            pthread_cond_init(&pool->cond, &cattr) == 0) {
+            if (pthread_cond_init(&pool->health_cond, &cattr) == 0) {
+                pool->cond_monotonic = true;
+                *cond_init = true;
+                *health_cond_init = true;
+            } else {
+                pthread_cond_destroy(&pool->cond);
+                pool->cond_monotonic = false;
+            }
+        } else {
+            pool->cond_monotonic = false;
+        }
+        pthread_condattr_destroy(&cattr);
+    }
+#else
+    pool->cond_monotonic = false;
+#endif
+
+    if (!*cond_init) {
+        if (pthread_cond_init(&pool->cond, NULL) != 0) {
+            return CORM_ERR_NOMEM;
+        }
+        *cond_init = true;
+        if (pthread_cond_init(&pool->health_cond, NULL) != 0) {
+            return CORM_ERR_NOMEM;
+        }
+        *health_cond_init = true;
+    }
+    return CORM_OK;
+}
+
 corm_err_t
 corm_pool_create(const char* dsn, const corm_config_t* config, corm_pool_t** out_pool)
 {
@@ -356,6 +439,10 @@ corm_pool_create(const char* dsn, const corm_config_t* config, corm_pool_t** out
             config->struct_size < sizeof(local_cfg) ? config->struct_size : sizeof(local_cfg);
         memcpy(&local_cfg, config, copy_sz);
         local_cfg.struct_size = sizeof(local_cfg);
+    }
+    if (pool_dsn_is_isolated_sqlite_memory(dsn)) {
+        local_cfg.max_open_conns = 1;
+        local_cfg.max_idle_conns = 1;
     }
 
     corm_pool_t* pool = NULL;
@@ -388,39 +475,9 @@ corm_pool_create(const char* dsn, const corm_config_t* config, corm_pool_t** out
     }
     lock_init = true;
 
-#if !defined(__APPLE__) && !defined(_WIN32)
-    pthread_condattr_t cattr;
-    if (pthread_condattr_init(&cattr) == 0) {
-        if (pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC) == 0 &&
-            pthread_cond_init(&pool->cond, &cattr) == 0) {
-            if (pthread_cond_init(&pool->health_cond, &cattr) == 0) {
-                pool->cond_monotonic = true;
-                cond_init = true;
-                health_cond_init = true;
-            } else {
-                pthread_cond_destroy(&pool->cond);
-                pool->cond_monotonic = false;
-            }
-        } else {
-            pool->cond_monotonic = false;
-        }
-        pthread_condattr_destroy(&cattr);
-    }
-#else
-    pool->cond_monotonic = false;
-#endif
-
-    if (!cond_init) {
-        if (pthread_cond_init(&pool->cond, NULL) != 0) {
-            err = CORM_ERR_NOMEM;
-            goto cleanup;
-        }
-        cond_init = true;
-        if (pthread_cond_init(&pool->health_cond, NULL) != 0) {
-            err = CORM_ERR_NOMEM;
-            goto cleanup;
-        }
-        health_cond_init = true;
+    err = pool_init_condvars(pool, &cond_init, &health_cond_init);
+    if (err != CORM_OK) {
+        goto cleanup;
     }
 
     if (pthread_cond_init(&pool->drain_cond, NULL) != 0) {
@@ -974,4 +1031,20 @@ close_and_unlock:
     corm_close(db);
     pool_close_node_list(stale_list);
     return ret;
+}
+
+corm_err_t
+corm_pool_with_conn(corm_pool_t* pool, corm_pool_conn_fn fn, void* ctx)
+{
+    if (!pool || !fn) {
+        return CORM_ERR_NULL;
+    }
+    corm_t*    db = NULL;
+    corm_err_t err = corm_pool_acquire(pool, &db);
+    if (err != CORM_OK) {
+        return err;
+    }
+    corm_err_t fn_err = fn(db, ctx);
+    corm_err_t rel_err = corm_pool_release(pool, db);
+    return fn_err != CORM_OK ? fn_err : rel_err;
 }
