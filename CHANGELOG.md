@@ -5,6 +5,8 @@ All notable changes to CORM will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **core**: add `corm_exec_affected()` and `corm_exec_params_affected()` to execute raw / parameterized SQL and return backend rows-affected atomically under `backend_lock`
+- **config/sqlite3**: append `raw_datetime_as_text` to `corm_config_t` (default `false`, 1.x ABI-compatible) to preserve SQLite `DATETIME`/`TIMESTAMP` TEXT cells verbatim as `CORM_TEXT` and preserve per-cell SQLite dynamic runtime types across mixed-type rows
 - **pool**: add `corm_pool_acquire_timeout()` for per-call acquire timeouts (negative = pool default, 0 = block indefinitely)
 - **pool**: add `corm_pool_set_on_open()` hook invoked after the pool dials a new connection (idle reuse never re-invokes it; runs outside the pool lock so blocking dialect setup such as PRAGMA/SET is safe; NULL clears)
 - **pool**: default writable file-based SQLite pools to single-writer (`max_open_conns=1`, `max_idle_conns=1`) via `corm_config_t.sqlite_single_writer` (`CORM_SQLITE_SINGLE_WRITER_DEFAULT`/`ON` by default; `CORM_SQLITE_SINGLE_WRITER_OFF` opts out; read-only `mode=ro`/`immutable=1` URIs and shared-cache in-memory URIs are not clamped)

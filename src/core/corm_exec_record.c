@@ -290,6 +290,20 @@ corm_exec(corm_t* db, const char* sql)
 }
 
 corm_err_t
+corm_exec_affected(corm_t* db, const char* sql, int64_t* out_affected)
+{
+    if (out_affected) {
+        *out_affected = 0;
+    }
+    int        aff = 0;
+    corm_err_t err = corm_exec_write_recorded(db, sql, NULL, 0, NULL, out_affected ? &aff : NULL);
+    if (err == CORM_OK && out_affected) {
+        *out_affected = (int64_t)aff;
+    }
+    return err;
+}
+
+corm_err_t
 corm_exec_params(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 {
     corm_strbuf_t rewritten;
@@ -303,6 +317,33 @@ corm_exec_params(corm_t* db, const char* sql, corm_value_t* params, int param_co
     corm_err_t  err = corm_exec_scaffold(db, exec_sql, params, param_count, op_exec_adaptor, NULL);
     if (did_rewrite) {
         corm_strbuf_free(&rewritten);
+    }
+    return err;
+}
+
+corm_err_t
+corm_exec_params_affected(
+    corm_t* db, const char* sql, corm_value_t* params, int param_count, int64_t* out_affected)
+{
+    if (out_affected) {
+        *out_affected = 0;
+    }
+    corm_strbuf_t rewritten;
+    bool          did_rewrite = false;
+    corm_err_t    rerr = rewrite_raw_placeholders(db, sql, param_count, &rewritten, &did_rewrite);
+    if (rerr != CORM_OK) {
+        corm_record_op_result(db, rerr, sql, 0);
+        return rerr;
+    }
+    const char* exec_sql = did_rewrite ? corm_strbuf_cstr(&rewritten) : sql;
+    int         aff = 0;
+    corm_err_t  err = corm_exec_write_recorded(
+        db, exec_sql, params, param_count, NULL, out_affected ? &aff : NULL);
+    if (did_rewrite) {
+        corm_strbuf_free(&rewritten);
+    }
+    if (err == CORM_OK && out_affected) {
+        *out_affected = (int64_t)aff;
     }
     return err;
 }

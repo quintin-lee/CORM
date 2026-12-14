@@ -1144,6 +1144,123 @@ test_raw_placeholder_rewriting(void)
     PASS();
 }
 
+static void
+test_exec_affected_and_params(void)
+{
+    TEST("corm_exec_affected and corm_exec_params_affected");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, qty INTEGER)") ==
+           CORM_OK);
+
+    int64_t affected = -1;
+    assert(corm_exec_affected(db,
+                              "INSERT INTO items (id, name, qty) VALUES (1, 'a', 10), (2, 'b', 20)",
+                              &affected) == CORM_OK);
+    assert(affected == 2);
+
+    corm_value_t ins_params[3] = {
+        {.type = CORM_INT64, .is_null = false, .v.i = 3  },
+        {.type = CORM_TEXT,  .is_null = false, .v.s = "c"},
+        {.type = CORM_INT64, .is_null = false, .v.i = 30 },
+    };
+    affected = -1;
+    assert(
+        corm_exec_params_affected(
+            db, "INSERT INTO items (id, name, qty) VALUES (?, ?, ?)", ins_params, 3, &affected) ==
+        CORM_OK);
+    assert(affected == 1);
+
+    corm_value_t upd_params[2] = {
+        {.type = CORM_INT64, .is_null = false, .v.i = 99},
+        {.type = CORM_INT64, .is_null = false, .v.i = 20},
+    };
+    affected = -1;
+    assert(corm_exec_params_affected(
+               db, "UPDATE items SET qty = ? WHERE qty >= ?", upd_params, 2, &affected) == CORM_OK);
+    assert(affected == 2);
+
+    /* Non-matching UPDATE reports 0 affected rows. */
+    corm_value_t miss_param = {.type = CORM_INT64, .is_null = false, .v.i = 999};
+    affected = -1;
+    assert(corm_exec_params_affected(
+               db, "DELETE FROM items WHERE id = ?", &miss_param, 1, &affected) == CORM_OK);
+    assert(affected == 0);
+
+    /* NULL out_affected is accepted; error resets *out_affected to 0. */
+    assert(corm_exec_affected(db, "DELETE FROM items WHERE id = 1", NULL) == CORM_OK);
+    affected = 42;
+    assert(corm_exec_affected(db, "NOT VALID SQL", &affected) != CORM_OK);
+    assert(affected == 0);
+    assert(corm_exec_affected(NULL, "SELECT 1", &affected) == CORM_ERR_NULL);
+
+    assert(corm_close(db) == CORM_OK);
+    PASS();
+}
+
+static void
+test_sqlite_raw_datetime_as_text(void)
+{
+    TEST("corm_config_t.raw_datetime_as_text preserves SQLite text & dynamic types");
+
+    /* 1. Enabled: DATETIME/TIMESTAMP text preserved verbatim + mixed dynamic cells. */
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    cfg.raw_datetime_as_text = true;
+    corm_t* db = NULL;
+    assert(corm_open_with_config("sqlite3://:memory:", &cfg, &db) == CORM_OK);
+    assert(corm_exec(db,
+                     "CREATE TABLE events (id INTEGER PRIMARY KEY, ts TIMESTAMP, "
+                     "dt DATETIME, dyn ANY)") == CORM_OK);
+    assert(corm_exec(db,
+                     "INSERT INTO events VALUES "
+                     "(1, '2026-04-20 12:34:56.789+08:00', 'not-an-iso-date', 42), "
+                     "(2, '2026-04-21T00:00:00Z', NULL, 'hello'), "
+                     "(3, NULL, '2026-04-22 01:02:03', 3.5)") == CORM_OK);
+
+    corm_result_t* r = NULL;
+    assert(corm_raw(db, "SELECT ts, dt, dyn FROM events ORDER BY id", &r) == CORM_OK);
+    assert(r && r->row_count == 3);
+
+    corm_value_t* v00 = corm_result_value(r, 0, 0);
+    corm_value_t* v01 = corm_result_value(r, 0, 1);
+    assert(v00 && !v00->is_null && v00->type == CORM_TEXT);
+    assert(strcmp(v00->v.s, "2026-04-20 12:34:56.789+08:00") == 0);
+    assert(v01 && !v01->is_null && v01->type == CORM_TEXT);
+    assert(strcmp(v01->v.s, "not-an-iso-date") == 0);
+
+    /* Mixed dynamic column types preserved per cell: INT64, TEXT, DOUBLE. */
+    corm_value_t* d0 = corm_result_value(r, 0, 2);
+    corm_value_t* d1 = corm_result_value(r, 1, 2);
+    corm_value_t* d2 = corm_result_value(r, 2, 2);
+    assert(d0 && d0->type == CORM_INT64 && d0->v.i == 42);
+    assert(d1 && d1->type == CORM_TEXT && strcmp(d1->v.s, "hello") == 0);
+    assert(d2 && d2->type == CORM_DOUBLE && d2->v.f > 3.4 && d2->v.f < 3.6);
+    corm_result_release(r);
+
+    /* Empty result set column metadata resolves TIMESTAMP/DATETIME to CORM_TEXT. */
+    corm_result_t* empty = NULL;
+    assert(corm_raw(db, "SELECT ts, dt FROM events WHERE 1 = 0", &empty) == CORM_OK);
+    assert(empty && empty->row_count == 0);
+    assert(corm_result_col_type(empty, 0) == CORM_TEXT);
+    assert(corm_result_col_type(empty, 1) == CORM_TEXT);
+    corm_result_release(empty);
+    assert(corm_close(db) == CORM_OK);
+
+    /* 2. Default (false): existing ISO-to-epoch CORM_DATETIME behavior unchanged. */
+    corm_t* db_def = NULL;
+    assert(corm_open("sqlite3://:memory:", &db_def) == CORM_OK);
+    assert(corm_exec(db_def, "CREATE TABLE ev2 (ts TIMESTAMP)") == CORM_OK);
+    assert(corm_exec(db_def, "INSERT INTO ev2 VALUES ('2026-01-01T00:00:00Z')") == CORM_OK);
+    corm_result_t* r2 = NULL;
+    assert(corm_raw(db_def, "SELECT ts FROM ev2", &r2) == CORM_OK);
+    corm_value_t* dt = corm_result_value(r2, 0, 0);
+    assert(dt && !dt->is_null && dt->type == CORM_DATETIME && dt->v.i > 0);
+    corm_result_release(r2);
+    assert(corm_close(db_def) == CORM_OK);
+
+    PASS();
+}
+
 int
 main(void)
 {
@@ -1180,6 +1297,8 @@ main(void)
     test_in_transaction_and_depth();
     test_result_col_index();
     test_raw_placeholder_rewriting();
+    test_exec_affected_and_params();
+    test_sqlite_raw_datetime_as_text();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

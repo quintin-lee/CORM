@@ -173,6 +173,12 @@ corm_tx_auto_free_cleanup(corm_tx_t** txp)
 /** Execute a raw SQL string (no binding). */
 CORM_API corm_err_t corm_exec(corm_t* db, const char* sql);
 
+/** Execute a raw SQL string (no binding) and optionally report rows affected.
+ *  When @p out_affected is non-NULL, sets it to 0 on entry and writes the
+ *  backend's affected row count atomically under the connection lock on
+ *  success. */
+CORM_API corm_err_t corm_exec_affected(corm_t* db, const char* sql, int64_t* out_affected);
+
 /** Execute a raw SQL query with typed parameters.
  *  Placeholders are dialect-aware (? for SQLite/MySQL, $N for PostgreSQL, :N for Oracle).
  *  When config.rewrite_placeholders is true, unquoted/uncommented '?' placeholders are
@@ -181,6 +187,14 @@ CORM_API corm_err_t corm_exec_params(corm_t*       db,
                                      const char*   sql,
                                      corm_value_t* params,
                                      int           param_count);
+
+/** Execute a raw SQL query with typed parameters and optionally report rows affected.
+ *  Honors config.rewrite_placeholders identically to corm_exec_params().
+ *  When @p out_affected is non-NULL, sets it to 0 on entry and writes the
+ *  backend's affected row count atomically under the connection lock on
+ *  success. */
+CORM_API corm_err_t corm_exec_params_affected(
+    corm_t* db, const char* sql, corm_value_t* params, int param_count, int64_t* out_affected);
 
 /** Execute a raw SQL query and return a result set. */
 CORM_API corm_err_t corm_raw(corm_t* db, const char* sql, corm_result_t** out);

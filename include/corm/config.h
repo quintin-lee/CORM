@@ -75,12 +75,17 @@ typedef struct {
                                 * shared-cache in-memory URIs are NOT clamped.
                                 * < 0 (CORM_SQLITE_SINGLE_WRITER_OFF): opt out on
                                 * file-based SQLite (isolated :memory: is still clamped). */
+    bool   raw_datetime_as_text; /**< Preserve SQLite DATETIME/TIMESTAMP TEXT cells as
+                                * raw CORM_TEXT strings (without ISO-to-epoch coercion)
+                                * and preserve per-cell SQLite dynamic runtime types
+                                * across mixed-type rows. Default false. */
 } corm_config_t;
 
 /** Default config: max_open=100, max_idle=2, lifetime=0, idle_timeout=0,
  * timeout=30000ms, verbose=false, sanitize_errors=false,
  * max_query_complexity=64, rewrite_placeholders=false,
- * sqlite_single_writer=CORM_SQLITE_SINGLE_WRITER_ON */
+ * sqlite_single_writer=CORM_SQLITE_SINGLE_WRITER_ON,
+ * raw_datetime_as_text=false */
 #define CORM_DEFAULT_CONFIG                                                                        \
     {sizeof(corm_config_t),                                                                        \
      100,                                                                                          \
@@ -93,7 +98,8 @@ typedef struct {
      false,                                                                                        \
      64,                                                                                           \
      false,                                                                                        \
-     CORM_SQLITE_SINGLE_WRITER_ON}
+     CORM_SQLITE_SINGLE_WRITER_ON,                                                                 \
+     false}
 
 /** Initialize a corm_config_t to CORM_DEFAULT_CONFIG with struct_size populated. */
 CORM_API void corm_config_init(corm_config_t* cfg);

@@ -439,6 +439,34 @@ corm__sqlite_exec(corm_t* db, const char* sql, corm_value_t* params, int param_c
     return CORM_OK;
 }
 
+static void
+sqlite_finalize_col_types(const corm_t*      db,
+                          sqlite3_stmt*      stmt,
+                          int                col_count,
+                          corm_field_type_t* col_types,
+                          const bool*        col_resolved,
+                          corm_value_t**     rows,
+                          int                row_count)
+{
+    for (int i = 0; i < col_count; i++) {
+        if (!col_resolved[i]) {
+            corm_field_type_t decl_type =
+                corm__sqlite_resolve_decl_type(sqlite3_column_decltype(stmt, i));
+            if (db->config.raw_datetime_as_text && decl_type == CORM_DATETIME) {
+                decl_type = CORM_TEXT;
+            }
+            col_types[i] = decl_type;
+        }
+    }
+    for (int r = 0; r < row_count; r++) {
+        for (int i = 0; i < col_count; i++) {
+            if (rows[r][i].is_null) {
+                rows[r][i].type = col_types[i];
+            }
+        }
+    }
+}
+
 static corm_err_t
 sqlite_query(
     corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out)
@@ -513,18 +541,7 @@ sqlite_query(
         goto cleanup;
     }
 
-    for (int i = 0; i < col_count; i++) {
-        if (!col_resolved[i]) {
-            col_types[i] = corm__sqlite_resolve_decl_type(sqlite3_column_decltype(stmt, i));
-        }
-    }
-    for (int r = 0; r < row_count; r++) {
-        for (int i = 0; i < col_count; i++) {
-            if (rows[r][i].is_null) {
-                rows[r][i].type = col_types[i];
-            }
-        }
-    }
+    sqlite_finalize_col_types(db, stmt, col_count, col_types, col_resolved, rows, row_count);
 
     res = corm_result_new(col_count, 0);
     if (!res) {

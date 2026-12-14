@@ -70,7 +70,7 @@ corm__sqlite_resolve_decl_type(const char* decl)
 }
 
 static corm_field_type_t
-sqlite_resolve_runtime_type(sqlite3_stmt* stmt, int col, int stype)
+sqlite_resolve_runtime_type(sqlite3_stmt* stmt, int col, int stype, bool raw_datetime_as_text)
 {
     switch (stype) {
     case SQLITE_INTEGER:
@@ -82,8 +82,8 @@ sqlite_resolve_runtime_type(sqlite3_stmt* stmt, int col, int stype)
     default: {
         const char* decl = sqlite3_column_decltype(stmt, col);
         if (decl) {
-            if (corm_ascii_strcasecmp(decl, "DATETIME") == 0 ||
-                corm_ascii_strncasecmp(decl, "TIMESTAMP", 9) == 0) {
+            if (!raw_datetime_as_text && (corm_ascii_strcasecmp(decl, "DATETIME") == 0 ||
+                                          corm_ascii_strncasecmp(decl, "TIMESTAMP", 9) == 0)) {
                 return CORM_DATETIME;
             }
             if (corm_ascii_strcasecmp(decl, "JSON") == 0) {
@@ -155,6 +155,7 @@ static corm_err_t
 sqlite_fetch_row(sqlite3*           handle,
                  sqlite3_stmt*      stmt,
                  int                col_count,
+                 bool               raw_datetime_as_text,
                  corm_field_type_t* col_types,
                  bool*              col_resolved,
                  corm_value_t*      row)
@@ -164,17 +165,29 @@ sqlite_fetch_row(sqlite3*           handle,
         int           stype = sqlite3_column_type(stmt, i);
         v->is_null = (stype == SQLITE_NULL);
 
-        if (stype != SQLITE_NULL && !col_resolved[i]) {
-            col_types[i] = sqlite_resolve_runtime_type(stmt, i, stype);
-            col_resolved[i] = true;
+        corm_field_type_t cell_type = col_types[i];
+        if (stype != SQLITE_NULL) {
+            if (raw_datetime_as_text) {
+                cell_type = sqlite_resolve_runtime_type(stmt, i, stype, true);
+                if (!col_resolved[i]) {
+                    col_types[i] = cell_type;
+                    col_resolved[i] = true;
+                }
+            } else {
+                if (!col_resolved[i]) {
+                    col_types[i] = sqlite_resolve_runtime_type(stmt, i, stype, false);
+                    col_resolved[i] = true;
+                }
+                cell_type = col_types[i];
+            }
         }
 
-        v->type = col_types[i];
+        v->type = cell_type;
         if (v->is_null) {
             continue;
         }
 
-        corm_err_t cerr = sqlite_read_cell(handle, stmt, i, col_types[i], v);
+        corm_err_t cerr = sqlite_read_cell(handle, stmt, i, cell_type, v);
         if (cerr != CORM_OK) {
             return cerr;
         }
@@ -233,7 +246,13 @@ corm__sqlite_step_query_rows(corm_t*            db,
             goto fail;
         }
         rows_to_free = row_count + 1;
-        err = sqlite_fetch_row(handle, stmt, col_count, col_types, col_resolved, rows[row_count]);
+        err = sqlite_fetch_row(handle,
+                               stmt,
+                               col_count,
+                               db->config.raw_datetime_as_text,
+                               col_types,
+                               col_resolved,
+                               rows[row_count]);
         if (err != CORM_OK) {
             goto fail;
         }
