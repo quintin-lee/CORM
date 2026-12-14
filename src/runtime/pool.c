@@ -4,6 +4,7 @@
  */
 #include "internal/pool.h"
 #include "internal/corm_internal.h"
+#include <ctype.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -33,9 +34,13 @@ corm_sleep_ns(struct timespec req)
     }
 }
 
-/* Retry sleep with random jitter (50% of base_ns) to avoid thundering herd */
-static void
-corm_retry_sleep(long base_ns)
+/* Retry sleep with random jitter (50% of base_ns), clamped to the caller's
+ * remaining deadline when has_deadline is true. Returns false if expired. */
+static bool
+pool_retry_sleep_bounded(long                   base_ns,
+                         clockid_t              wait_clk,
+                         bool                   has_deadline,
+                         const struct timespec* deadline)
 {
     if (corm_jitter_seed == 0) {
         struct timespec now;
@@ -45,9 +50,33 @@ corm_retry_sleep(long base_ns)
             corm_jitter_seed = 0x9e3779b9u;
         }
     }
-    long            jitter = (long)(((double)rand_r(&corm_jitter_seed) / RAND_MAX) * (base_ns / 2));
-    struct timespec ts = {.tv_sec = 0, .tv_nsec = base_ns + jitter};
+    long jitter = (long)(((double)rand_r(&corm_jitter_seed) / RAND_MAX) * (base_ns / 2));
+    long sleep_ns = base_ns + jitter;
+
+    if (has_deadline) {
+        struct timespec now;
+        clock_gettime(wait_clk, &now);
+        int64_t dsec = (int64_t)deadline->tv_sec - (int64_t)now.tv_sec;
+        int64_t dnsec = (int64_t)deadline->tv_nsec - (int64_t)now.tv_nsec;
+        if (dsec < 0 || (dsec == 0 && dnsec <= 0)) {
+            return false;
+        }
+        if (dsec == 0 && dnsec < sleep_ns) {
+            sleep_ns = (long)dnsec;
+        } else if (dsec == 1 && dnsec < 0) {
+            int64_t rem = 1000000000LL + dnsec;
+            if (rem <= 0) {
+                return false;
+            }
+            if (rem < sleep_ns) {
+                sleep_ns = (long)rem;
+            }
+        }
+    }
+
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = sleep_ns};
     corm_sleep_ns(ts);
+    return true;
 }
 
 static struct timespec
@@ -348,9 +377,22 @@ pool_untrack_active(corm_pool_t* pool, corm_t* db)
     return true;
 }
 
+static bool
+pool_has_file_uri_prefix(const char* s)
+{
+    static const char prefix[] = "file:";
+    for (size_t i = 0; i < 5; i++) {
+        if (s[i] == '\0' || tolower((unsigned char)s[i]) != (unsigned char)prefix[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* Classify a SQLite DSN for pool connection-count clamping:
- * - ISOLATED_MEM (`:memory:`, `file::memory:`, `file:...?mode=memory` without
- *   `cache=shared`): always clamp to 1/1 (separate handles would see empty DBs).
+ * - ISOLATED_MEM (`:memory:`, `file::memory:`, empty `file:` temp DB, or
+ *   `file:...?mode=memory` without `cache=shared`): always clamp to 1/1
+ *   (separate handles would see empty DBs).
  * - SHARED_MEM (`mode=memory` with `cache=shared`): do not clamp.
  * - FILE_RO (`file:...?mode=ro` or `immutable=1`): read-only file URI; do not
  *   clamp so concurrent WAL readers can share a read pool.
@@ -367,7 +409,7 @@ pool_dsn_classify_sqlite(const char* dsn)
     if (strcmp(body, ":memory:") == 0) {
         return POOL_SQLITE_ISOLATED_MEM;
     }
-    if (strncmp(body, "file:", 5) != 0) {
+    if (!pool_has_file_uri_prefix(body)) {
         return POOL_SQLITE_FILE_RW;
     }
     const char* path = body + 5;
@@ -375,11 +417,11 @@ pool_dsn_classify_sqlite(const char* dsn)
     const char* frag = strchr(path, '#');
     const char* path_end = q ? q : (frag ? frag : path + strlen(path));
     size_t      path_len = (size_t)(path_end - path);
-    bool        is_mem_path = (path_len == 8 && strncmp(path, ":memory:", 8) == 0);
-    bool        has_mode_memory = false;
-    bool        has_mode_ro = false;
-    bool        has_immutable = false;
-    bool        has_cache_shared = false;
+    bool is_mem_path = (path_len == 0) || (path_len == 8 && strncmp(path, ":memory:", 8) == 0);
+    bool has_mode_memory = false;
+    bool has_mode_ro = false;
+    bool has_immutable = false;
+    bool has_cache_shared = false;
 
     if (q) {
         const char* p = q + 1;
@@ -750,8 +792,13 @@ pool_open_with_retry(corm_pool_t*           pool,
         if (has_deadline && pool_deadline_expired(wait_clk, deadline)) {
             return CORM_ERR_TIMEOUT;
         }
-        corm_retry_sleep(50000000);
-    } while (++retried < 3);
+        if (++retried >= 3) {
+            break;
+        }
+        if (!pool_retry_sleep_bounded(50000000, wait_clk, has_deadline, deadline)) {
+            return CORM_ERR_TIMEOUT;
+        }
+    } while (true);
 
     return err;
 }
