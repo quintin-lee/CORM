@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -550,6 +551,58 @@ test_model_to_openapi_null(void)
     PASS();
 }
 
+/* ── Model with hostile column names (OpenAPI escaping regression) ── */
+
+typedef struct {
+    int  id;
+    char name[64];
+} openapi_esc_t;
+
+static corm_field_t openapi_esc_fields[] = {
+    {
+     .name = "id",
+     .type = CORM_INT,
+     .offset = offsetof(openapi_esc_t, id),
+     .size = sizeof(int),
+     .flags = CORM_FLAG_PRIMARY | CORM_FLAG_NOT_NULL,
+     .label = "ID",
+     .description = "ok",
+     },
+    {
+     .name = "na\"me\ttab",
+     .type = CORM_STRING,
+     .offset = offsetof(openapi_esc_t,            name),
+     .size = sizeof(((openapi_esc_t*)0)->name),
+     .flags = CORM_FLAG_NOT_NULL,
+     .label = "L",
+     .description = "d",
+     },
+};
+
+static corm_model_t openapi_esc_model = {
+    .table_name = "esc",
+    .struct_size = sizeof(openapi_esc_t),
+    .fields = openapi_esc_fields,
+    .field_count = 2,
+    .primary_key = &openapi_esc_fields[0],
+};
+
+static void
+test_model_to_openapi_escapes_field_names(void)
+{
+    TEST("corm_model_to_openapi escapes field names");
+    char       buf[1024];
+    corm_err_t rc = corm_model_to_openapi(&openapi_esc_model, buf, sizeof(buf));
+    assert(rc == CORM_OK);
+    /* properties key must be a single escaped JSON string */
+    assert(strstr(buf, "\"na\\\"me\\ttab\":{") != NULL);
+    /* required array entry must be escaped too */
+    assert(strstr(buf, "\"required\":[\"id\",\"na\\\"me\\ttab\"]") != NULL);
+    /* the raw unescaped form must not appear anywhere */
+    assert(strstr(buf, "\"na\"me\ttab\"") == NULL);
+    PASS();
+}
+
 static void
 test_custom_encode_decode(void)
 {
@@ -803,6 +856,7 @@ main(int argc, char** argv)
     test_model_to_openapi();
     test_model_to_openapi_small_buf();
     test_model_to_openapi_null();
+    test_model_to_openapi_escapes_field_names();
     test_json_comma_nested_and_escapes();
     test_sec65_json_scope_nul_and_bounds();
     test_prod25_json_dynamic_nan_and_jsonb();

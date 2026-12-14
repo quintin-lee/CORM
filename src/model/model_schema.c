@@ -1008,6 +1008,22 @@ corm_model_to_proto(const corm_model_t* model, char* buf, size_t bufsz)
 
 /* ── Model → OpenAPI ── */
 
+static corm_err_t
+openapi_append_json_string(char** p, size_t* remaining, const char* s)
+{
+    size_t len = strlen(s);
+    size_t esc_len = json_escape_len(s, len);
+    if (esc_len + 2 >= *remaining) {
+        return CORM_ERR_BOUNDS;
+    }
+    *(*p)++ = '"';
+    json_escape(*p, s, len);
+    *p += esc_len;
+    *(*p)++ = '"';
+    *remaining -= esc_len + 2;
+    return CORM_OK;
+}
+
 corm_err_t
 corm_model_to_openapi(const corm_model_t* model, char* buf, size_t bufsz)
 {
@@ -1041,7 +1057,10 @@ corm_model_to_openapi(const corm_model_t* model, char* buf, size_t bufsz)
         first = 0;
 
         /* key */
-        n = snprintf(p, remaining, "\"%s\":{", f->name);
+        if (openapi_append_json_string(&p, &remaining, f->name) != CORM_OK) {
+            return CORM_ERR_BOUNDS;
+        }
+        n = snprintf(p, remaining, ":{");
         if (n < 0 || (size_t)n >= remaining) {
             return CORM_ERR_BOUNDS;
         }
@@ -1115,12 +1134,9 @@ corm_model_to_openapi(const corm_model_t* model, char* buf, size_t bufsz)
                 remaining -= (size_t)n;
             }
             first = 0;
-            n = snprintf(p, remaining, "\"%s\"", model->fields[i].name);
-            if (n < 0 || (size_t)n >= remaining) {
+            if (openapi_append_json_string(&p, &remaining, model->fields[i].name) != CORM_OK) {
                 return CORM_ERR_BOUNDS;
             }
-            p += n;
-            remaining -= (size_t)n;
         }
     }
     n = snprintf(p, remaining, "]}");
