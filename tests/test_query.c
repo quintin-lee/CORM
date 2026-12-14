@@ -1038,6 +1038,78 @@ test_select_clause_validation(void)
     PASS();
 }
 
+static void
+test_set_expr_set_mutually_exclusive(void)
+{
+    TEST("set()/set_expr() 互斥 fail-closed（C2: MongoDB 丢字段回归）");
+    corm_t* db;
+    corm_open("sqlite3://:memory:", &db);
+    corm_register_model(db, &test_user_model);
+    corm_model_t* models[] = {&test_user_model};
+    corm_auto_migrate(db, models, 1);
+
+    typedef struct {
+        int  id;
+        char name[256];
+        int  age;
+    } TestUser;
+    TestUser u = {.name = "orig", .age = 10};
+    corm_create_one(db, &test_user_model, &u, NULL);
+
+    /* 1. set() then set_expr(): second call rejected, structured set_items intact
+     *    (root cause of C2: set_expr used to clear set_items, so the MongoDB
+     *     backend's $set document silently dropped the earlier structured set). */
+    corm_query_t* q1 = corm_query_new(db, &test_user_model);
+    corm_query_op(q1, CORM_OP_UPDATE);
+    corm_query_set(q1, "name", ((corm_value_t){.type = CORM_STRING, .v.s = "Alice"}));
+    corm_query_set_expr(q1, "age", "age + 1");
+    assert(corm_query_error(q1) == CORM_ERR_UNSUPPORTED);
+    assert(q1->set_count == 1);
+    assert(strcmp(corm_strbuf_cstr(&q1->set_clause), "name = ?") == 0);
+    corm_query_free(q1);
+
+    /* 2. Reverse order: set_expr() then set() rejected, raw expr clause intact */
+    corm_query_t* q2 = corm_query_new(db, &test_user_model);
+    corm_query_op(q2, CORM_OP_UPDATE);
+    corm_query_set_expr(q2, "age", "age + 1");
+    corm_query_set(q2, "name", ((corm_value_t){.type = CORM_STRING, .v.s = "Bob"}));
+    assert(corm_query_error(q2) == CORM_ERR_UNSUPPORTED);
+    assert(q2->set_count == 0);
+    assert(strcmp(corm_strbuf_cstr(&q2->set_clause), "age = age + 1") == 0);
+    corm_query_free(q2);
+
+    /* 3. Positive: pure structured sets update both fields, no error */
+    corm_query_t* q3 = corm_query_new(db, &test_user_model);
+    corm_query_op(q3, CORM_OP_UPDATE);
+    corm_query_set(q3, "name", ((corm_value_t){.type = CORM_STRING, .v.s = "Carol"}));
+    corm_query_set(q3, "age", ((corm_value_t){.type = CORM_INT, .v.i = 42}));
+    corm_query_where(q3, "id = ?");
+    corm_query_bind(q3, ((corm_value_t){.type = CORM_INT, .v.i = 1}));
+    int affected = 0;
+    assert(corm_update(q3, &affected) == CORM_OK);
+    assert(affected == 1);
+    corm_query_free(q3);
+
+    TestUser fetched;
+    memset(&fetched, 0, sizeof(fetched));
+    assert(corm_find_one(db, &test_user_model, "id = 1", &fetched) == CORM_OK);
+    assert(strcmp(fetched.name, "Carol") == 0);
+    assert(fetched.age == 42);
+
+    /* 4. set_raw() is an explicit full override: allowed after either form */
+    corm_query_t* q4 = corm_query_new(db, &test_user_model);
+    corm_query_op(q4, CORM_OP_UPDATE);
+    corm_query_set(q4, "name", ((corm_value_t){.type = CORM_STRING, .v.s = "Dave"}));
+    corm_query_set_raw(q4, "age = age * 2");
+    assert(corm_query_error(q4) == CORM_OK);
+    assert(q4->set_count == 0);
+    assert(strcmp(corm_strbuf_cstr(&q4->set_clause), "age = age * 2") == 0);
+    corm_query_free(q4);
+
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -1065,6 +1137,7 @@ main(void)
     test_table_override_and_scopes();
     test_find_in_batches();
     test_select_clause_validation();
+    test_set_expr_set_mutually_exclusive();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;

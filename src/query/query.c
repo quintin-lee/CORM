@@ -49,6 +49,7 @@ query_clear_set_items(corm_query_t* q)
         corm_param_free(&q->set_items[i].value);
     }
     q->set_count = 0;
+    q->set_raw_expr = false;
 }
 
 static void
@@ -1013,6 +1014,13 @@ corm_query_set(corm_query_t* q, const char* field, corm_value_t val)
     if (!q) {
         return NULL;
     }
+    if (q->set_raw_expr) {
+        /* Raw expr SET terms carry no structured metadata for non-SQL backends
+         * (e.g. MongoDB $set documents); mixing them with structured set()
+         * would silently drop the raw term. Fail closed instead. */
+        query_set_err(q, CORM_ERR_UNSUPPORTED);
+        return q;
+    }
     if (!field) {
         query_set_err(q, CORM_ERR_NULL);
         return q;
@@ -1067,7 +1075,14 @@ corm_query_set_expr(corm_query_t* q, const char* field, const char* expr)
         query_set_err(q, CORM_ERR_TYPE);
         return q;
     }
-    query_clear_set_items(q);
+    if (q->set_count > 0) {
+        /* Previously this cleared set_items while set_clause kept growing, so
+         * the MongoDB $set document (built only from set_items) silently lost
+         * every earlier structured set(). Fail closed instead. */
+        query_set_err(q, CORM_ERR_UNSUPPORTED);
+        return q;
+    }
+    q->set_raw_expr = true;
     if (q->set_clause.len > 0 && !query_append_str(q, &q->set_clause, ", ")) {
         return q;
     }
