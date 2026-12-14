@@ -236,20 +236,22 @@ if(CORM_WITH_REDIS)
     endif()
 endif()
 
-# ── Formatting ──
-find_program(CLANG_FORMAT clang-format)
-if(CLANG_FORMAT)
-    add_custom_target(format
-        COMMAND ${CLANG_FORMAT} -i --style=file ${CORM_FORMAT_SOURCES}
-        COMMENT "Formatting all source files with clang-format"
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    )
+# ── Formatting (top-level project only to avoid target collisions when embedded) ──
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    find_program(CLANG_FORMAT clang-format)
+    if(CLANG_FORMAT)
+        add_custom_target(format
+            COMMAND ${CLANG_FORMAT} -i --style=file ${CORM_FORMAT_SOURCES}
+            COMMENT "Formatting all source files with clang-format"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        )
 
-    add_custom_target(check-format
-        COMMAND ${CLANG_FORMAT} --dry-run -Werror --style=file ${CORM_FORMAT_SOURCES}
-        COMMENT "Checking source file formatting with clang-format"
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    )
+        add_custom_target(check-format
+            COMMAND ${CLANG_FORMAT} --dry-run -Werror --style=file ${CORM_FORMAT_SOURCES}
+            COMMENT "Checking source file formatting with clang-format"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        )
+    endif()
 endif()
 
 # ── Sources ──
@@ -305,37 +307,39 @@ set(CORM_SOURCES
     src/cache/redis_cache.c
 )
 
-# ── clang-tidy static analysis ──
-if(CORM_ENABLE_CLANG_TIDY)
-  find_program(CLANG_TIDY clang-tidy)
-  if(CLANG_TIDY)
-    add_custom_target(check-tidy
-      COMMAND ${CLANG_TIDY} -p ${CMAKE_BINARY_DIR} --quiet ${CORM_ALL_SOURCES}
-      COMMENT "Running clang-tidy static analysis"
-      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    )
-    add_custom_target(check-tidy-src
-      COMMAND ${CLANG_TIDY} -p ${CMAKE_BINARY_DIR} --quiet ${CORM_SOURCES}
-      COMMENT "Running clang-tidy static analysis on library sources"
-      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    )
-    message(STATUS "clang-tidy: ${CLANG_TIDY}")
+# ── clang-tidy static analysis (top-level project only) ──
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  if(CORM_ENABLE_CLANG_TIDY)
+    find_program(CLANG_TIDY clang-tidy)
+    if(CLANG_TIDY)
+      add_custom_target(check-tidy
+        COMMAND ${CLANG_TIDY} -p ${CMAKE_BINARY_DIR} --quiet ${CORM_ALL_SOURCES}
+        COMMENT "Running clang-tidy static analysis"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+      )
+      add_custom_target(check-tidy-src
+        COMMAND ${CLANG_TIDY} -p ${CMAKE_BINARY_DIR} --quiet ${CORM_SOURCES}
+        COMMENT "Running clang-tidy static analysis on library sources"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+      )
+      message(STATUS "clang-tidy: ${CLANG_TIDY}")
+    else()
+      add_custom_target(check-tidy
+        COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy not found -- skipping"
+      )
+      add_custom_target(check-tidy-src
+        COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy not found -- skipping"
+      )
+      message(STATUS "clang-tidy: NOT FOUND — install clang-tidy to enable")
+    endif()
   else()
     add_custom_target(check-tidy
-      COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy not found -- skipping"
+      COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy option disabled -- skipping"
     )
     add_custom_target(check-tidy-src
-      COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy not found -- skipping"
+      COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy option disabled -- skipping"
     )
-    message(STATUS "clang-tidy: NOT FOUND — install clang-tidy to enable")
   endif()
-else()
-  add_custom_target(check-tidy
-    COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy option disabled -- skipping"
-  )
-  add_custom_target(check-tidy-src
-    COMMAND ${CMAKE_COMMAND} -E echo "clang-tidy option disabled -- skipping"
-  )
 endif()
 
 # ── Library ──
@@ -433,21 +437,23 @@ else()
     set(CORM_INTERNAL_LIB corm)
 endif()
 
-# ── Format else (clang-format not found) ──
-if(NOT CLANG_FORMAT)
-    add_custom_target(format
-        COMMAND ${CMAKE_COMMAND} -E echo "clang-format not found -- skipping"
-    )
-    add_custom_target(check-format
-        COMMAND ${CMAKE_COMMAND} -E echo "clang-format not found -- skipping"
-    )
-endif()
+# ── Format else (clang-format not found, top-level project only) ──
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    if(NOT CLANG_FORMAT)
+        add_custom_target(format
+            COMMAND ${CMAKE_COMMAND} -E echo "clang-format not found -- skipping"
+        )
+        add_custom_target(check-format
+            COMMAND ${CMAKE_COMMAND} -E echo "clang-format not found -- skipping"
+        )
+    endif()
 
-# ── Enforce format on build ──
-option(CORM_ENFORCE_FORMAT_ON_BUILD "Run clang-format check during build" OFF)
-if(CORM_ENFORCE_FORMAT_ON_BUILD AND CLANG_FORMAT)
-    add_dependencies(corm check-format)
-    message(STATUS "Format enforcement on build: ENABLED")
+    # ── Enforce format on build ──
+    option(CORM_ENFORCE_FORMAT_ON_BUILD "Run clang-format check during build" OFF)
+    if(CORM_ENFORCE_FORMAT_ON_BUILD AND CLANG_FORMAT)
+        add_dependencies(corm check-format)
+        message(STATUS "Format enforcement on build: ENABLED")
+    endif()
 endif()
 
 # ── Tests ──
