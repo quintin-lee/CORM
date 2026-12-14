@@ -54,7 +54,7 @@ CMAKE_VER_RE = re.compile(
     r"(project\s*\(\s*corm\b[^)]*?\bVERSION\s+)(\d+\.\d+\.\d+)",
     re.DOTALL,
 )
-CHANGELOG_HDR_RE = re.compile(r"^## \[(\d+\.\d+\.\d+)\]\s*-\s*(\d{4}-\d{2}-\d{2})\s*$", re.M)
+CHANGELOG_HDR_RE = re.compile(r"^## \[(\d+\.\d+\.\d+)\][ \t]*-[ \t]*(\d{4}-\d{2}-\d{2})[ \t]*$", re.M)
 HARDCODED_VER_RE = re.compile(
     r"""corm_version\s*\(\s*\)\s*,\s*"(\d+\.\d+\.\d+)"|"(\d+\.\d+\.\d+)"\s*,\s*corm_version\s*\(\s*\)"""
 )
@@ -150,7 +150,7 @@ def read_types_version_and_abi(text: str | None = None) -> tuple[Version, str, i
         text = TYPES_FILE.read_text(encoding="utf-8")
 
     def grab_int(macro: str) -> int:
-        m = re.search(rf"^#define\s+{macro}\s+(\d+)\s*$", text, re.M)
+        m = re.search(rf"^#define[ \t]+{macro}[ \t]+(\d+)[ \t]*$", text, re.M)
         if not m:
             raise RuntimeError(f"Missing #define {macro} in {TYPES_FILE}")
         return int(m.group(1))
@@ -159,7 +159,7 @@ def read_types_version_and_abi(text: str | None = None) -> tuple[Version, str, i
     minor = grab_int("CORM_VERSION_MINOR")
     patch = grab_int("CORM_VERSION_PATCH")
     abi = grab_int("CORM_ABI_VERSION")
-    m_str = re.search(r'^#define\s+CORM_VERSION_STRING\s+"([^"]+)"\s*$', text, re.M)
+    m_str = re.search(r'^#define[ \t]+CORM_VERSION_STRING[ \t]+"([^"]+)"[ \t]*$', text, re.M)
     if not m_str:
         raise RuntimeError(f"Missing #define CORM_VERSION_STRING in {TYPES_FILE}")
     return Version(major, minor, patch), m_str.group(1), abi
@@ -282,10 +282,10 @@ def update_cmake_version(ver: Version, dry_run: bool) -> bool:
 def update_types_version(ver: Version, dry_run: bool) -> bool:
     text = TYPES_FILE.read_text(encoding="utf-8")
     replacements = [
-        (r"^(#define\s+CORM_VERSION_MAJOR\s+)\d+\s*$", rf"\g<1>{ver.major}"),
-        (r"^(#define\s+CORM_VERSION_MINOR\s+)\d+\s*$", rf"\g<1>{ver.minor}"),
-        (r"^(#define\s+CORM_VERSION_PATCH\s+)\d+\s*$", rf"\g<1>{ver.patch}"),
-        (r'^(#define\s+CORM_VERSION_STRING\s+)"[^"]+"\s*$', rf'\g<1>"{ver}"'),
+        (r"^(#define[ \t]+CORM_VERSION_MAJOR[ \t]+)\d+[ \t]*$", rf"\g<1>{ver.major}"),
+        (r"^(#define[ \t]+CORM_VERSION_MINOR[ \t]+)\d+[ \t]*$", rf"\g<1>{ver.minor}"),
+        (r"^(#define[ \t]+CORM_VERSION_PATCH[ \t]+)\d+[ \t]*$", rf"\g<1>{ver.patch}"),
+        (r'^(#define[ \t]+CORM_VERSION_STRING[ \t]+)"[^"]+"[ \t]*$', rf'\g<1>"{ver}"'),
     ]
     new_text = text
     for pattern, repl in replacements:
