@@ -21,6 +21,9 @@
 #define MEM_LOCK_MAX_ENTRIES 4096
 #define MEM_CACHE_MAX_ENTRIES 4096
 #define MEM_CACHE_MAX_BYTES (64ULL * 1024ULL * 1024ULL)
+/* Table-version keys bypass the LRU path, so their entry count is capped
+ * separately to keep ver_buckets bounded against the public corm_cache_set API. */
+#define MEM_VER_MAX_ENTRIES 4096
 
 typedef struct mem_kv_blob {
     _Atomic int refs;
@@ -59,6 +62,7 @@ typedef struct {
     size_t             entry_count;
     size_t             total_bytes;
     size_t             total_meta_bytes;
+    size_t             ver_count;
     size_t             max_entries;
     size_t             max_bytes;
     mem_lock_entry_t*  lock_buckets[MEM_LOCK_BUCKETS];
@@ -152,6 +156,7 @@ mem_del_ver(mem_cache_impl_t* mc, const char* key)
         if (strcmp((*pp)->key, key) == 0) {
             mem_kv_entry_t* doomed = *pp;
             *pp = doomed->hash_next;
+            mc->ver_count--;
             corm_free(doomed->key);
             mem_blob_release(doomed->blob);
             corm_free(doomed);
@@ -358,11 +363,20 @@ mem_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_m
 
     pthread_mutex_lock(&mc->mu);
     if (is_ver) {
+        if (len > mc->max_bytes) {
+            pthread_mutex_unlock(&mc->mu);
+            mem_blob_release(blob);
+            return CORM_ERR_BOUNDS;
+        }
         mem_kv_entry_t* ve = mem_find_ver(mc, key);
         if (ve) {
             mem_blob_release(ve->blob);
             ve->blob = blob;
             ve->expires_at_ms = 0;
+        } else if (mc->ver_count >= MEM_VER_MAX_ENTRIES) {
+            pthread_mutex_unlock(&mc->mu);
+            mem_blob_release(blob);
+            return CORM_ERR_BOUNDS;
         } else {
             ve = (mem_kv_entry_t*)corm_calloc(1, sizeof(mem_kv_entry_t));
             char* kcopy = corm_strdup(key);
@@ -375,6 +389,7 @@ mem_set(void* impl, const char* key, const void* data, size_t len, int64_t ttl_m
             }
             ve->key = kcopy;
             ve->blob = blob;
+            mc->ver_count++;
             size_t idx = mem_hash_key_raw(key) & (MEM_VER_BUCKETS - 1);
             ve->hash_next = mc->ver_buckets[idx];
             mc->ver_buckets[idx] = ve;
@@ -478,6 +493,9 @@ mem_incr_ver_locked(mem_cache_impl_t* mc, const char* key, int64_t* out_val)
     if (ve) {
         mem_blob_release(ve->blob);
         ve->blob = nblob;
+    } else if (mc->ver_count >= MEM_VER_MAX_ENTRIES) {
+        mem_blob_release(nblob);
+        return CORM_ERR_BOUNDS;
     } else {
         ve = (mem_kv_entry_t*)corm_calloc(1, sizeof(mem_kv_entry_t));
         char* kcopy = corm_strdup(key);
@@ -489,6 +507,7 @@ mem_incr_ver_locked(mem_cache_impl_t* mc, const char* key, int64_t* out_val)
         }
         ve->key = kcopy;
         ve->blob = nblob;
+        mc->ver_count++;
         size_t idx = mem_hash_key_raw(key) & (MEM_VER_BUCKETS - 1);
         ve->hash_next = mc->ver_buckets[idx];
         mc->ver_buckets[idx] = ve;
