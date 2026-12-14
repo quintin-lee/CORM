@@ -21,7 +21,7 @@ directly against the matrix below.
 | **`corm_cache_t`** | **Yes.** `corm_cache_get`/`set`/`del`/`invalidate_table` and attachment to multiple `corm_t` handles across threads are thread-safe. | **Yes.** | Caller owns cache. Detach from all connections (`corm_detach_cache` / `corm_close`) before `corm_cache_close()`. | Internal mutex/drain barrier (`closing` + `inflight`). |
 | **`corm_model_t`** | **Yes (read-only).** Treat as immutable metadata after initialization. | **Yes.** | Caller/static storage; must outlive every connection and query referencing it. | Immutable after setup. |
 | **`corm_migrator_t`** | **No.** Run sequentially during startup/admin phase. | **No.** | Caller owns migrator; free with `corm_migrator_free()`. Multi-process locking uses backend advisory locks (no-op on SQLite: serialize externally). | None (single-runner). |
-| **Callbacks** (`on_open_fn`, `corm_logger_fn`) | **May fire concurrently** from multiple worker threads (and async worker threads for logger). `on_open_fn` runs **outside** `pool->lock`. | `ctx` / `user_data` must be thread-safe and outlive all connections/pools using it. | Caller manages `ctx` / `user_data` lifetime; clear via `NULL` before freeing context if connections remain alive. | `on_open_fn` snapshotted under `pool->lock`; logger stored atomically. |
+| **Callbacks** (`on_open_fn`, `corm_logger_fn`) | **May fire concurrently** from multiple worker threads (and async worker threads for logger). `on_open_fn` runs **outside** `pool->lock` and must **not** re-enter `corm_pool_acquire*()` on the same pool. | `ctx` / `user_data` must be thread-safe and outlive all pools/connections using it. | Caller manages `ctx` / `user_data` lifetime. Clearing via `NULL` stops *future* dials/logs but does **not** drain an already-snapshotted in-progress invocation: keep `ctx` alive until `corm_pool_destroy()` / `corm_close()` completes (or use external sync). | `on_open_fn` snapshotted under `pool->lock`; logger stored atomically. |
 | **Init-time globals** (`corm_init`, `corm_set_allocator`, `corm_register_backend`) | **No (init-time only).** Call once at startup before spawning worker threads. | N/A | Process-wide; never call `corm_set_allocator()` after any CORM allocation. | None (must precede multi-threaded use). |
 | **Pure / TLS helpers** (`corm_dsn_parse`, `corm_err_string`, `corm_version`, `corm_dialect_*`, `corm_open_error`) | **Yes.** | `corm_open_error()` is **thread-local** — never pass its pointer to another thread. | Read-only static or thread-local buffers; never free. | Pure / `_Thread_local`. |
 
@@ -74,7 +74,8 @@ Embedders have full control over teardown order.
 
 1. Atomically sets `db->closing = 1` under `db->async_lock`, so any
    concurrent `corm_query_async()` submission fails immediately with
-   `CORM_ERR_BUSY`.
+   `CORM_ERR_BUSY`, and any concurrent `corm_begin()` / `corm_tx_begin()`
+   fails immediately with `CORM_ERR_CLOSED`.
 2. If a transaction is still open (`tx_depth > 0`), reverts `db->closing = 0`
    and returns `CORM_ERR_BUSY` (leaving `db` valid so the caller can commit
    or roll back first).
@@ -82,7 +83,9 @@ Embedders have full control over teardown order.
    - Unlinks the future from `db` and pins it so concurrent
      `corm_future_free()` cannot race.
    - Marks any incomplete future as cancelled (`CORM_ASYNC_CANCEL_REQ`) and
-     calls `db->backend->interrupt(db)` when supported.
+     calls `db->backend->interrupt(db)` when supported (with bounded
+     exponential backoff retries to close the pre-step race window without
+     flooding remote backends).
    - **Joins every async worker `pthread_t`** (`pthread_join`) and frees the
      future's internal query copy while `db` is still alive.
    - Incomplete futures deterministically complete with `CORM_ERR_ABORTED`

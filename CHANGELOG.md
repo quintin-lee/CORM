@@ -11,7 +11,8 @@ All notable changes to CORM will be documented in this file.
 - **docs**: expand `docs/THREAD_SAFETY.md` with a complete thread-safety, ownership, cross-thread pointer, and deterministic LIFO teardown matrix
 
 ### Changed
-- **core/async**: make `corm_close()` / `corm_close_ptr()` deterministically cancel & interrupt incomplete in-flight async futures (`CORM_ERR_ABORTED`), join all async worker pthreads, and drain `async_inflight` to 0 before returning; `corm_future_free()` is now safe before, concurrently with, or after `corm_close()` without double-joining or touching closed connections
+- **core/async**: make `corm_close()` / `corm_close_ptr()` deterministically cancel & interrupt incomplete in-flight async futures (`CORM_ERR_ABORTED`, bounded backoff re-interrupt), reject concurrent `corm_begin()` / `corm_tx_begin()` during close with `CORM_ERR_CLOSED`, join all async worker pthreads, and drain `async_inflight` to 0 before returning; `corm_future_free()` is now safe before, concurrently with, or after `corm_close()` without double-joining or touching closed connections
+- **pool**: match SQLite `file:` URIs case-insensitively, clamp empty `file:` temporary DBs unconditionally to single-writer, and cap dial-retry backoff sleep to the caller's remaining timeout deadline
 
 ## [1.0.2] - 2026-12-14
 

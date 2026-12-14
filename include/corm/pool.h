@@ -131,7 +131,12 @@ typedef void (*corm_pool_on_open_fn)(corm_pool_t* pool, struct corm* db, void* c
  *  once per physical connection: subsequent acquires that reuse an idle
  *  connection do not re-invoke it. Passing @p fn == NULL clears the hook.
  *  The (fn, ctx) pair is swapped atomically under the pool lock; an
- *  in-flight acquire that snapshotted the old pair keeps using it.
+ *  in-flight acquire that snapshotted the old pair keeps using it, so
+ *  clearing via @p fn == NULL does NOT wait for already-running invocations
+ *  to finish — @p ctx must remain valid until corm_pool_destroy() returns
+ *  (or be managed with external synchronization). The hook must NOT re-enter
+ *  corm_pool_acquire*() on the same @p pool (would self-deadlock on a
+ *  single-connection pool).
  *
  * @param pool Pool handle (NULL is ignored)
  * @param fn   Callback, or NULL to clear
