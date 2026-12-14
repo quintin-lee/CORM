@@ -623,6 +623,229 @@ test_async_wait_timeout_and_cancel_race(void)
     printf("     PASS\n");
 }
 
+static void
+slow_gate_interrupt_cb(corm_t* db)
+{
+    (void)db;
+    pthread_mutex_lock(&g_slow_gate_mu);
+    g_slow_gate_release = true;
+    pthread_cond_broadcast(&g_slow_gate_cond);
+    pthread_mutex_unlock(&g_slow_gate_mu);
+}
+
+static void*
+race_free_future_thread(void* arg)
+{
+    corm_future_t* f = (corm_future_t*)arg;
+    corm_future_free(f);
+    return NULL;
+}
+
+static void
+test_async_close_drains_and_cancels_inflight(void)
+{
+    printf("[14] test_async_close_drains_and_cancels_inflight...\n");
+
+    /* Case 1: Slow gated in-flight query + queued second query: corm_close()
+     * must cancel both, invoke interrupt(), join both worker pthreads, and
+     * return CORM_OK; callers then observe CORM_ERR_ABORTED and free cleanly. */
+    {
+        corm_t* db = NULL;
+        assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+        assert(corm_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY)") == CORM_OK);
+
+        corm_backend_t saved = *db->backend;
+        corm_backend_t custom = saved;
+        custom.query = slow_delay_query_cb;
+        custom.interrupt = slow_gate_interrupt_cb;
+        db->backend = &custom;
+        db->backend_ops = custom;
+
+        pthread_mutex_lock(&g_slow_gate_mu);
+        g_slow_gate_release = false;
+        pthread_mutex_unlock(&g_slow_gate_mu);
+
+        corm_query_t* q1 = corm_query_new(db, &test_user_model);
+        corm_query_table(q1, "t");
+        corm_query_t* q2 = corm_query_new(db, &test_user_model);
+        corm_query_table(q2, "t");
+
+        corm_future_t *f1 = NULL, *f2 = NULL;
+        assert(corm_query_async(q1, &f1) == CORM_OK);
+        assert(corm_query_async(q2, &f2) == CORM_OK);
+        corm_query_free(q1);
+        corm_query_free(q2);
+
+        /* Ensure f1 is actually in flight before calling corm_close(). */
+        assert(corm_future_wait_timeout(f1, 15) == 0);
+
+        /* Restore backend->close via saved; custom already copied saved.close. */
+        assert(corm_close(db) == CORM_OK);
+
+        /* Both workers have been joined; incomplete futures are marked canceled. */
+        assert(corm_future_status(f1) == CORM_FUTURE_DONE);
+        assert(corm_future_status(f2) == CORM_FUTURE_DONE);
+        assert(corm_future_get_error(f1) == CORM_ERR_ABORTED);
+        assert(corm_future_get_error(f2) == CORM_ERR_ABORTED);
+        assert(corm_future_get_result(f1) == NULL);
+        assert(corm_future_get_result(f2) == NULL);
+
+        corm_future_free(f1);
+        corm_future_free(f2);
+    }
+
+    /* Case 2: Already-completed future whose result was NOT yet retrieved when
+     * corm_close() runs keeps its CORM_OK status and decoupled corm_result_t. */
+    {
+        corm_t* db = NULL;
+        setup_test_db(&db);
+        corm_query_t*  q = corm_query_new(db, &test_user_model);
+        corm_future_t* f = NULL;
+        assert(corm_query_async(q, &f) == CORM_OK);
+        corm_query_free(q);
+        corm_future_wait(f);
+        assert(corm_future_ready(f) == 1);
+
+        assert(corm_close(db) == CORM_OK);
+
+        assert(corm_future_status(f) == CORM_FUTURE_DONE);
+        assert(corm_future_get_error(f) == CORM_OK);
+        corm_result_t* r = corm_future_get_result(f);
+        assert(r != NULL && r->row_count == 3);
+        corm_result_release(r);
+        corm_future_free(f);
+    }
+
+    /* Case 3: Concurrent corm_close(db) racing with corm_future_free(f). */
+    for (int iter = 0; iter < 16; iter++) {
+        corm_t* db = NULL;
+        setup_test_db(&db);
+        corm_query_t*  q = corm_query_new(db, &test_user_model);
+        corm_future_t* f = NULL;
+        assert(corm_query_async(q, &f) == CORM_OK);
+        corm_query_free(q);
+
+        pthread_t tid;
+        assert(pthread_create(&tid, NULL, race_free_future_thread, f) == 0);
+        assert(corm_close(db) == CORM_OK);
+        pthread_join(tid, NULL);
+    }
+
+    /* Case 4: Real SQLite long-running query interrupted & joined by corm_close(). */
+    {
+        corm_t* db = NULL;
+        assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+        assert(corm_exec(db, "CREATE TABLE nums (n INTEGER)") == CORM_OK);
+        assert(corm_exec(db,
+                         "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt "
+                         "WHERE x < 5000) INSERT INTO nums SELECT x FROM cnt") == CORM_OK);
+
+        corm_query_t* q = corm_query_new(db, &test_user_model);
+        corm_query_table(q, "nums a");
+        corm_query_join(q, "CROSS JOIN nums b");
+        corm_query_select(q, "COUNT(*)");
+        corm_future_t* f = NULL;
+        assert(corm_query_async(q, &f) == CORM_OK);
+        corm_query_free(q);
+
+        assert(corm_close(db) == CORM_OK);
+        assert(corm_future_status(f) == CORM_FUTURE_DONE);
+        corm_err_t ferr = corm_future_get_error(f);
+        assert(ferr == CORM_ERR_ABORTED || ferr == CORM_OK);
+        corm_future_free(f);
+    }
+
+    printf("     PASS\n");
+}
+
+/* ── Error-context strbufs must survive the async clone ───────────────────
+ * async_free_query_copy() frees 12 strbufs; async_clone_query() used to
+ * deep-copy only 10, dropping last_build_sql / last_exec_sql so the async
+ * worker inherited empty error context. Verified white-box: a mock backend
+ * whose find_query() receives the CLONE snapshots the context strings it
+ * carries before stamping them, exactly like the generic sqlite build path. */
+
+static char g_clone_build_buf[512];
+static char g_clone_exec_buf[512];
+
+static corm_err_t
+ctx_mock_open(corm_t* db, const char* dsn)
+{
+    (void)dsn;
+    static char ctx_dummy_conn;
+    db->conn = &ctx_dummy_conn;
+    return CORM_OK;
+}
+
+static corm_err_t
+ctx_mock_close(corm_t* db)
+{
+    db->conn = NULL;
+    return CORM_OK;
+}
+
+static corm_err_t
+ctx_mock_find_query(corm_t* db, const corm_query_t* q, corm_result_t** out)
+{
+    (void)db;
+    corm_query_t* mq = (corm_query_t*)q;
+    /* Snapshot the error context this query object carries. On the sync path
+     * this is the caller's query; on the async worker path it is the clone. */
+    snprintf(
+        g_clone_build_buf, sizeof(g_clone_build_buf), "%s", corm_strbuf_cstr(&q->last_build_sql));
+    snprintf(g_clone_exec_buf, sizeof(g_clone_exec_buf), "%s", corm_strbuf_cstr(&q->last_exec_sql));
+    /* Stamp context the way the real generic build path does. */
+    corm_strbuf_clear(&mq->last_build_sql);
+    corm_strbuf_append(&mq->last_build_sql, "CTX-BUILD-SQL");
+    corm_strbuf_clear(&mq->last_exec_sql);
+    corm_strbuf_append(&mq->last_exec_sql, "CTX-EXEC-SQL");
+    *out = NULL;
+    return CORM_OK;
+}
+
+static void
+test_async_sec82_clone_error_context(void)
+{
+    printf("test_async_sec82_clone_error_context\n");
+    corm_backend_t* orig_mongo = corm_get_backend(CORM_BACKEND_MONGODB);
+    assert(orig_mongo != NULL);
+
+    corm_backend_t ctx_mock = {
+        CORM_BACKEND_HEADER,
+        .name = "ctx_mock",
+        .type = CORM_BACKEND_MONGODB,
+        .open = ctx_mock_open,
+        .close = ctx_mock_close,
+        .find_query = ctx_mock_find_query,
+    };
+    assert(corm_register_backend(CORM_BACKEND_MONGODB, &ctx_mock) == CORM_OK);
+
+    corm_t* db = NULL;
+    assert(corm_open("mongodb://127.0.0.1:27017/ctxdb", &db) == CORM_OK);
+
+    /* Sync run stamps the original query's context strings. */
+    corm_query_t* q = corm_query_new(db, &test_user_model);
+    corm_query_op(q, CORM_OP_SELECT);
+    corm_result_t* res = NULL;
+    assert(corm_find(q, &res) == CORM_OK);
+    assert(strcmp(corm_strbuf_cstr(&q->last_build_sql), "CTX-BUILD-SQL") == 0);
+
+    /* Async run: the worker's clone must carry the same context. */
+    corm_future_t* f = NULL;
+    assert(corm_query_async(q, &f) == CORM_OK);
+    corm_future_wait(f);
+    assert(corm_future_get_error(f) == CORM_OK);
+
+    assert(strcmp(g_clone_build_buf, "CTX-BUILD-SQL") == 0);
+    assert(strcmp(g_clone_exec_buf, "CTX-EXEC-SQL") == 0);
+
+    corm_future_free(f);
+    corm_query_free(q);
+    assert(corm_close(db) == CORM_OK);
+    assert(corm_register_backend(CORM_BACKEND_MONGODB, orig_mongo) == CORM_OK);
+    printf("  PASS\n");
+}
+
 int
 main(void)
 {
@@ -642,7 +865,9 @@ main(void)
     test_async_cte_with_params();
     test_async_preload_unsupported();
     test_async_wait_timeout_and_cancel_race();
+    test_async_close_drains_and_cancels_inflight();
+    test_async_sec82_clone_error_context();
 
-    printf("\n=== Results: 13 passed, 0 failed ===\n");
+    printf("\n=== Results: 14 passed, 0 failed ===\n");
     return 0;
 }
