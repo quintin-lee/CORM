@@ -258,6 +258,7 @@ set(CORM_SOURCES
     src/core/corm.c
     src/core/corm_dsn.c
     src/core/corm_backend_locks.c
+    src/core/corm_exec_record.c
     src/core/corm_tx.c
     src/core/corm_error.c
     src/core/result.c
