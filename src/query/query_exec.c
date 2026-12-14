@@ -90,8 +90,11 @@ exec_aggregate_recorded(corm_query_t* q, corm_agg_op_t op, const char* field, co
 static bool
 query_is_cache_eligible(const corm_query_t* q)
 {
-    if (!q->db->cache || !q->model || q->no_cache || q->lock_mode != CORM_LOCK_NONE ||
-        q->preload_count > 0) {
+    /* NOTE: db->cache is deliberately NOT read here — it is shared state
+     * written by corm_attach_cache/corm_detach_cache under backend_lock, so
+     * reading it outside the lock races TSan (see corm_find below). Every
+     * field checked here belongs to `q` and is owned by the calling thread. */
+    if (!q->model || q->no_cache || q->lock_mode != CORM_LOCK_NONE || q->preload_count > 0) {
         return false;
     }
     bool has_join_or_subq =
@@ -132,10 +135,12 @@ corm_find(corm_query_t* q, corm_result_t** out)
     }
     q->op = CORM_OP_SELECT;
     /* Scan query-private text outside backend_lock: the eligibility predicate
-     * reads only fields owned by `q`, so the global lock must not cover it. */
+     * reads only fields owned by `q`, so the global lock must not cover it.
+     * The shared pointers (db->cache, tx_depth) are read under the lock below,
+     * matching every writer that mutates them under backend_lock. */
     bool cache_eligible = query_is_cache_eligible(q);
     pthread_mutex_lock(&q->db->backend_lock);
-    bool     use_cache = cache_eligible && q->db->tx_depth == 0;
+    bool     use_cache = cache_eligible && q->db->cache != NULL && q->db->tx_depth == 0;
     uint64_t start_tx_seq = q->db->tx_seq;
     pthread_mutex_unlock(&q->db->backend_lock);
     char ver_snapshot[32] = "";
