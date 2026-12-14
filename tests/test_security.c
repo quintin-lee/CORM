@@ -3237,11 +3237,11 @@ test_sec78_cache_codec_encode_bounds(void)
     assert(big != NULL);
     for (int c = 0; c < big->column_count; c++) {
         big->rows[0][c].type = CORM_INT;
-        big->rows[0][c].v.i   = c;
+        big->rows[0][c].v.i = c;
     }
     big->row_count = 1032;
-    uint8_t* buf   = NULL;
-    size_t   len   = 0;
+    uint8_t* buf = NULL;
+    size_t   len = 0;
     assert(!corm_cache_result_encode(big, &buf, &len));
     corm_result_release(big);
 
@@ -3251,15 +3251,15 @@ test_sec78_cache_codec_encode_bounds(void)
     huge->column_names[0] = corm_strdup("bigcol");
     assert(huge->column_names[0] != NULL);
     size_t bigtext_len = ((size_t)64 << 20) + 4096;
-    char*  bigtext     = corm_malloc(bigtext_len);
+    char*  bigtext = corm_malloc(bigtext_len);
     assert(bigtext != NULL);
     memset(bigtext, 'x', bigtext_len);
     bigtext[bigtext_len - 1] = '\0';
-    huge->rows[0][0].type    = CORM_TEXT;
+    huge->rows[0][0].type = CORM_TEXT;
     /* Ownership stays with this test: NULL the pointer before release so the
      * result destructor does not free the string we allocated. */
     huge->rows[0][0].is_null = 0;
-    huge->rows[0][0].v.s     = bigtext;
+    huge->rows[0][0].v.s = bigtext;
     assert(!corm_cache_result_encode(huge, &buf, &len));
     huge->rows[0][0].v.s = NULL;
     corm_free(bigtext);
@@ -3271,10 +3271,10 @@ test_sec78_cache_codec_encode_bounds(void)
     small->column_names[0] = corm_strdup("greeting");
     assert(small->column_names[0] != NULL);
     small->rows[0][0].type = CORM_TEXT;
-    small->rows[0][0].v.s   = corm_strdup("hello");
+    small->rows[0][0].v.s = corm_strdup("hello");
     assert(small->rows[0][0].v.s != NULL);
-    uint8_t* sbuf           = NULL;
-    size_t   slen           = 0;
+    uint8_t* sbuf = NULL;
+    size_t   slen = 0;
     assert(corm_cache_result_encode(small, &sbuf, &slen));
     corm_result_t* back = NULL;
     assert(corm_cache_result_decode(sbuf, slen, &back) == CORM_OK);
@@ -3368,11 +3368,11 @@ test_sec79_isolation_failure_poisons_without_rollback(void)
     assert(db->tx_poisoned == 1);
 
     /* corm_tx_begin takes the same path. */
-    db->tx_poisoned         = 0;
+    db->tx_poisoned = 0;
     db->has_pending_isolation = 1;
-    db->pending_isolation   = CORM_ISOLATION_SERIALIZABLE;
-    corm_tx_t* tx            = NULL;
-    corm_err_t  e2           = corm_tx_begin(db, &tx);
+    db->pending_isolation = CORM_ISOLATION_SERIALIZABLE;
+    corm_tx_t* tx = NULL;
+    corm_err_t e2 = corm_tx_begin(db, &tx);
     assert(e2 != CORM_OK);
     assert(db->tx_poisoned == 1);
     assert(tx == NULL);
