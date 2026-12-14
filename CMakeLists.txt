@@ -256,6 +256,7 @@ endif()
 set(CORM_SOURCES
     src/core/alloc.c
     src/core/corm.c
+    src/core/corm_dsn.c
     src/core/corm_tx.c
     src/core/corm_error.c
     src/core/result.c

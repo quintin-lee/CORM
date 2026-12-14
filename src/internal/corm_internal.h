@@ -134,6 +134,15 @@ void       corm_async_db_destroy(corm_t* db);
 corm_err_t corm_async_begin_close(corm_t* db);
 int        corm_async_inflight_count(corm_t* db);
 
+/* DSN scheme routing (src/core/corm_dsn.c). */
+corm_err_t  corm_dsn_parse(const char* dsn, corm_backend_type_t* out_type, const char** out_body);
+corm_err_t  corm_dsn_parse_ex(const char*          dsn,
+                              corm_backend_type_t* out_type,
+                              const char**         out_body,
+                              char*                why,
+                              size_t               why_sz);
+const char* corm_backend_type_name(corm_backend_type_t type);
+
 bool corm_is_valid_order_clause(const char* s);
 bool corm_is_valid_returning_clause(const char* s);
 bool corm_is_valid_conflict_cols(const char* s);
