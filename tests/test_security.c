@@ -3227,6 +3227,68 @@ test_sec77_sqlite_param_count_mismatch(void)
     printf("PASS\n");
 }
 
+static void
+test_sec78_cache_codec_encode_bounds(void)
+{
+    printf("  TEST: [SEC-78] cache codec encode bounds symmetric with decode ... ");
+
+    /* 1. cells = cols * rows over the 1048576 decode-side guard must not encode */
+    corm_result_t* big = corm_result_new(1025, 1032);
+    assert(big != NULL);
+    for (int c = 0; c < big->column_count; c++) {
+        big->rows[0][c].type = CORM_INT;
+        big->rows[0][c].v.i   = c;
+    }
+    big->row_count = 1032;
+    uint8_t* buf   = NULL;
+    size_t   len   = 0;
+    assert(!corm_cache_result_encode(big, &buf, &len));
+    corm_result_release(big);
+
+    /* 2. A single cell exceeding the 64MB encode byte budget must not encode */
+    corm_result_t* huge = corm_result_new(1, 1);
+    assert(huge != NULL);
+    huge->column_names[0] = corm_strdup("bigcol");
+    assert(huge->column_names[0] != NULL);
+    size_t bigtext_len = ((size_t)64 << 20) + 4096;
+    char*  bigtext     = corm_malloc(bigtext_len);
+    assert(bigtext != NULL);
+    memset(bigtext, 'x', bigtext_len);
+    bigtext[bigtext_len - 1] = '\0';
+    huge->rows[0][0].type    = CORM_TEXT;
+    /* Ownership stays with this test: NULL the pointer before release so the
+     * result destructor does not free the string we allocated. */
+    huge->rows[0][0].is_null = 0;
+    huge->rows[0][0].v.s     = bigtext;
+    assert(!corm_cache_result_encode(huge, &buf, &len));
+    huge->rows[0][0].v.s = NULL;
+    corm_free(bigtext);
+    corm_result_release(huge);
+
+    /* 3. Small result round-trips through encode/decode unchanged */
+    corm_result_t* small = corm_result_new(1, 1);
+    assert(small != NULL);
+    small->column_names[0] = corm_strdup("greeting");
+    assert(small->column_names[0] != NULL);
+    small->rows[0][0].type = CORM_TEXT;
+    small->rows[0][0].v.s   = corm_strdup("hello");
+    assert(small->rows[0][0].v.s != NULL);
+    uint8_t* sbuf           = NULL;
+    size_t   slen           = 0;
+    assert(corm_cache_result_encode(small, &sbuf, &slen));
+    corm_result_t* back = NULL;
+    assert(corm_cache_result_decode(sbuf, slen, &back) == CORM_OK);
+    assert(back != NULL && back->row_count == 1 && back->column_count == 1);
+    assert(strcmp(back->column_names[0], "greeting") == 0);
+    assert(back->rows[0][0].type == CORM_TEXT);
+    assert(strcmp(back->rows[0][0].v.s, "hello") == 0);
+    corm_result_release(back);
+    corm_free(sbuf);
+    corm_result_release(small);
+
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -3283,6 +3345,7 @@ main(void)
     test_sec75_core_edge_cases();
     test_sec76_dsn_ipv6_port_and_mongo_regex();
     test_sec77_sqlite_param_count_mismatch();
+    test_sec78_cache_codec_encode_bounds();
     test_prod06_mysql_wire_types();
     test_prod08_pg_oid_types();
     test_prod09_pg_conninfo_and_locale_floats();
