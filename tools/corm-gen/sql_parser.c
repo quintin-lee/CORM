@@ -690,6 +690,10 @@ parse_sql_column_def(tbl_t* tbl, const char** pp)
 
     if (ni > 0 && tbl->col_count < SQLITE_MAX_COLUMNS) {
         tbl->cols[tbl->col_count++] = col;
+    } else if (ni > 0) {
+        char tname[SQLITE_MAX_NAME];
+        snprintf(tname, sizeof(tname), "%s", tbl->name);
+        die_fmt("table %s exceeds the %d-column cap", tname, SQLITE_MAX_COLUMNS);
     }
     *pp = p;
 }

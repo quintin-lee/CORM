@@ -257,7 +257,9 @@ emit_header_file(const tbl_t* tbl, const char* hdr_path, const char* struct_name
             struct_name,
             struct_name);
     fprintf(fh, "\n#ifdef __cplusplus\n}\n#endif\n\n#endif /* %s */\n", guard);
-    fclose(fh);
+    if (ferror(fh) || fclose(fh) != 0) {
+        die_fmt("failed writing %s", hdr_path);
+    }
 }
 
 /* Emit `<prefix><table>.c` defining the `corm_field_t[]` descriptor table and `corm_model_t`. */
@@ -356,7 +358,9 @@ emit_source_file(const tbl_t* tbl, const char* src_path, const char* pfx, const 
     } else {
         fprintf(fs, "    .primary_keys   = NULL,\n    .primary_key_count = 0,\n};\n");
     }
-    fclose(fs);
+    if (ferror(fs) || fclose(fs) != 0) {
+        die_fmt("failed writing %s", src_path);
+    }
 }
 
 /* Generate both `.h` and `.c` model binding files for `tbl` in `output_dir`. */
