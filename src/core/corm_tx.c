@@ -470,9 +470,8 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
                        CORM_ERR_BUSY,
                        "Cannot begin transaction: %d async operation(s) in flight",
                        inflight);
-        pthread_mutex_unlock(&db->backend_lock);
-        corm_free(tx);
-        return CORM_ERR_BUSY;
+        err = CORM_ERR_BUSY;
+        goto cleanup;
     }
     tx->db = db;
     tx->depth = db->tx_depth;
@@ -483,9 +482,8 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
     if (db->tx_depth == 0) {
         if (!db->backend->begin) {
             corm_set_error(db, CORM_ERR_UNSUPPORTED, "Backend does not support transactions");
-            pthread_mutex_unlock(&db->backend_lock);
-            corm_free(tx);
-            return CORM_ERR_UNSUPPORTED;
+            err = CORM_ERR_UNSUPPORTED;
+            goto cleanup;
         }
         corm_record_op_begin_locked(db);
         err = db->backend->begin(db);
@@ -511,9 +509,7 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
         }
         corm_record_op_finish_locked(db, err, NULL, NULL, NULL);
         if (err != CORM_OK) {
-            pthread_mutex_unlock(&db->backend_lock);
-            corm_free(tx);
-            return err;
+            goto cleanup;
         }
         db->tx_seq++;
     } else {
@@ -523,10 +519,7 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
         err = exec_savepoint_cmd_locked(
             db, "SAVEPOINT", sp_name, &log_fn, &log_ud, sp_sql, sizeof(sp_sql), &elapsed_us);
         if (err != CORM_OK) {
-            pthread_mutex_unlock(&db->backend_lock);
-            tx_emit_log(log_fn, log_ud, err, sp_sql[0] ? sp_sql : NULL, elapsed_us);
-            corm_free(tx);
-            return err;
+            goto cleanup;
         }
         tx->sp_idx = sp_num;
         db->sp_count++;
@@ -536,6 +529,12 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
     pthread_mutex_unlock(&db->backend_lock);
     tx_emit_log(log_fn, log_ud, err, sp_sql[0] ? sp_sql : NULL, elapsed_us);
     return CORM_OK;
+
+cleanup:
+    pthread_mutex_unlock(&db->backend_lock);
+    tx_emit_log(log_fn, log_ud, err, sp_sql[0] ? sp_sql : NULL, elapsed_us);
+    corm_free(tx);
+    return err;
 }
 
 corm_err_t
