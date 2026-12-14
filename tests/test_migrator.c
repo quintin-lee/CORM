@@ -1,6 +1,7 @@
 #ifndef __APPLE__
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include "corm/cache.h"
 #include "corm/corm.h"
 #include <assert.h>
 #include <stdio.h>
@@ -769,6 +770,91 @@ test_migrator_custom_table_name(void)
     PASS();
 }
 
+/* Minimal registered model so corm_cache_invalidate_all_registered sees a table. */
+typedef struct {
+    int64_t id;
+    char    name[64];
+} migr_cache_item_t;
+
+static corm_field_t migr_cache_fields[] = {
+    {.name = "id",
+     .type = CORM_INT64,
+     .offset = offsetof(migr_cache_item_t, id),
+     .size = sizeof(int64_t),
+     .flags = CORM_FLAG_PRIMARY },
+    {.name = "name",
+     .type = CORM_STRING,
+     .offset = offsetof(migr_cache_item_t, name),
+     .size = sizeof(((migr_cache_item_t*)0)->name),
+     .flags = CORM_FLAG_NOT_NULL},
+};
+
+static corm_model_t migr_cache_model = {
+    .table_name = "migr_cache_items",
+    .struct_size = sizeof(migr_cache_item_t),
+    .fields = migr_cache_fields,
+    .field_count = 2,
+    .primary_key = &migr_cache_fields[0],
+};
+
+/* Minimal provider whose only working slot is incr (version bump on
+ * invalidation), which fails — mimicking a downed Redis. */
+static corm_err_t
+migr_failing_incr(void* impl, const char* key, int64_t* out_val)
+{
+    (void)impl;
+    (void)key;
+    (void)out_val;
+    return CORM_ERR_CONN;
+}
+
+static const corm_cache_ops_t g_migr_failing_ops = {
+    .struct_size = sizeof(corm_cache_ops_t),
+    .abi_version = CORM_ABI_VERSION,
+    .incr = migr_failing_incr,
+};
+
+/* migrator_up applies the migration (DDL + tracking row commit OK), then
+ * invalidates registered caches with fail_open=false; the invalidation
+ * error must surface instead of being swallowed. */
+static void
+test_migrator_cache_invalidation_failure_surfaced(void)
+{
+    corm_t*       db = NULL;
+    corm_model_t* up_models[1] = {&migr_cache_model};
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    /* Register a model so the cache registry knows a table. */
+    assert(corm_auto_migrate(db, up_models, 1) == CORM_OK);
+    assert(corm_register_model(db, &migr_cache_model) == CORM_OK);
+
+    corm_cache_t*       bad = NULL;
+    corm_cache_config_t cfg = {.struct_size = sizeof(corm_cache_config_t),
+                               .default_ttl_ms = 5000,
+                               .lock_ttl_ms = 5000,
+                               .fail_open = false};
+    assert(corm_cache_custom_open("failing", &g_migr_failing_ops, NULL, &bad) == CORM_OK);
+    assert(corm_attach_cache(db, bad, &cfg) == CORM_OK);
+
+    corm_migrator_t* m = NULL;
+    assert(corm_migrator_create(db, &m) == CORM_OK);
+    corm_migration_t mig = {
+        .name = "001_migr_cache",
+        .up_sql = "CREATE TABLE migr_cache_extra (id INTEGER PRIMARY KEY)",
+        .down_sql = "DROP TABLE migr_cache_extra",
+    };
+    assert(corm_migrator_add(m, &mig) == CORM_OK);
+
+    /* The migration itself succeeds; the cache invalidation failure must
+     * surface to the caller rather than being silently dropped. */
+    assert(corm_migrator_up(m, 1) == CORM_ERR_CONN);
+
+    corm_migrator_free(m);
+    corm_detach_cache(db);
+    corm_cache_close(bad);
+    corm_close(db);
+    PASS();
+}
+
 int
 main(void)
 {
@@ -776,6 +862,7 @@ main(void)
     printf("════════════════════════════════\n\n");
 
     test_migrator_create();
+    test_migrator_cache_invalidation_failure_surfaced();
     test_migrator_up_single();
     test_migrator_up_multiple();
     test_migrator_idempotent();

@@ -574,7 +574,10 @@ corm_migrator_up(corm_migrator_t* m, int steps)
     }
     unlock_migrations(m->db);
     if (commit_err == CORM_OK && applied > 0) {
-        (void)corm_cache_invalidate_all_registered(m->db);
+        corm_err_t cerr = corm_cache_invalidate_all_registered(m->db);
+        if (cerr != CORM_OK) {
+            return cerr;
+        }
     }
     return commit_err;
 
@@ -625,9 +628,9 @@ corm_migrator_down(corm_migrator_t* m, int steps)
 
     if (!res || res->row_count == 0) {
         corm_result_release(res);
-        corm_commit(m->db);
+        corm_err_t commit_err = corm_commit(m->db);
         unlock_migrations(m->db);
-        return CORM_OK;
+        return commit_err;
     }
 
     char ph[16];
@@ -693,7 +696,10 @@ corm_migrator_down(corm_migrator_t* m, int steps)
     }
     unlock_migrations(m->db);
     if (commit_err == CORM_OK) {
-        (void)corm_cache_invalidate_all_registered(m->db);
+        corm_err_t cerr = corm_cache_invalidate_all_registered(m->db);
+        if (cerr != CORM_OK) {
+            return cerr;
+        }
     }
     return commit_err;
 }
