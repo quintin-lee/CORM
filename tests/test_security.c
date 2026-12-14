@@ -3289,6 +3289,99 @@ test_sec78_cache_codec_encode_bounds(void)
     printf("PASS\n");
 }
 
+/* ── SEC-79: isolation-level apply failure must poison the handle when the
+ * backend exposes no rollback (fail-closed: a half-opened server-side tx
+ * must never be handed back to the pool). ─────────────────────────────── */
+
+static corm_err_t
+sec79_mock_open(corm_t* db, const char* dsn)
+{
+    (void)dsn;
+    static char sec79_conn;
+    db->conn = &sec79_conn;
+    return CORM_OK;
+}
+
+static corm_err_t
+sec79_mock_close(corm_t* db)
+{
+    db->conn = NULL;
+    return CORM_OK;
+}
+
+static corm_err_t
+sec79_mock_begin(corm_t* db)
+{
+    (void)db;
+    return CORM_OK;
+}
+
+static corm_err_t
+sec79_mock_commit(corm_t* db)
+{
+    (void)db;
+    return CORM_OK;
+}
+
+static corm_err_t
+sec79_mock_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
+{
+    (void)db;
+    (void)params;
+    (void)param_count;
+    if (strncmp(sql, "SET TRANSACTION", 15) == 0) {
+        return CORM_ERR_BACKEND;
+    }
+    return CORM_OK;
+}
+
+static void
+test_sec79_isolation_failure_poisons_without_rollback(void)
+{
+    printf("  TEST: [SEC-79] isolation apply failure poisons handle without rollback ... ");
+
+    corm_backend_t* orig_pg = corm_get_backend(CORM_BACKEND_POSTGRES);
+    assert(orig_pg != NULL);
+    corm_backend_t sec79_mock = {
+        CORM_BACKEND_HEADER,
+        .name = "sec79_pg",
+        .type = CORM_BACKEND_POSTGRES,
+        .open = sec79_mock_open,
+        .close = sec79_mock_close,
+        .begin = sec79_mock_begin,
+        .commit = sec79_mock_commit,
+        .rollback = NULL, /* the gap: nothing can undo the opened server tx */
+        .exec = sec79_mock_exec,
+    };
+    assert(corm_register_backend(CORM_BACKEND_POSTGRES, &sec79_mock) == CORM_OK);
+
+    corm_t* db = NULL;
+    assert(corm_open("postgres://u@127.0.0.1:5432/db", &db) == CORM_OK);
+    assert(corm_set_isolation(db, CORM_ISOLATION_SERIALIZABLE) == CORM_OK);
+    assert(db->has_pending_isolation == 1);
+
+    /* corm_begin: SET TRANSACTION fails, rollback==NULL -> handler must be
+     * poisoned so pool release discards it instead of recycling. */
+    corm_err_t e1 = corm_begin(db);
+    assert(e1 != CORM_OK);
+    assert(db->tx_depth == 0);
+    assert(db->tx_poisoned == 1);
+
+    /* corm_tx_begin takes the same path. */
+    db->tx_poisoned         = 0;
+    db->has_pending_isolation = 1;
+    db->pending_isolation   = CORM_ISOLATION_SERIALIZABLE;
+    corm_tx_t* tx            = NULL;
+    corm_err_t  e2           = corm_tx_begin(db, &tx);
+    assert(e2 != CORM_OK);
+    assert(db->tx_poisoned == 1);
+    assert(tx == NULL);
+
+    corm_close(db);
+    assert(corm_register_backend(CORM_BACKEND_POSTGRES, orig_pg) == CORM_OK);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -3346,6 +3439,7 @@ main(void)
     test_sec76_dsn_ipv6_port_and_mongo_regex();
     test_sec77_sqlite_param_count_mismatch();
     test_sec78_cache_codec_encode_bounds();
+    test_sec79_isolation_failure_poisons_without_rollback();
     test_prod06_mysql_wire_types();
     test_prod08_pg_oid_types();
     test_prod09_pg_conninfo_and_locale_floats();

@@ -141,11 +141,12 @@ corm_begin(corm_t* db)
         return CORM_ERR_NULL;
     }
     pthread_mutex_lock(&db->backend_lock);
-    if (db->async_inflight > 0) {
+    int inflight = corm_async_inflight_count(db);
+    if (inflight > 0) {
         corm_set_error(db,
                        CORM_ERR_BUSY,
                        "Cannot begin transaction: %d async operation(s) in flight",
-                       db->async_inflight);
+                       inflight);
         pthread_mutex_unlock(&db->backend_lock);
         return CORM_ERR_BUSY;
     }
@@ -175,7 +176,10 @@ corm_begin(corm_t* db)
                 snprintf(buf, sizeof(buf), "SET TRANSACTION ISOLATION LEVEL %s", iso_sql);
                 err = db->backend->exec(db, buf, NULL, 0);
                 if (err != CORM_OK) {
-                    if (db->backend->rollback && db->backend->rollback(db) != CORM_OK) {
+                    /* Fail closed: without a usable rollback the server-side
+                     * transaction stays open, so poison the handle to keep the
+                     * pool from recycling it as a clean connection. */
+                    if (!db->backend->rollback || db->backend->rollback(db) != CORM_OK) {
                         db->tx_poisoned = 1;
                     }
                     db->tx_depth = 0;
@@ -460,11 +464,12 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
     uint64_t       elapsed_us = 0;
     corm_err_t     err = CORM_OK;
     pthread_mutex_lock(&db->backend_lock);
-    if (db->async_inflight > 0) {
+    int inflight = corm_async_inflight_count(db);
+    if (inflight > 0) {
         corm_set_error(db,
                        CORM_ERR_BUSY,
                        "Cannot begin transaction: %d async operation(s) in flight",
-                       db->async_inflight);
+                       inflight);
         pthread_mutex_unlock(&db->backend_lock);
         corm_free(tx);
         return CORM_ERR_BUSY;
@@ -494,9 +499,13 @@ corm_tx_begin(corm_t* db, corm_tx_t** out)
                 char buf[256];
                 snprintf(buf, sizeof(buf), "SET TRANSACTION ISOLATION LEVEL %s", iso_sql);
                 err = db->backend->exec(db, buf, NULL, 0);
-                if (err != CORM_OK && db->backend->rollback &&
-                    db->backend->rollback(db) != CORM_OK) {
-                    db->tx_poisoned = 1;
+                if (err != CORM_OK) {
+                    /* Fail closed: without a usable rollback the server-side
+                     * transaction stays open, so poison the handle to keep the
+                     * pool from recycling it as a clean connection. */
+                    if (!db->backend->rollback || db->backend->rollback(db) != CORM_OK) {
+                        db->tx_poisoned = 1;
+                    }
                 }
             }
         }
