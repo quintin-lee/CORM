@@ -269,6 +269,64 @@ test_field_decode_bool(void)
 }
 
 static void
+test_field_blob_hex_roundtrip_and_rejects(void)
+{
+    TEST("BLOB field encode/decode hex symmetry + placeholder rejection");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+    for (size_t i = 0; i < sizeof(u.avatar); i++) {
+        u.avatar[i] = (unsigned char)(0x10 + i);
+    }
+
+    /* encode must emit hex that decodes back losslessly */
+    char buf[128];
+    assert(corm_field_encode(&schema_user_fields[7], &u, buf, sizeof(buf)) == CORM_OK);
+    assert(strlen(buf) == sizeof(u.avatar) * 2);
+
+    schema_user_t v;
+    memset(&v, 0, sizeof(v));
+    assert(corm_field_decode(&schema_user_fields[7], &v, buf) == CORM_OK);
+    assert(memcmp(v.avatar, u.avatar, sizeof(u.avatar)) == 0);
+
+    /* legacy "<blob N bytes>" placeholder carries no data: fail closed */
+    memset(&v, 0, sizeof(v));
+    assert(corm_field_decode(&schema_user_fields[7], &v, "<blob 32 bytes>") == CORM_ERR_TYPE);
+    assert(v.avatar[0] == 0);
+
+    /* malformed hex and wrong length fail closed */
+    assert(corm_field_decode(&schema_user_fields[7], &v, "zz") == CORM_ERR_TYPE);
+    assert(corm_field_decode(&schema_user_fields[7], &v, "abc") == CORM_ERR_TYPE);
+    char too_long[70];
+    memset(too_long, 'a', 66); /* even hex length: 33 bytes > 32 */
+    too_long[66] = '\0';
+    assert(corm_field_decode(&schema_user_fields[7], &v, too_long) == CORM_ERR_BOUNDS);
+
+    /* empty string means zeroed blob */
+    assert(corm_field_decode(&schema_user_fields[7], &v, "") == CORM_OK);
+    assert(v.avatar[0] == 0);
+
+    /* encode into a buffer too small for hex must report BOUNDS, not truncate silently */
+    char tiny[8];
+    assert(corm_field_encode(&schema_user_fields[7], &u, tiny, sizeof(tiny)) == CORM_ERR_BOUNDS);
+    PASS();
+}
+
+static void
+test_field_decode_datetime_invalid(void)
+{
+    TEST("corm_field_decode DATETIME propagates parse errors");
+    schema_user_t u;
+    memset(&u, 0, sizeof(u));
+
+    assert(corm_field_decode(&schema_user_fields[5], &u, "not-a-date") == CORM_ERR_TYPE);
+    assert(u.created_at == 0);
+
+    assert(corm_field_decode(&schema_user_fields[5], &u, "2024-01-15T10:30:00Z") == CORM_OK);
+    assert(u.created_at > 0);
+    PASS();
+}
+
+static void
 test_field_encode_null_record(void)
 {
     TEST("corm_field_encode NULL record");
@@ -346,14 +404,19 @@ test_model_from_json(void)
     memset(&u, 0, sizeof(u));
     u.id = 999; /* will be overwritten */
 
-    const char* json = "{\"id\" : 42, \"name\" : \"Charlie\", \"age\" : 25, "
-                       "\"score\" : 8.5, \"active\" : true, \"created_at\" : \"0\", "
-                       "\"bio\" : null, \"avatar\" : \"<blob 32 bytes>\"}";
+    const char* json =
+        "{\"id\" : 42, \"name\" : \"Charlie\", \"age\" : 25, "
+        "\"score\" : 8.5, \"active\" : true, \"created_at\" : \"2024-01-15T10:30:00Z\", "
+        "\"bio\" : null, \"avatar\" : \"abababababababababababababababab"
+        "abababababababababababababababab\"}";
 
     corm_err_t err = corm_model_from_json(&schema_user_model, &u, json);
     assert(err == CORM_OK);
     assert(u.id == 42);
     assert(strcmp(u.name, "Charlie") == 0);
+    for (size_t i = 0; i < sizeof(u.avatar); i++) {
+        assert(u.avatar[i] == 0xAB); /* hex avatar decoded losslessly */
+    }
     assert(u.age == 25);
     assert(u.active == true);
     assert(fabs(u.score - 8.5) < 0.001);
@@ -530,6 +593,9 @@ test_json_roundtrip(void)
     original.age = 42;
     original.score = 3.14;
     original.active = true;
+    for (size_t i = 0; i < sizeof(original.avatar); i++) {
+        original.avatar[i] = (unsigned char)i;
+    }
 
     char* json = NULL;
     assert(corm_model_to_json(&schema_user_model, &original, &json) == CORM_OK);
@@ -544,6 +610,7 @@ test_json_roundtrip(void)
     assert(restored.age == original.age);
     assert(fabs(restored.score - original.score) < 0.001);
     assert(restored.active == original.active);
+    assert(memcmp(restored.avatar, original.avatar, sizeof(original.avatar)) == 0);
 
     corm_free(json);
     corm_free(restored.bio);
@@ -721,6 +788,8 @@ main(int argc, char** argv)
     test_field_decode_int();
     test_field_decode_string();
     test_field_decode_bool();
+    test_field_blob_hex_roundtrip_and_rejects();
+    test_field_decode_datetime_invalid();
     test_custom_encode_decode();
     test_model_to_json();
     test_model_to_json_special_chars();

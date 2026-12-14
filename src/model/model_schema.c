@@ -379,6 +379,21 @@ json_find_key(const char* json, const char* key)
 
 /* ── Field encode/decode ── */
 
+static int
+schema_hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
 static corm_err_t
 schema_format_real(double dv, bool is_float, char* buf, size_t bufsz)
 {
@@ -449,9 +464,25 @@ corm_field_encode(const corm_field_t* field, const void* record, char* buf, size
     case CORM_BOOL:
         snprintf(buf, bufsz, "%s", *(bool*)ptr ? "true" : "false");
         break;
-    case CORM_BLOB:
-        snprintf(buf, bufsz, "<blob %zu bytes>", field->size);
+    case CORM_BLOB: {
+        /* Emit hex so the value round-trips through corm_field_decode. */
+        size_t   blob_len = field->size;
+        uint8_t* blob = ptr;
+        if (blob_len == 0) {
+            buf[0] = '\0';
+            break;
+        }
+        if (blob_len > (SIZE_MAX - 1) / 2 || blob_len * 2 + 1 > bufsz) {
+            return CORM_ERR_BOUNDS;
+        }
+        static const char hex_digits[] = "0123456789abcdef";
+        for (size_t i = 0; i < blob_len; i++) {
+            buf[i * 2] = hex_digits[blob[i] >> 4];
+            buf[i * 2 + 1] = hex_digits[blob[i] & 0x0F];
+        }
+        buf[blob_len * 2] = '\0';
         break;
+    }
     case CORM_DATETIME: {
         int64_t ts = *(int64_t*)ptr;
         char*   iso = corm_datetime_to_iso(ts, buf, bufsz);
@@ -526,16 +557,43 @@ corm_field_decode(const corm_field_t* field, void* record, const char* src)
     case CORM_BOOL:
         *(bool*)ptr = (strcmp(src, "true") == 0 || strcmp(src, "1") == 0);
         break;
-    case CORM_BLOB:
-        /* decode from hex string */
+    case CORM_BLOB: {
+        /* Symmetric with encode: lowercase hex. The legacy "<blob N bytes>"
+         * placeholder carried no binary data, so reject it instead of
+         * silently zeroing the field. */
+        size_t slen = strlen(src);
         if (strncmp(src, "<blob ", 6) == 0) {
+            return CORM_ERR_TYPE;
+        }
+        if (slen == 0) {
             memset(ptr, 0, field->size);
+            break;
+        }
+        if (slen % 2 != 0) {
+            return CORM_ERR_TYPE;
+        }
+        if (slen / 2 > field->size) {
+            return CORM_ERR_BOUNDS;
+        }
+        for (size_t i = 0; i < slen; i += 2) {
+            int hi = schema_hex_nibble(src[i]);
+            int lo = schema_hex_nibble(src[i + 1]);
+            if (hi < 0 || lo < 0) {
+                return CORM_ERR_TYPE;
+            }
+            ptr[i / 2] = (uint8_t)((hi << 4) | lo);
+        }
+        if (slen / 2 < field->size) {
+            memset(ptr + slen / 2, 0, field->size - slen / 2);
         }
         break;
+    }
     case CORM_DATETIME: {
-        corm_err_t err = 0;
+        corm_err_t err = CORM_OK;
         int64_t    ts = corm_datetime_from_iso(src, &err);
-        (void)err;
+        if (err != CORM_OK) {
+            return err;
+        }
         *(int64_t*)ptr = ts;
         break;
     }
