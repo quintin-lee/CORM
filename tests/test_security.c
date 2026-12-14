@@ -736,14 +736,15 @@ test_sec27_sqlite_bind_checks(void)
            CORM_ERR_BOUNDS);
     assert(res == NULL);
 
-    /* Extra parameter triggers SQLITE_RANGE -> CORM_ERR_BACKEND instead of silent
-   * bind failure */
+    /* Extra parameter is caught by the param-count check before binding, with
+   * the same CORM_ERR_BOUNDS semantics as every other backend (was
+   * SQLITE_RANGE -> CORM_ERR_BACKEND from the raw bind) */
     corm_value_t extra_params[2] = {
         {.type = CORM_INT, .v.i = 1},
         {.type = CORM_INT, .v.i = 2},
     };
     assert(corm_exec_params(db, "INSERT INTO t27 (id) VALUES (?)", extra_params, 2) ==
-           CORM_ERR_BACKEND);
+           CORM_ERR_BOUNDS);
 
     corm_close(db);
     printf("PASS\n");
@@ -3184,6 +3185,48 @@ test_cov_cache_codec_expr_and_corrupt(void)
     printf("PASS\n");
 }
 
+static void
+test_sec77_sqlite_param_count_mismatch(void)
+{
+    printf("  TEST: [SEC-77] SQLite under-bind param count fail-closed ... ");
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    assert(corm_exec(db, "CREATE TABLE t77 (id INTEGER PRIMARY KEY, v TEXT)") == CORM_OK);
+
+    /* Under-bind: placeholders exist but no params are supplied. Must fail
+   * closed instead of silently binding SQL NULL (v is nullable, so the
+   * silent-NULL insert would succeed and corrupt data invisibly). */
+    assert(corm_exec_params(db, "INSERT INTO t77 (id, v) VALUES (?, ?)", NULL, 0) ==
+           CORM_ERR_BOUNDS);
+    assert(corm_exec_params(db, "INSERT INTO t77 (v) VALUES (?)", NULL, 0) == CORM_ERR_BOUNDS);
+
+    corm_result_t* res = NULL;
+    assert(corm_raw_params(db, "SELECT * FROM t77 WHERE id = ?", NULL, 0, &res) == CORM_ERR_BOUNDS);
+    assert(res == NULL);
+
+    /* The rejected calls must not have inserted silent NULL rows */
+    assert(corm_raw(db, "SELECT COUNT(*) FROM t77", &res) == CORM_OK);
+    assert(res != NULL && res->row_count == 1);
+    assert(res->rows[0][0].v.i == 0);
+    corm_result_release(res);
+
+    /* Exact param count still executes normally */
+    corm_value_t two[2] = {
+        {.type = CORM_INT,    .v.i = 5   },
+        {.type = CORM_STRING, .v.s = "ok"},
+    };
+    assert(corm_exec_params(db, "INSERT INTO t77 (id, v) VALUES (?, ?)", two, 2) == CORM_OK);
+    assert(corm_raw(db, "SELECT COUNT(*) FROM t77", &res) == CORM_OK);
+    assert(res->row_count == 1 && res->rows[0][0].v.i == 1);
+    corm_result_release(res);
+
+    /* Zero placeholders with zero params (DDL-style) still accepted */
+    assert(corm_exec_params(db, "UPDATE t77 SET v = 'y'", NULL, 0) == CORM_OK);
+
+    corm_close(db);
+    printf("PASS\n");
+}
+
 int
 main(void)
 {
@@ -3239,6 +3282,7 @@ main(void)
     test_sec74_tx_lifecycle_and_elapsed();
     test_sec75_core_edge_cases();
     test_sec76_dsn_ipv6_port_and_mongo_regex();
+    test_sec77_sqlite_param_count_mismatch();
     test_prod06_mysql_wire_types();
     test_prod08_pg_oid_types();
     test_prod09_pg_conninfo_and_locale_floats();
