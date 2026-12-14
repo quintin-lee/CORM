@@ -117,7 +117,8 @@ read_sql_file(const char* path, char** out_buf)
         return CORM_ERR_GENERIC;
     }
     size_t sz = (size_t)st.st_size;
-    char*  buf = (char*)corm_malloc(sz + 1);
+    /* Zeroed buffer: NUL terminator at buf[sz] comes for free (clang-analyzer-safe). */
+    char* buf = (char*)corm_calloc(sz + 1, 1);
     if (!buf) {
         fclose(fp);
         return CORM_ERR_NOMEM;
@@ -129,7 +130,6 @@ read_sql_file(const char* path, char** out_buf)
         corm_free(buf);
         return CORM_ERR_GENERIC;
     }
-    buf[sz] = '\0';
     *out_buf = buf;
     return CORM_OK;
 }
