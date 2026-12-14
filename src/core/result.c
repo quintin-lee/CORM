@@ -327,6 +327,19 @@ corm_result_col_name(const corm_result_t* r, int col)
     }
     return r->column_names[col];
 }
+int
+corm_result_col_index(const corm_result_t* r, const char* name)
+{
+    if (!r || !name || !r->column_names || r->column_count <= 0) {
+        return -1;
+    }
+    for (int i = 0; i < r->column_count; i++) {
+        if (r->column_names[i] && strcmp(r->column_names[i], name) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
 corm_field_type_t
 corm_result_col_type(const corm_result_t* r, int col)
 {

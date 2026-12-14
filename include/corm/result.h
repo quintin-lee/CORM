@@ -46,6 +46,9 @@ CORM_API int corm_result_row_count(const corm_result_t* r);
 CORM_API int corm_result_col_count(const corm_result_t* r);
 /** Return the name of column `col` (0-indexed), or NULL on invalid index. */
 CORM_API const char* corm_result_col_name(const corm_result_t* r, int col);
+/** Return the 0-based index of the first column matching @p name,
+ *  or -1 if @p r is NULL, @p name is NULL, or no column matches. */
+CORM_API int corm_result_col_index(const corm_result_t* r, const char* name);
 /** Return the field type of column `col` (0-indexed). */
 CORM_API corm_field_type_t corm_result_col_type(const corm_result_t* r, int col);
 /** Return a pointer to the value at (row, col). */

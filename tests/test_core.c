@@ -926,6 +926,41 @@ test_optimistic_lock(void)
     PASS();
 }
 
+/* ── Result column lookup by name (corm_result_col_index) ── */
+static void
+test_result_col_index(void)
+{
+    TEST("corm_result_col_index finds columns by name safely");
+    assert(corm_result_col_index(NULL, "id") == -1);
+
+    corm_t* db = NULL;
+    assert(corm_open("sqlite3://:memory:", &db) == CORM_OK);
+    corm_result_t* res = NULL;
+    assert(corm_raw(db, "SELECT 42 AS id, 'alice' AS name, 3.14 AS score", &res) == CORM_OK);
+    assert(corm_result_col_index(res, NULL) == -1);
+    assert(corm_result_col_index(res, "id") == 0);
+    assert(corm_result_col_index(res, "name") == 1);
+    assert(corm_result_col_index(res, "score") == 2);
+    assert(corm_result_col_index(res, "missing") == -1);
+    assert(corm_result_int(res, 0, corm_result_col_index(res, "id")) == 42);
+    assert(strcmp(corm_result_string(res, 0, corm_result_col_index(res, "name")), "alice") == 0);
+    corm_result_release(res);
+
+    /* Unnamed column slot (NULL name) must be skipped safely */
+    corm_result_t* synth = corm_result_new(3, 1);
+    assert(synth != NULL);
+    assert(corm_result_set_column(synth, 0, NULL, CORM_INT) == CORM_OK);
+    assert(corm_result_set_column(synth, 1, "alpha", CORM_TEXT) == CORM_OK);
+    assert(corm_result_set_column(synth, 2, "beta", CORM_INT) == CORM_OK);
+    assert(corm_result_col_index(synth, "alpha") == 1);
+    assert(corm_result_col_index(synth, "beta") == 2);
+    assert(corm_result_col_index(synth, "") == -1);
+    corm_result_release(synth);
+
+    corm_close(db);
+    PASS();
+}
+
 /* ── Raw SQL '?' placeholder rewriting (rewrite_placeholders) ── */
 static char g_rw_last_sql[512];
 
@@ -1094,6 +1129,7 @@ main(void)
     test_open_stub_backend_reports_nobackend();
     test_backend_interrupt_capability();
     test_optimistic_lock();
+    test_result_col_index();
     test_raw_placeholder_rewriting();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
