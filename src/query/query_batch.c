@@ -1,3 +1,7 @@
+/**
+ * @file src/query/query_batch.c
+ * @brief Chunked batch find/delete helpers (keyset pagination and bounded-memory deletes).
+ */
 #include "internal/corm_internal.h"
 #include <stdlib.h>
 #include <string.h>

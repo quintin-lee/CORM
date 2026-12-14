@@ -1,3 +1,7 @@
+/**
+ * @file src/migration/migration.c
+ * @brief Schema migration framework: versioned up/down steps and index synchronization.
+ */
 #include "internal/corm_internal.h"
 #include <stdio.h>
 #include <string.h>
