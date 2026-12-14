@@ -2,6 +2,25 @@
 
 All notable changes to CORM will be documented in this file.
 
+## [1.0.2] - 2026-12-14
+
+### Added
+- **migrator**: add directory loader, SHA-256 checksums, and baseline support (`f874f1a`)
+- **tx**: expose corm_in_transaction and corm_tx_depth queries (`d182b48`)
+- **result**: add corm_result_col_index for column lookup by name (`dce4d8c`)
+- **sqlite3**: add optional backend backup hook and corm_backup API (`9fae804`)
+- **pool**: guard isolated SQLite :memory: pools and add corm_pool_with_conn (`fcfb44c`)
+- **core**: add rewrite_placeholders option for raw parameterized SQL (`9cdd895`)
+
+### Fixed
+- **scripts**: preserve leading porcelain status column in release.py dirty_files (`e5c81f2`)
+- **scripts**: avoid consuming blank lines in release.py multiline regexes (`b45cc3b`)
+- **migrator**: zero-fill SQL buffer via corm_calloc (`cc9f14a`)
+- **tests**: guard _POSIX_C_SOURCE on macOS so mkdtemp is declared (`7789391`)
+
+### Other
+- **scripts**: add release preparation and verification script (scripts/release.py) (`5ab99cd`)
+
 ## [1.0.1] - 2026-12-14
 
 ### Fixed
