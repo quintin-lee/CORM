@@ -983,6 +983,51 @@ corm_query_sql_recorded(
     return corm_exec_scaffold(db, sql, params, param_count, op_query_adaptor, out);
 }
 
+static corm_err_t
+rewrite_raw_placeholders(
+    corm_t* db, const char* sql, int param_count, corm_strbuf_t* out, bool* out_rewritten)
+{
+    *out_rewritten = false;
+    if (!db || !db->backend || !sql || param_count <= 0 || !db->config.rewrite_placeholders) {
+        return CORM_OK;
+    }
+    corm_backend_type_t bt = db->backend->type;
+    if (bt != CORM_BACKEND_POSTGRES && bt != CORM_BACKEND_ORACLE) {
+        return CORM_OK;
+    }
+    const char* first = corm_find_next_placeholder(sql, bt);
+    if (!first) {
+        return CORM_OK;
+    }
+    corm_strbuf_init(out);
+    int         pi = 0;
+    char        ph_buf[16];
+    const char* cur = sql;
+    const char* qm = first;
+    while (qm) {
+        corm_err_t err = corm_strbuf_appendn(out, cur, (size_t)(qm - cur));
+        if (err != CORM_OK) {
+            corm_strbuf_free(out);
+            return err;
+        }
+        corm_dialect_placeholder_str(bt, pi++, ph_buf, sizeof(ph_buf));
+        err = corm_strbuf_append(out, ph_buf);
+        if (err != CORM_OK) {
+            corm_strbuf_free(out);
+            return err;
+        }
+        cur = qm + 1;
+        qm = corm_find_next_placeholder(cur, bt);
+    }
+    corm_err_t err = corm_strbuf_append(out, cur);
+    if (err != CORM_OK) {
+        corm_strbuf_free(out);
+        return err;
+    }
+    *out_rewritten = true;
+    return CORM_OK;
+}
+
 corm_err_t
 corm_exec(corm_t* db, const char* sql)
 {
@@ -992,7 +1037,19 @@ corm_exec(corm_t* db, const char* sql)
 corm_err_t
 corm_exec_params(corm_t* db, const char* sql, corm_value_t* params, int param_count)
 {
-    return corm_exec_scaffold(db, sql, params, param_count, op_exec_adaptor, NULL);
+    corm_strbuf_t rewritten;
+    bool          did_rewrite = false;
+    corm_err_t    rerr = rewrite_raw_placeholders(db, sql, param_count, &rewritten, &did_rewrite);
+    if (rerr != CORM_OK) {
+        corm_record_op_result(db, rerr, sql, 0);
+        return rerr;
+    }
+    const char* exec_sql = did_rewrite ? corm_strbuf_cstr(&rewritten) : sql;
+    corm_err_t  err = corm_exec_scaffold(db, exec_sql, params, param_count, op_exec_adaptor, NULL);
+    if (did_rewrite) {
+        corm_strbuf_free(&rewritten);
+    }
+    return err;
 }
 
 corm_err_t
@@ -1005,7 +1062,19 @@ corm_err_t
 corm_raw_params(
     corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out)
 {
-    return corm_exec_scaffold(db, sql, params, param_count, op_query_adaptor, out);
+    corm_strbuf_t rewritten;
+    bool          did_rewrite = false;
+    corm_err_t    rerr = rewrite_raw_placeholders(db, sql, param_count, &rewritten, &did_rewrite);
+    if (rerr != CORM_OK) {
+        corm_record_op_result(db, rerr, sql, 0);
+        return rerr;
+    }
+    const char* exec_sql = did_rewrite ? corm_strbuf_cstr(&rewritten) : sql;
+    corm_err_t  err = corm_exec_scaffold(db, exec_sql, params, param_count, op_query_adaptor, out);
+    if (did_rewrite) {
+        corm_strbuf_free(&rewritten);
+    }
+    return err;
 }
 
 /* ── Utility ── */

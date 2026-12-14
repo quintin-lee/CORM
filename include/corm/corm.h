@@ -140,7 +140,9 @@ corm_tx_auto_free_cleanup(corm_tx_t** txp)
 CORM_API corm_err_t corm_exec(corm_t* db, const char* sql);
 
 /** Execute a raw SQL query with typed parameters.
- *  Placeholders are dialect-aware (? for SQLite/MySQL, $N for PostgreSQL, :N for Oracle). */
+ *  Placeholders are dialect-aware (? for SQLite/MySQL, $N for PostgreSQL, :N for Oracle).
+ *  When config.rewrite_placeholders is true, unquoted/uncommented '?' placeholders are
+ *  automatically rewritten to $1, $2... (PostgreSQL) or :1, :2... (Oracle). */
 CORM_API corm_err_t corm_exec_params(corm_t*       db,
                                      const char*   sql,
                                      corm_value_t* params,
@@ -150,7 +152,9 @@ CORM_API corm_err_t corm_exec_params(corm_t*       db,
 CORM_API corm_err_t corm_raw(corm_t* db, const char* sql, corm_result_t** out);
 
 /** Execute a raw SQL query with typed parameters and return a result set.
- *  Placeholders are dialect-aware (? for SQLite/MySQL, $N for PostgreSQL, :N for Oracle). */
+ *  Placeholders are dialect-aware (? for SQLite/MySQL, $N for PostgreSQL, :N for Oracle).
+ *  When config.rewrite_placeholders is true, unquoted/uncommented '?' placeholders are
+ *  automatically rewritten to $1, $2... (PostgreSQL) or :1, :2... (Oracle). */
 CORM_API corm_err_t corm_raw_params(
     corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out);
 

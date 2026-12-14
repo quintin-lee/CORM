@@ -57,12 +57,15 @@ typedef struct {
     int    max_query_complexity; /**< Max query complexity (0 = default 64).
                                 * Limits WHERE expression depth, JOIN count,
                                 * subquery nesting to prevent DoS. */
+    bool   rewrite_placeholders; /**< Automatically rewrite '?' placeholders (outside
+                                * quotes/comments) to dialect-native ($1.. / :1..)
+                                * in corm_raw_params() / corm_exec_params() when true */
 } corm_config_t;
 
 /** Default config: max_open=100, max_idle=2, lifetime=0, idle_timeout=0,
  * timeout=30000ms, verbose=false, sanitize_errors=false,
- * max_query_complexity=64 */
-#define CORM_DEFAULT_CONFIG {sizeof(corm_config_t), 100, 2, 0, 0, 30000, false, 0, false, 64}
+ * max_query_complexity=64, rewrite_placeholders=false */
+#define CORM_DEFAULT_CONFIG {sizeof(corm_config_t), 100, 2, 0, 0, 30000, false, 0, false, 64, false}
 
 /** Initialize a corm_config_t to CORM_DEFAULT_CONFIG with struct_size populated. */
 CORM_API void corm_config_init(corm_config_t* cfg);

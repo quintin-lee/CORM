@@ -926,6 +926,139 @@ test_optimistic_lock(void)
     PASS();
 }
 
+/* ── Raw SQL '?' placeholder rewriting (rewrite_placeholders) ── */
+static char g_rw_last_sql[512];
+
+static corm_err_t
+rw_mock_open(corm_t* db, const char* dsn)
+{
+    (void)dsn;
+    db->conn = (void*)0x1;
+    return CORM_OK;
+}
+
+static corm_err_t
+rw_mock_close(corm_t* db)
+{
+    db->conn = NULL;
+    return CORM_OK;
+}
+
+static corm_err_t
+rw_mock_exec(corm_t* db, const char* sql, corm_value_t* params, int param_count)
+{
+    (void)db;
+    (void)params;
+    (void)param_count;
+    snprintf(g_rw_last_sql, sizeof(g_rw_last_sql), "%s", sql ? sql : "");
+    return CORM_OK;
+}
+
+static corm_err_t
+rw_mock_query(
+    corm_t* db, const char* sql, corm_value_t* params, int param_count, corm_result_t** out)
+{
+    (void)db;
+    (void)params;
+    (void)param_count;
+    snprintf(g_rw_last_sql, sizeof(g_rw_last_sql), "%s", sql ? sql : "");
+    *out = corm_result_new(0, 0);
+    return CORM_OK;
+}
+
+static void
+test_raw_placeholder_rewriting(void)
+{
+    TEST("corm_raw_params / corm_exec_params rewrite '?' when rewrite_placeholders=true");
+
+    corm_backend_t* orig_pg = corm_get_backend(CORM_BACKEND_POSTGRES);
+    corm_backend_t* orig_ora = corm_get_backend(CORM_BACKEND_ORACLE);
+
+    corm_backend_t mock_pg = {
+        CORM_BACKEND_HEADER,
+        .name = "mock_pg_rw",
+        .type = CORM_BACKEND_POSTGRES,
+        .open = rw_mock_open,
+        .close = rw_mock_close,
+        .exec = rw_mock_exec,
+        .query = rw_mock_query,
+    };
+    corm_backend_t mock_ora = {
+        CORM_BACKEND_HEADER,
+        .name = "mock_ora_rw",
+        .type = CORM_BACKEND_ORACLE,
+        .open = rw_mock_open,
+        .close = rw_mock_close,
+        .exec = rw_mock_exec,
+        .query = rw_mock_query,
+    };
+
+    assert(corm_register_backend(CORM_BACKEND_POSTGRES, &mock_pg) == CORM_OK);
+    assert(corm_register_backend(CORM_BACKEND_ORACLE, &mock_ora) == CORM_OK);
+
+    corm_value_t params[3] = {
+        {.type = CORM_INT,    .v.i = 1  },
+        {.type = CORM_STRING, .v.s = "x"},
+        {.type = CORM_INT,    .v.i = 2  },
+    };
+    const char* tricky_sql = "SELECT * FROM t WHERE a = ? AND b = '?' AND \"c?\" = ? -- ?\n"
+                             "AND d = $$?$$ AND e = E'\\'?' /* ? */ AND f = ?";
+
+    /* 1. PostgreSQL with rewrite_placeholders = true */
+    corm_config_t cfg = CORM_DEFAULT_CONFIG;
+    assert(cfg.rewrite_placeholders == false);
+    cfg.rewrite_placeholders = true;
+
+    corm_t* pg = NULL;
+    assert(corm_open_with_config("postgres://localhost/test", &cfg, &pg) == CORM_OK);
+    corm_result_t* res = NULL;
+    assert(corm_raw_params(pg, tricky_sql, params, 3, &res) == CORM_OK);
+    corm_result_release(res);
+    assert(strcmp(g_rw_last_sql,
+                  "SELECT * FROM t WHERE a = $1 AND b = '?' AND \"c?\" = $2 -- ?\n"
+                  "AND d = $$?$$ AND e = E'\\'?' /* ? */ AND f = $3") == 0);
+
+    assert(corm_exec_params(pg, "UPDATE t SET a = ? WHERE id = ?", params, 2) == CORM_OK);
+    assert(strcmp(g_rw_last_sql, "UPDATE t SET a = $1 WHERE id = $2") == 0);
+
+    /* Already-native $1 passes through unchanged */
+    assert(corm_exec_params(pg, "DELETE FROM t WHERE id = $1", params, 1) == CORM_OK);
+    assert(strcmp(g_rw_last_sql, "DELETE FROM t WHERE id = $1") == 0);
+
+    /* Zero params passes through untouched (preserves JSONB '?' operator) */
+    assert(corm_raw_params(pg, "SELECT data ? 'k' FROM t", NULL, 0, &res) == CORM_OK);
+    corm_result_release(res);
+    assert(strcmp(g_rw_last_sql, "SELECT data ? 'k' FROM t") == 0);
+    corm_close(pg);
+
+    /* 2. PostgreSQL with rewrite_placeholders = false (default) leaves '?' untouched */
+    corm_t* pg_off = NULL;
+    assert(corm_open("postgres://localhost/test", &pg_off) == CORM_OK);
+    assert(corm_exec_params(pg_off, "UPDATE t SET a = ? WHERE id = ?", params, 2) == CORM_OK);
+    assert(strcmp(g_rw_last_sql, "UPDATE t SET a = ? WHERE id = ?") == 0);
+    corm_close(pg_off);
+
+    /* 3. Oracle with rewrite_placeholders = true rewrites to :1, :2, :3 */
+    corm_t* ora = NULL;
+    assert(corm_open_with_config("oracle://localhost/orcl", &cfg, &ora) == CORM_OK);
+    assert(corm_exec_params(ora, "INSERT INTO t VALUES (?, '?', /* ? */ ?)", params, 2) == CORM_OK);
+    assert(strcmp(g_rw_last_sql, "INSERT INTO t VALUES (:1, '?', /* ? */ :2)") == 0);
+    assert(corm_raw_params(ora, "SELECT * FROM t WHERE x = ? AND y = ?", params, 2, &res) ==
+           CORM_OK);
+    corm_result_release(res);
+    assert(strcmp(g_rw_last_sql, "SELECT * FROM t WHERE x = :1 AND y = :2") == 0);
+    corm_close(ora);
+
+    /* Restore original backends */
+    if (orig_pg) {
+        assert(corm_register_backend(CORM_BACKEND_POSTGRES, orig_pg) == CORM_OK);
+    }
+    if (orig_ora) {
+        assert(corm_register_backend(CORM_BACKEND_ORACLE, orig_ora) == CORM_OK);
+    }
+    PASS();
+}
+
 int
 main(void)
 {
@@ -959,6 +1092,7 @@ main(void)
     test_open_stub_backend_reports_nobackend();
     test_backend_interrupt_capability();
     test_optimistic_lock();
+    test_raw_placeholder_rewriting();
 
     printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
