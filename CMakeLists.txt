@@ -267,6 +267,7 @@ set(CORM_SOURCES
     src/core/datetime.c
     src/model/model.c
     src/model/model_schema.c
+    src/model/model_json.c
     src/query/query.c
     src/query/query_where.c
     src/query/query_validate.c
