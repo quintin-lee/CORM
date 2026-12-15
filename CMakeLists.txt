@@ -267,13 +267,17 @@ set(CORM_SOURCES
     src/core/datetime.c
     src/model/model.c
     src/model/model_schema.c
+    src/model/model_json.c
     src/query/query.c
+    src/query/query_where.c
     src/query/query_validate.c
     src/query/query_exec.c
     src/query/query_cte.c
     src/query/query_preload.c
     src/query/query_batch.c
     src/query/builder.c
+    src/query/builder_placeholder.c
+    src/query/builder_insert.c
     src/query/dialect.c
     src/query/expression.c
     src/query/expression_subq.c
@@ -281,8 +285,10 @@ set(CORM_SOURCES
     src/migration/migrator.c
     src/migration/migrator_dir.c
     src/runtime/pool.c
+    src/runtime/pool_wait.c
     src/runtime/stmt_cache.c
     src/runtime/async.c
+    src/runtime/future.c
     src/backend/backend.c
     src/backend/sqlite3/sqlite3.c
     src/backend/sqlite3/sqlite3_rows.c
