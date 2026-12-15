@@ -5,11 +5,29 @@
 #ifndef CORM_INTERNAL_ASYNC_H
 #define CORM_INTERNAL_ASYNC_H
 
+#include "corm/corm.h"
 #include "corm/future.h"
 #include "corm/strbuf.h"
 #include "corm/result.h"
 #include "corm_query_internal.h"
 #include <pthread.h>
+
+/** Maximum in-flight futures per connection (async slot capacity). */
+#define CORM_ASYNC_MAX_INFLIGHT 64
+/** future->canceled flag bit: cancellation requested by user/corm_close(). */
+#define CORM_ASYNC_CANCEL_REQ 0x1
+/** future->canceled flag bit: backend interrupt already issued. */
+#define CORM_ASYNC_INTERRUPT 0x2
+
+/* ── Shared helpers across async.c / future.c ── */
+bool       future_is_canceled(corm_future_t* f);
+void       future_destroy_final(corm_future_t* f);
+void       future_unref(corm_future_t* f);
+void       future_join_once(corm_future_t* f);
+void       async_wait_and_interrupt(corm_t* db, corm_future_t* f);
+void       async_release_slot(corm_t* db);
+void       async_unlink_locked(corm_t* db, corm_future_t* f);
+corm_err_t async_clone_query(corm_future_t* f, const corm_query_t* src);
 
 /** Internal state for an asynchronous query future. */
 struct corm_future {

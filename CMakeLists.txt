@@ -287,6 +287,7 @@ set(CORM_SOURCES
     src/runtime/pool_wait.c
     src/runtime/stmt_cache.c
     src/runtime/async.c
+    src/runtime/future.c
     src/backend/backend.c
     src/backend/sqlite3/sqlite3.c
     src/backend/sqlite3/sqlite3_rows.c
