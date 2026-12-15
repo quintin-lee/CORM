@@ -1,14 +1,14 @@
 /**
- * @file pool.c
- * @brief Thread-safe connection pool with LRU idle list, waiter queue, and health reaper thread.
+ * @file pool_wait.c
+ * @brief Pool waiter queue, bounded retry/deadline waits, and the health reaper thread.
  */
 #include "internal/pool.h"
 #include "internal/corm_internal.h"
-#include <ctype.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* ── Waiter queue, timeouts, and health reaper thread ── */
 
@@ -30,10 +30,10 @@ corm_sleep_ns(struct timespec req)
 /* Retry sleep with random jitter (50% of base_ns), clamped to the caller's
  * remaining deadline when has_deadline is true. Returns false if expired. */
 bool
-pool_retry_sleep_bounded(long                   base_ns,
-                         clockid_t              wait_clk,
-                         bool                   has_deadline,
-                         const struct timespec* deadline)
+corm__pool_retry_sleep_bounded(long                   base_ns,
+                               clockid_t              wait_clk,
+                               bool                   has_deadline,
+                               const struct timespec* deadline)
 {
     if (corm_jitter_seed == 0) {
         struct timespec now;
@@ -73,7 +73,7 @@ pool_retry_sleep_bounded(long                   base_ns,
 }
 
 struct timespec
-pool_deadline_ms(clockid_t clk, int64_t ms)
+corm__pool_deadline_ms(clockid_t clk, int64_t ms)
 {
     struct timespec ts;
     clock_gettime(clk, &ts);
@@ -102,7 +102,7 @@ pool_deadline_ms(clockid_t clk, int64_t ms)
 }
 
 bool
-pool_deadline_expired(clockid_t clk, const struct timespec* deadline)
+corm__pool_deadline_expired(clockid_t clk, const struct timespec* deadline)
 {
     struct timespec now;
     clock_gettime(clk, &now);
@@ -123,7 +123,7 @@ pool_slot_available_locked(const corm_pool_t* pool)
 
 /* Wake the oldest waiter (if any) so it can re-check for a slot. */
 void
-pool_wake_head_locked(corm_pool_t* pool)
+corm__pool_wake_head_locked(corm_pool_t* pool)
 {
     if (pool->wait_head) {
         pthread_cond_signal(&pool->wait_head->cond);
@@ -133,16 +133,16 @@ pool_wake_head_locked(corm_pool_t* pool)
 /* Pass the baton: if capacity is still left after the caller took (or gave
  * up) its turn, the next waiter must not sleep through it. */
 void
-pool_pass_baton_locked(corm_pool_t* pool)
+corm__pool_pass_baton_locked(corm_pool_t* pool)
 {
     if (pool->wait_head && pool_slot_available_locked(pool)) {
-        pool_wake_head_locked(pool);
+        corm__pool_wake_head_locked(pool);
     }
 }
 
 /* Wake every waiter (shutdown). */
 void
-pool_wake_all_locked(corm_pool_t* pool)
+corm__pool_wake_all_locked(corm_pool_t* pool)
 {
     for (corm_pool_waiter_t* w = pool->wait_head; w; w = w->next) {
         pthread_cond_signal(&w->cond);
@@ -210,7 +210,7 @@ pool_waiter_dequeue_locked(corm_pool_t* pool, corm_pool_waiter_t* w)
    subsequent acquire() calls see a fresher pool without having to block.
    Runs at roughly min(conn_max_lifetime_ms, idle_timeout_ms) / 4 intervals. */
 void*
-corm_pool_health_check(void* arg)
+corm__pool_health_check(void* arg)
 {
     corm_pool_t* pool = (corm_pool_t*)arg;
     long         min_ttl_ms = 0;
@@ -255,7 +255,7 @@ corm_pool_health_check(void* arg)
             interval_ms = 30000;
         }
 
-        struct timespec deadline = pool_deadline_ms(wait_clk, interval_ms);
+        struct timespec deadline = corm__pool_deadline_ms(wait_clk, interval_ms);
 
         pthread_mutex_lock(&pool->lock);
         while (!atomic_load_explicit(&pool->shutdown, memory_order_acquire)) {
@@ -278,20 +278,11 @@ corm_pool_health_check(void* arg)
         int                evicted = 0;
         while (*pp) {
             if (now_ms == 0) {
-                struct timespec t;
-                clock_gettime(CLOCK_MONOTONIC, &t);
-                now_ms = (int64_t)t.tv_sec * 1000 + (int64_t)t.tv_nsec / 1000000;
+                now_ms = corm__pool_now_ms();
             }
             corm_pool_node_t* n = *pp;
-            bool              stale = false;
-            if (pool->config.conn_max_lifetime_ms > 0 &&
-                now_ms - n->created_at_ms >= pool->config.conn_max_lifetime_ms) {
-                stale = true;
-            }
-            if (!stale && pool->config.idle_timeout_ms > 0 &&
-                now_ms - n->last_used_at_ms >= pool->config.idle_timeout_ms) {
-                stale = true;
-            }
+            bool              stale =
+                corm__pool_conn_is_stale(pool, n->created_at_ms, n->last_used_at_ms, now_ms);
             if (stale) {
                 *pp = n->next;
                 pool->idle_count--;
@@ -306,7 +297,7 @@ corm_pool_health_check(void* arg)
         }
         /* Evictions freed slots: hand one to the oldest waiter. */
         if (evicted > 0) {
-            pool_wake_head_locked(pool);
+            corm__pool_wake_head_locked(pool);
         }
         pthread_mutex_unlock(&pool->lock);
 
@@ -321,10 +312,10 @@ corm_pool_health_check(void* arg)
 }
 
 corm_err_t
-pool_wait_for_slot_locked(corm_pool_t*           pool,
-                          clockid_t              wait_clk,
-                          bool                   has_deadline,
-                          const struct timespec* deadline)
+corm__pool_wait_for_slot_locked(corm_pool_t*           pool,
+                                clockid_t              wait_clk,
+                                bool                   has_deadline,
+                                const struct timespec* deadline)
 {
     if (!pool->wait_head && pool_slot_available_locked(pool)) {
         return CORM_OK;
@@ -346,7 +337,7 @@ pool_wait_for_slot_locked(corm_pool_t*           pool,
             pthread_cond_wait(&self.cond, &pool->lock);
             continue;
         }
-        if (pool_deadline_expired(wait_clk, deadline)) {
+        if (corm__pool_deadline_expired(wait_clk, deadline)) {
             err = CORM_ERR_TIMEOUT;
             break;
         }
@@ -368,13 +359,13 @@ pool_wait_for_slot_locked(corm_pool_t*           pool,
     pthread_cond_destroy(&self.cond);
     if (err != CORM_OK) {
         /* Giving up our turn must not strand a slot meant for us. */
-        pool_pass_baton_locked(pool);
+        corm__pool_pass_baton_locked(pool);
     }
     return err;
 }
 
 bool
-pool_sanitize_released_conn_locked(corm_t* db)
+corm__pool_sanitize_released_conn_locked(corm_t* db)
 {
     bool discard_conn = (db->tx_poisoned != 0);
     if (db->tx_depth > 0) {
@@ -405,17 +396,17 @@ pool_sanitize_released_conn_locked(corm_t* db)
 }
 
 corm_pool_node_t*
-pool_evict_stale_idle_locked(corm_pool_t* pool, int64_t* io_now_ms)
+corm__pool_evict_stale_idle_locked(corm_pool_t* pool, int64_t* io_now_ms)
 {
     corm_pool_node_t*  stale_list = NULL;
     corm_pool_node_t** pp = &pool->idle_head;
 
     while (*pp && (pool->config.conn_max_lifetime_ms > 0 || pool->config.idle_timeout_ms > 0)) {
         if (*io_now_ms == 0) {
-            *io_now_ms = pool_now_ms();
+            *io_now_ms = corm__pool_now_ms();
         }
         corm_pool_node_t* cur = *pp;
-        if (pool_conn_is_stale(pool, cur->created_at_ms, cur->last_used_at_ms, *io_now_ms)) {
+        if (corm__pool_conn_is_stale(pool, cur->created_at_ms, cur->last_used_at_ms, *io_now_ms)) {
             *pp = cur->next;
             pool->idle_count--;
             pool->current_open--;

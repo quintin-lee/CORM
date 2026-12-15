@@ -20,14 +20,14 @@
 #define CORM_ASYNC_INTERRUPT 0x2
 
 /* ── Shared helpers across async.c / future.c ── */
-bool       future_is_canceled(corm_future_t* f);
-void       future_destroy_final(corm_future_t* f);
-void       future_unref(corm_future_t* f);
-void       future_join_once(corm_future_t* f);
-void       async_wait_and_interrupt(corm_t* db, corm_future_t* f);
-void       async_release_slot(corm_t* db);
-void       async_unlink_locked(corm_t* db, corm_future_t* f);
-corm_err_t async_clone_query(corm_future_t* f, const corm_query_t* src);
+bool       corm__future_is_canceled(corm_future_t* f);
+void       corm__future_destroy_final(corm_future_t* f);
+void       corm__future_unref(corm_future_t* f);
+void       corm__future_join_once(corm_future_t* f);
+void       corm__async_wait_and_interrupt(corm_t* db, corm_future_t* f);
+void       corm__async_release_slot(corm_t* db);
+void       corm__async_unlink_locked(corm_t* db, corm_future_t* f);
+corm_err_t corm__async_clone_query(corm_future_t* f, const corm_query_t* src);
 
 /** Internal state for an asynchronous query future. */
 struct corm_future {

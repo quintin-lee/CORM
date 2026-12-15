@@ -1,8 +1,9 @@
 #include "corm/corm.h"
 #include "corm/expr.h"
+#include "internal/builder_internal.h"
 #include "internal/corm_internal.h"
 
-/* ── SQL builder: builds SQL strings from query state ── */
+/* ── Placeholder scanning: finds ?/$N/:name slots in SQL text ── */
 
 /* Scan state shared by the corm_find_next_placeholder step helpers. */
 typedef struct {
@@ -13,22 +14,14 @@ typedef struct {
     bool in_bracket;
 } ph_scan_state_t;
 
-#include "internal/builder_internal.h"
-
-/* Append a dialect-quoted identifier */
-corm_err_t
-qident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name)
-{
-    return corm_append_quoted_ident(sql, bt, name);
-}
-
+/* True if c is an identifier body character [A-Za-z0-9_]. */
 bool
-is_ident_char_or_digit(char c)
+corm__builder_is_ident_char_or_digit(char c)
 {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
 }
 bool
-is_ident_start_char(char c)
+corm__builder_is_ident_start_char(char c)
 {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
@@ -45,11 +38,11 @@ pg_dollar_tag_len(const char* p)
     if (*t == '$') {
         return 2;
     }
-    if (!is_ident_start_char(*t)) {
+    if (!corm__builder_is_ident_start_char(*t)) {
         return 0;
     }
     t++;
-    while (is_ident_char_or_digit(*t)) {
+    while (corm__builder_is_ident_char_or_digit(*t)) {
         t++;
     }
     if (*t != '$') {
@@ -198,7 +191,7 @@ ph_step_pg_literal(ph_scan_state_t* st, const char** pp, corm_backend_type_t bt,
 {
     const char* p = *pp;
     if (bt == CORM_BACKEND_POSTGRES && (*p == 'E' || *p == 'e') && *(p + 1) == '\'' &&
-        (p == text || !is_ident_char_or_digit(p[-1]))) {
+        (p == text || !corm__builder_is_ident_char_or_digit(p[-1]))) {
         st->in_single = true;
         st->single_backslash = true;
         p++; /* step onto opening quote; loop advances past it */
@@ -277,12 +270,12 @@ find_next_placeholder_impl(const char*         text,
             continue;
         }
         if (renum_dialect && bt == CORM_BACKEND_POSTGRES && *p == '$' && p[1] >= '1' &&
-            p[1] <= '9' && (p == text || !is_ident_char_or_digit(p[-1]))) {
+            p[1] <= '9' && (p == text || !corm__builder_is_ident_char_or_digit(p[-1]))) {
             const char* d = p + 1;
             while (*d >= '0' && *d <= '9') {
                 d++;
             }
-            if (!is_ident_char_or_digit(*d) && *d != '$') {
+            if (!corm__builder_is_ident_char_or_digit(*d) && *d != '$') {
                 if (out_len) {
                     *out_len = (size_t)(d - p);
                 }
@@ -290,12 +283,12 @@ find_next_placeholder_impl(const char*         text,
             }
         }
         if (renum_dialect && bt == CORM_BACKEND_ORACLE && *p == ':' && p[1] >= '1' && p[1] <= '9' &&
-            (p == text || (!is_ident_char_or_digit(p[-1]) && p[-1] != ':'))) {
+            (p == text || (!corm__builder_is_ident_char_or_digit(p[-1]) && p[-1] != ':'))) {
             const char* d = p + 1;
             while (*d >= '0' && *d <= '9') {
                 d++;
             }
-            if (!is_ident_char_or_digit(*d) && *d != ':') {
+            if (!corm__builder_is_ident_char_or_digit(*d) && *d != ':') {
                 if (out_len) {
                     *out_len = (size_t)(d - p);
                 }
@@ -324,10 +317,10 @@ corm_find_next_renum_placeholder(const char* text, corm_backend_type_t bt, size_
     return find_next_placeholder_impl(text, bt, true, out_len);
 }
 corm_err_t
-append_renum_placeholders(corm_strbuf_t*      sql,
-                          corm_backend_type_t bt,
-                          const char*         text,
-                          int*                pi_inout)
+corm__builder_append_renum_placeholders(corm_strbuf_t*      sql,
+                                        corm_backend_type_t bt,
+                                        const char*         text,
+                                        int*                pi_inout)
 {
     int  pi = pi_inout ? *pi_inout : 0;
     char ph_buf[16];
@@ -353,10 +346,10 @@ append_renum_placeholders(corm_strbuf_t*      sql,
 /* Append `text` rewriting `?` to dialect-aware placeholders starting at
  * `*pi_inout` (advancing it for each rewritten placeholder). */
 corm_err_t
-append_with_placeholders(corm_strbuf_t*      sql,
-                         corm_backend_type_t bt,
-                         const char*         text,
-                         int*                pi_inout)
+corm__builder_append_with_placeholders(corm_strbuf_t*      sql,
+                                       corm_backend_type_t bt,
+                                       const char*         text,
+                                       int*                pi_inout)
 {
     int  pi = pi_inout ? *pi_inout : 0;
     char ph_buf[16];
@@ -380,7 +373,7 @@ append_with_placeholders(corm_strbuf_t*      sql,
 
 /* Re-bind expression-tree WHERE params, placing them ahead of tail HAVING params. */
 corm_err_t
-rebind_expr_where(corm_query_t* q, corm_backend_type_t bt)
+corm__builder_rebind_expr_where(corm_query_t* q, corm_backend_type_t bt)
 {
     corm_query_drop_expr_params(q);
     int pre_count = q->param_count;

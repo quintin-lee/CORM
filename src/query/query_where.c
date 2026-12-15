@@ -1,11 +1,9 @@
 /**
- * @file query.c
- * @brief Fluent query builder state management, clause chaining, and clone/free lifecycle.
+ * @file query_where.c
+ * @brief WHERE-family clause chaining: condition/expr/null/in/between and expression depth tracking.
  */
 #include "internal/corm_internal.h"
 #include "corm/expr.h"
-#include <stdlib.h>
-#include <string.h>
 
 /* ── WHERE family: condition/expr/null/in/between chaining ── */
 

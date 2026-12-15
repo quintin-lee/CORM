@@ -45,7 +45,7 @@ async_link_locked(corm_t* db, corm_future_t* f)
 }
 
 void
-async_unlink_locked(corm_t* db, corm_future_t* f)
+corm__async_unlink_locked(corm_t* db, corm_future_t* f)
 {
     if (f->owner_db != db) {
         return;
@@ -76,7 +76,7 @@ async_exec_structured(corm_future_t*  f,
     if (bt->find_query && q->op == CORM_OP_SELECT) {
         *handled = true;
         pthread_mutex_lock(&q->db->backend_lock);
-        if (future_is_canceled(f)) {
+        if (corm__future_is_canceled(f)) {
             pthread_mutex_unlock(&q->db->backend_lock);
             return CORM_ERR_ABORTED;
         }
@@ -87,7 +87,7 @@ async_exec_structured(corm_future_t*  f,
     if (bt->update_query && q->op == CORM_OP_UPDATE) {
         *handled = true;
         pthread_mutex_lock(&q->db->backend_lock);
-        if (future_is_canceled(f)) {
+        if (corm__future_is_canceled(f)) {
             pthread_mutex_unlock(&q->db->backend_lock);
             return CORM_ERR_ABORTED;
         }
@@ -102,7 +102,7 @@ async_exec_structured(corm_future_t*  f,
     if (bt->delete_query && q->op == CORM_OP_DELETE) {
         *handled = true;
         pthread_mutex_lock(&q->db->backend_lock);
-        if (future_is_canceled(f)) {
+        if (corm__future_is_canceled(f)) {
             pthread_mutex_unlock(&q->db->backend_lock);
             return CORM_ERR_ABORTED;
         }
@@ -193,7 +193,7 @@ async_exec_sql(corm_future_t*  f,
             return err;
         }
         pthread_mutex_lock(&q->db->backend_lock);
-        if (future_is_canceled(f)) {
+        if (corm__future_is_canceled(f)) {
             err = CORM_ERR_ABORTED;
         } else {
             err = bt->query(q->db, corm_strbuf_cstr(&sql), all_params, all_count, out_res);
@@ -203,7 +203,7 @@ async_exec_sql(corm_future_t*  f,
     } else {
         pthread_mutex_lock(&q->db->backend_lock);
         int got_affected = 0;
-        if (future_is_canceled(f)) {
+        if (corm__future_is_canceled(f)) {
             err = CORM_ERR_ABORTED;
         } else if (bt->exec2 != NULL) {
             err = bt->exec2(
@@ -230,6 +230,8 @@ async_exec_sql(corm_future_t*  f,
     return err;
 }
 
+/* ── Worker thread ── */
+
 static void*
 corm_future_worker(void* arg)
 {
@@ -241,7 +243,7 @@ corm_future_worker(void* arg)
     corm_result_t*  res = NULL;
     int64_t         affected = 0;
 
-    if (future_is_canceled(f)) {
+    if (corm__future_is_canceled(f)) {
         err = CORM_ERR_ABORTED;
         goto done;
     }
@@ -292,7 +294,7 @@ done:
     }
     pthread_mutex_unlock(&f->lock);
     if (db) {
-        async_release_slot(db);
+        corm__async_release_slot(db);
     }
     return NULL;
 }
@@ -409,7 +411,7 @@ corm_async_begin_close(corm_t* db)
             pthread_mutex_lock(&db->async_lock);
             continue;
         }
-        async_unlink_locked(db, f);
+        corm__async_unlink_locked(db, f);
         f->refs++;
         if (!f->completed) {
             f->canceled |= CORM_ASYNC_CANCEL_REQ;
@@ -430,10 +432,10 @@ corm_async_begin_close(corm_t* db)
         corm_future_t* next = local_head->drain_next;
         local_head->drain_next = NULL;
         if (need_interrupt) {
-            async_wait_and_interrupt(db, local_head);
+            corm__async_wait_and_interrupt(db, local_head);
         }
-        future_join_once(local_head);
-        future_unref(local_head);
+        corm__future_join_once(local_head);
+        corm__future_unref(local_head);
         local_head = next;
     }
 
@@ -489,7 +491,7 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
 
     corm_future_t* f = (corm_future_t*)corm_malloc(sizeof(corm_future_t));
     if (!f) {
-        async_release_slot(db);
+        corm__async_release_slot(db);
         return CORM_ERR_NOMEM;
     }
     memset(f, 0, sizeof(*f));
@@ -498,22 +500,22 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
     f->completed = 0;
     if (pthread_mutex_init(&f->lock, NULL) != 0) {
         corm_free(f);
-        async_release_slot(db);
+        corm__async_release_slot(db);
         return CORM_ERR_GENERIC;
     }
     if (async_cond_init(&f->cond) != 0) {
         pthread_mutex_destroy(&f->lock);
         corm_free(f);
-        async_release_slot(db);
+        corm__async_release_slot(db);
         return CORM_ERR_GENERIC;
     }
 
-    corm_err_t err = async_clone_query(f, query);
+    corm_err_t err = corm__async_clone_query(f, query);
     if (err != CORM_OK) {
         pthread_mutex_destroy(&f->lock);
         pthread_cond_destroy(&f->cond);
         corm_free(f);
-        async_release_slot(db);
+        corm__async_release_slot(db);
         return err;
     }
 
@@ -526,7 +528,7 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
             pthread_cond_broadcast(&db->async_cond);
         }
         pthread_mutex_unlock(&db->async_lock);
-        future_destroy_final(f);
+        corm__future_destroy_final(f);
         return CORM_ERR_BUSY;
     }
     if (pthread_create(&f->tid, NULL, corm_future_worker, f) != 0) {
@@ -535,7 +537,7 @@ corm_query_async(const corm_query_t* query, corm_future_t** out_future)
             pthread_cond_broadcast(&db->async_cond);
         }
         pthread_mutex_unlock(&db->async_lock);
-        future_destroy_final(f);
+        corm__future_destroy_final(f);
         return CORM_ERR_GENERIC;
     }
     async_link_locked(db, f);

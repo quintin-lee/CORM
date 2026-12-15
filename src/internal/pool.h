@@ -66,26 +66,26 @@ struct corm_pool {
 };
 
 /* ── Shared helpers across pool.c / pool_wait.c ── */
-bool              pool_retry_sleep_bounded(long                   base_ns,
-                                           clockid_t              wait_clk,
-                                           bool                   has_deadline,
-                                           const struct timespec* deadline);
-struct timespec   pool_deadline_ms(clockid_t clk, int64_t ms);
-bool              pool_deadline_expired(clockid_t clk, const struct timespec* deadline);
-void              pool_wake_head_locked(corm_pool_t* pool);
-void              pool_pass_baton_locked(corm_pool_t* pool);
-void              pool_wake_all_locked(corm_pool_t* pool);
-void*             corm_pool_health_check(void* arg);
-corm_err_t        pool_wait_for_slot_locked(corm_pool_t*           pool,
-                                            clockid_t              wait_clk,
-                                            bool                   has_deadline,
-                                            const struct timespec* deadline);
-bool              pool_sanitize_released_conn_locked(corm_t* db);
-corm_pool_node_t* pool_evict_stale_idle_locked(corm_pool_t* pool, int64_t* io_now_ms);
-int64_t           pool_now_ms(void);
-bool              pool_conn_is_stale(const corm_pool_t* pool,
-                                     int64_t            created_at,
-                                     int64_t            last_used_at,
-                                     int64_t            now_ms);
+bool              corm__pool_retry_sleep_bounded(long                   base_ns,
+                                                 clockid_t              wait_clk,
+                                                 bool                   has_deadline,
+                                                 const struct timespec* deadline);
+struct timespec   corm__pool_deadline_ms(clockid_t clk, int64_t ms);
+bool              corm__pool_deadline_expired(clockid_t clk, const struct timespec* deadline);
+void              corm__pool_wake_head_locked(corm_pool_t* pool);
+void              corm__pool_pass_baton_locked(corm_pool_t* pool);
+void              corm__pool_wake_all_locked(corm_pool_t* pool);
+void*             corm__pool_health_check(void* arg);
+corm_err_t        corm__pool_wait_for_slot_locked(corm_pool_t*           pool,
+                                                  clockid_t              wait_clk,
+                                                  bool                   has_deadline,
+                                                  const struct timespec* deadline);
+bool              corm__pool_sanitize_released_conn_locked(corm_t* db);
+corm_pool_node_t* corm__pool_evict_stale_idle_locked(corm_pool_t* pool, int64_t* io_now_ms);
+int64_t           corm__pool_now_ms(void);
+bool              corm__pool_conn_is_stale(const corm_pool_t* pool,
+                                           int64_t            created_at,
+                                           int64_t            last_used_at,
+                                           int64_t            now_ms);
 
 #endif /* CORM_POOL_INTERNAL_H */

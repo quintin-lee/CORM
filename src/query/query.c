@@ -36,25 +36,6 @@ query_clear_select_fields(corm_query_t* q)
     q->select_field_count = 0;
 }
 
-void
-query_set_err(corm_query_t* q, corm_err_t err)
-{
-    if (q && q->build_err == CORM_OK && err != CORM_OK) {
-        q->build_err = err;
-    }
-}
-
-bool
-query_append_str(corm_query_t* q, corm_strbuf_t* sb, const char* s)
-{
-    corm_err_t err = corm_strbuf_append(sb, s);
-    if (err != CORM_OK) {
-        query_set_err(q, err);
-        return false;
-    }
-    return true;
-}
-
 static void
 query_append_set_item(corm_query_t* q, const char* field, corm_value_t val)
 {
