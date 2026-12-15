@@ -8,6 +8,11 @@ project(corm
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# Internal headers (e.g. src/internal/pool.h) use POSIX types like clockid_t in
+# prototypes; keep them visible even under strict -std=c11 consumers. Both are
+# required: _POSIX_C_SOURCE alone suppresses glibc's implicit _DEFAULT_SOURCE
+# and would hide GNU extensions such as timegm().
+add_definitions(-D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE)
 include(GNUInstallDirs)
 
 # ── Source file list(for formatting / linting) ──
