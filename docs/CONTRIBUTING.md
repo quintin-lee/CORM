@@ -182,6 +182,7 @@ chore: bump version to 0.1.0
 | Struct types | `name_t` suffix (e.g., `corm_query_t`) |
 | Enums | Same as struct types: `corm_err_t` |
 | Constants | `CORM_` prefix (e.g., `CORM_OK`, `CORM_ERR_NOMEM`) |
+| Cross-TU internal helpers | `corm__` double-underscore prefix (e.g., `corm__builder_qident`); plain `static` for single-TU helpers. Never expose non-`corm_` globals — static links must stay collision-free |
 
 The authoritative formatting source is `.clang-format` (BasedOnStyle: LLVM) enforced with **`clang-format` 19.x**. Run `clang-format-19` (or `ghcr.io/jidicula/clang-format:19`) on your changes before committing.
 

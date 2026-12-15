@@ -138,7 +138,7 @@ Memory ownership:
 - **Registry does NOT own** `corm_model_t` and `corm_field_t` memory — these are typically static or stack-allocated by the user
 - Registry DOES own hash entry keys (strdup'd) and entries themselves
 
-### 3. Query Builder (`query.c`)
+### 3. Query Builder (`query.c` / `query_where.c`)
 
 Assembles SQL from fragments stored in `corm_strbuf_t` members:
 
@@ -160,11 +160,11 @@ Assembles SQL from fragments stored in `corm_strbuf_t` members:
 
 **Design note**: `corm_query_where()` and `corm_query_or_where()` accept variadic args in signature but do NOT process them — users must use `corm_query_bind()` for parameterized conditions. This was a deliberate fix after a UB bug was discovered.
 
-### 4. SQL Builder (`builder.c`)
+### 4. SQL Builder (`builder.c` / `builder_insert.c` / `builder_placeholder.c`)
 
 `corm_build_sql()` generates SQL from query state. Key design decisions:
 
-- **Identifier quoting**: All table and field names are wrapped via `qident()` which calls `corm_dialect_quote()` — prevents SQL injection on structural elements
+- **Identifier quoting**: All table and field names are wrapped via `corm__builder_qident()` which calls `corm_append_quoted_ident()` — prevents SQL injection on structural elements
 - **Placeholder strategy**: INSERT/UPDATE use `?` (SQLite/MySQL) or `$1, $2` (PostgreSQL) based on `corm_dialect_placeholder_str(bt, index, buf, bufsz)`
 - **LIMIT/OFFSET**: All backends use inline literal integers — limits and offsets are always set programmatically, never from user input, so there is no injection risk. This avoids PostgreSQL `$n` placeholder complexity.
 - **UPDATE SET**: Two paths — if `set_clause` has content, it scans for `?` and replaces with dialect placeholders; otherwise iterates non-PK fields
@@ -322,7 +322,7 @@ Model hooks provide lifecycle callbacks for CRUD operations. Hooks are defined a
 
 **Execution flow**: Hooks run in the order: `before_*` → execute SQL → `after_*`. If a `before_*` hook returns non-OK, the SQL execution is skipped. The `void*` argument is the record being operated on, cast to the model's struct type.
 
-### 11. Connection Pool (`internal/pool.c` / `include/corm/pool.h`)
+### 11. Connection Pool (`internal/pool.c` / `internal/pool_wait.c` / `include/corm/pool.h`)
 
 The connection pool manages reuse of database connections with high-performance concurrent locking:
 
@@ -391,7 +391,7 @@ corm_expr_t
 
 **Integration**: `corm_query_where_expr(q, expr)` stores the expression on the query. `builder.c` checks `q->expr_where` first and falls back to `q->where` string if the expression is NULL.
 
-### 18. Async Future (`src/async.c` / `include/corm/future.h`)
+### 18. Async Future (`src/async.c` / `src/future.c` / `include/corm/future.h`)
 
 Async queries use per-future pthread workers:
 
@@ -440,7 +440,7 @@ Three allocator types for different allocation patterns:
 - Oversized allocs fall back to `malloc()`
 - `corm_slab_alloc(slab, size)` — finds smallest fitting class
 
-### 20. Schema Metadata (`src/model_schema.c` / `include/corm/model_schema.h`)
+### 20. Schema Metadata (`src/model_schema.c` / `src/model_json.c` / `include/corm/model_schema.h`)
 
 Four serialization formats for model records:
 
