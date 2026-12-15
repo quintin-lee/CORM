@@ -5,6 +5,14 @@
 #ifndef CORM_POOL_INTERNAL_H
 #define CORM_POOL_INTERNAL_H
 
+/* The prototypes below use POSIX clockid_t. Under strict -std=c11
+ * (__STRICT_ANSI__) glibc/musl hide it unless a POSIX feature macro is set;
+ * do that here, before any libc header, but only in that case so normal
+ * gnu11 builds keep their default feature set (e.g. timegm() on Darwin). */
+#if defined(__STRICT_ANSI__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "corm/corm.h"
 #include "corm/pool.h"
 #include <pthread.h>
