@@ -268,6 +268,7 @@ set(CORM_SOURCES
     src/model/model.c
     src/model/model_schema.c
     src/query/query.c
+    src/query/query_where.c
     src/query/query_validate.c
     src/query/query_exec.c
     src/query/query_cte.c

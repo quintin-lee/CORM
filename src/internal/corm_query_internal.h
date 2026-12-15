@@ -84,4 +84,8 @@ struct corm_query {
     corm_strbuf_t last_exec_sql;    /**< Last executed SQL string for error context */
 };
 
-#endif                              /* CORM_QUERY_INTERNAL_H */
+/* ── Shared helpers across query.c / query_where.c ── */
+void query_set_err(corm_query_t* q, corm_err_t err);
+bool query_append_str(corm_query_t* q, corm_strbuf_t* sb, const char* s);
+
+#endif /* CORM_QUERY_INTERNAL_H */
