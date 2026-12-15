@@ -85,7 +85,27 @@ struct corm_query {
 };
 
 /* ── Shared helpers across query.c / query_where.c ── */
-void query_set_err(corm_query_t* q, corm_err_t err);
-bool query_append_str(corm_query_t* q, corm_strbuf_t* sb, const char* s);
+
+/** Record the first sticky build error on q (keeps the earliest failure). */
+static inline void
+query_set_err(corm_query_t* q, corm_err_t err)
+{
+    if (q && q->build_err == CORM_OK && err != CORM_OK) {
+        q->build_err = err;
+    }
+}
+
+/** Append s to sb, recording a sticky build error on failure.
+ *  Returns false when the append failed. */
+static inline bool
+query_append_str(corm_query_t* q, corm_strbuf_t* sb, const char* s)
+{
+    corm_err_t err = corm_strbuf_append(sb, s);
+    if (err != CORM_OK) {
+        query_set_err(q, err);
+        return false;
+    }
+    return true;
+}
 
 #endif /* CORM_QUERY_INTERNAL_H */

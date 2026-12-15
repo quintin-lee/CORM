@@ -1,16 +1,12 @@
 /**
- * @file async.c
- * @brief Pthread-based asynchronous query execution futures with condvar wait and cancellation.
+ * @file future.c
+ * @brief Future reference counting, query deep-copy/clone, and slot release shared with async.c.
  */
 #include "internal/async.h"
-#include <assert.h>
 #include "internal/corm_internal.h"
 #include "corm/query.h"
-#include <errno.h>
-#include <sched.h>
 #include <stdint.h>
 #include <string.h>
-#include <stdlib.h>
 #include <time.h>
 
 static void async_free_query_copy(corm_query_t* qc);
@@ -89,7 +85,7 @@ free_params(corm_t* ctx, corm_value_t* p, int n)
 }
 
 bool
-future_is_canceled(corm_future_t* f)
+corm__future_is_canceled(corm_future_t* f)
 {
     pthread_mutex_lock(&f->lock);
     bool canceled = (f->canceled & CORM_ASYNC_CANCEL_REQ) != 0;
@@ -98,7 +94,7 @@ future_is_canceled(corm_future_t* f)
 }
 
 void
-future_destroy_final(corm_future_t* f)
+corm__future_destroy_final(corm_future_t* f)
 {
     if (f->result) {
         corm_result_release(f->result);
@@ -120,14 +116,14 @@ future_destroy_final(corm_future_t* f)
 }
 
 void
-future_unref(corm_future_t* f)
+corm__future_unref(corm_future_t* f)
 {
     pthread_mutex_lock(&f->lock);
     f->refs--;
     bool last = (f->refs == 0);
     pthread_mutex_unlock(&f->lock);
     if (last) {
-        future_destroy_final(f);
+        corm__future_destroy_final(f);
     }
 }
 
@@ -135,7 +131,7 @@ future_unref(corm_future_t* f)
  * still alive. Safe to invoke concurrently from corm_close() and
  * corm_future_free(). */
 void
-future_join_once(corm_future_t* f)
+corm__future_join_once(corm_future_t* f)
 {
     pthread_mutex_lock(&f->lock);
     while (!f->joined && f->joining) {
@@ -176,7 +172,7 @@ future_join_once(corm_future_t* f)
  * PQcancel TCP connections or MySQL KILL QUERY / mark-only warnings) if
  * a query cannot be interrupted immediately. */
 void
-async_wait_and_interrupt(corm_t* db, corm_future_t* f)
+corm__async_wait_and_interrupt(corm_t* db, corm_future_t* f)
 {
     if (!db || !db->backend || !db->backend->interrupt) {
         return;
@@ -190,10 +186,10 @@ async_wait_and_interrupt(corm_t* db, corm_future_t* f)
     }
 }
 
-/* ── Worker thread ── */
+/* ── Slot release and query copy/clone helpers ── */
 
 void
-async_release_slot(corm_t* db)
+corm__async_release_slot(corm_t* db)
 {
     pthread_mutex_lock(&db->async_lock);
     db->async_inflight--;
@@ -350,7 +346,7 @@ async_clone_ctes(corm_query_t* dst, const corm_query_t* src)
 }
 
 corm_err_t
-async_clone_query(corm_future_t* f, const corm_query_t* src)
+corm__async_clone_query(corm_future_t* f, const corm_query_t* src)
 {
     corm_query_t* qc = (struct corm_query*)corm_malloc(sizeof(struct corm_query));
     if (!qc) {
@@ -604,14 +600,14 @@ corm_future_free(corm_future_t* future)
     if (!future) {
         return;
     }
-    future_join_once(future);
+    corm__future_join_once(future);
     pthread_mutex_lock(&future->lock);
     corm_t* db = future->owner_db;
     if (db != NULL) {
         pthread_mutex_lock(&db->async_lock);
-        async_unlink_locked(db, future);
+        corm__async_unlink_locked(db, future);
         pthread_mutex_unlock(&db->async_lock);
     }
     pthread_mutex_unlock(&future->lock);
-    future_unref(future);
+    corm__future_unref(future);
 }

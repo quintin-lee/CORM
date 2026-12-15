@@ -1,9 +1,17 @@
 #include "corm/corm.h"
 #include "corm/expr.h"
+#include "internal/builder_internal.h"
 #include "internal/corm_internal.h"
 
 /* ── SQL builder: builds SQL strings from query state ── */
-#include "internal/builder_internal.h"
+
+/* Append a dialect-quoted identifier. */
+corm_err_t
+corm__builder_qident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name)
+{
+    return corm_append_quoted_ident(sql, bt, name);
+}
+
 /* Total number of bound params contributed by all CTEs. */
 static int
 corm_query_cte_param_count(const corm_query_t* q)
@@ -50,24 +58,24 @@ build_where_clause(corm_query_t*       q,
         SQL_TRY(corm_expr_render(q->expr_where, sql, bt, &pi));
         if (sd) {
             SQL_TRY(corm_strbuf_append(sql, ") AND "));
-            SQL_TRY(qident(sql, bt, sd->name));
+            SQL_TRY(corm__builder_qident(sql, bt, sd->name));
             SQL_TRY(corm_strbuf_append(sql, " IS NULL"));
         }
-        SQL_TRY(rebind_expr_where(q, bt));
+        SQL_TRY(corm__builder_rebind_expr_where(q, bt));
     } else if (q->where.len > 0) {
         SQL_TRY(corm_strbuf_append(sql, " WHERE "));
         if (sd) {
             SQL_TRY(corm_strbuf_append(sql, "("));
         }
-        SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), &pi));
+        SQL_TRY(corm__builder_append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->where), &pi));
         if (sd) {
             SQL_TRY(corm_strbuf_append(sql, ") AND "));
-            SQL_TRY(qident(sql, bt, sd->name));
+            SQL_TRY(corm__builder_qident(sql, bt, sd->name));
             SQL_TRY(corm_strbuf_append(sql, " IS NULL"));
         }
     } else if (sd) {
         SQL_TRY(corm_strbuf_append(sql, " WHERE "));
-        SQL_TRY(qident(sql, bt, sd->name));
+        SQL_TRY(corm__builder_qident(sql, bt, sd->name));
         SQL_TRY(corm_strbuf_append(sql, " IS NULL"));
     }
     if (pi_inout) {
@@ -128,12 +136,13 @@ build_select_with_ctes(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t 
         if (i > 0) {
             SQL_TRY(corm_strbuf_append(sql, ", "));
         }
-        SQL_TRY(qident(sql, bt, q->ctes[i].name));
+        SQL_TRY(corm__builder_qident(sql, bt, q->ctes[i].name));
         SQL_TRY(corm_strbuf_append(sql, " AS ("));
         /* Re-render CTE SQL with this backend's placeholder style, renumbering params */
         corm_strbuf_t cte_sql;
         corm_strbuf_init(&cte_sql);
-        corm_err_t cerr = append_renum_placeholders(&cte_sql, bt, q->ctes[i].sql, &cte_pi);
+        corm_err_t cerr =
+            corm__builder_append_renum_placeholders(&cte_sql, bt, q->ctes[i].sql, &cte_pi);
         if (cerr != CORM_OK) {
             corm_strbuf_free(&cte_sql);
             return cerr;
@@ -205,12 +214,13 @@ build_select_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
         SQL_TRY(corm_strbuf_append(sql, "*"));
     }
     SQL_TRY(corm_strbuf_append(sql, " FROM "));
-    SQL_TRY(qident(sql, bt, corm_query_effective_table(q)));
+    SQL_TRY(corm__builder_qident(sql, bt, corm_query_effective_table(q)));
     const corm_field_t* sd = find_soft_delete_field(q);
     int                 where_pi = q->cte_count > 0 ? corm_query_cte_param_count(q) : 0;
     if (q->joins.len > 0) {
         SQL_TRY(corm_strbuf_append(sql, " "));
-        SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->joins), &where_pi));
+        SQL_TRY(corm__builder_append_with_placeholders(
+            sql, bt, corm_strbuf_cstr(&q->joins), &where_pi));
     }
     SQL_TRY(build_where_clause(q, sql, bt, sd, &where_pi));
     if (q->group.len > 0) {
@@ -218,13 +228,12 @@ build_select_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
     }
     if (q->having.len > 0) {
         SQL_TRY(corm_strbuf_append(sql, " HAVING "));
-        SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->having), &where_pi));
+        SQL_TRY(corm__builder_append_with_placeholders(
+            sql, bt, corm_strbuf_cstr(&q->having), &where_pi));
     }
     SQL_TRY(build_select_limit_offset(q, sql, bt));
     return CORM_OK;
 }
-
-/* ── Oracle MERGE INTO builder for upsert ── */
 
 /* ── UPDATE SQL builder ── */
 
@@ -232,10 +241,11 @@ static corm_err_t
 build_update_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 {
     SQL_TRY(corm_strbuf_append(sql, "UPDATE "));
-    SQL_TRY(qident(sql, bt, corm_query_effective_table(q)));
+    SQL_TRY(corm__builder_qident(sql, bt, corm_query_effective_table(q)));
     SQL_TRY(corm_strbuf_append(sql, " SET "));
     if (q->set_clause.len > 0) {
-        SQL_TRY(append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->set_clause), 0));
+        SQL_TRY(
+            corm__builder_append_with_placeholders(sql, bt, corm_strbuf_cstr(&q->set_clause), 0));
     } else {
         /* SET all non-PK fields */
         int  count = 0;
@@ -248,7 +258,7 @@ build_update_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
             if (count > 0) {
                 SQL_TRY(corm_strbuf_append(sql, ", "));
             }
-            SQL_TRY(qident(sql, bt, f->name));
+            SQL_TRY(corm__builder_qident(sql, bt, f->name));
             SQL_TRY(corm_strbuf_append(sql, " = "));
             corm_dialect_placeholder_str(bt, count, ph_buf, sizeof(ph_buf));
             SQL_TRY(corm_strbuf_append(sql, ph_buf));
@@ -294,7 +304,7 @@ static corm_err_t
 build_delete_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
 {
     SQL_TRY(corm_strbuf_append(sql, "DELETE FROM "));
-    SQL_TRY(qident(sql, bt, corm_query_effective_table(q)));
+    SQL_TRY(corm__builder_qident(sql, bt, corm_query_effective_table(q)));
     int del_pi = 0;
     SQL_TRY(build_where_clause(q, sql, bt, NULL, &del_pi));
     if (q->returning.len > 0) {
@@ -327,7 +337,7 @@ corm_build_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt)
         err = build_select_sql(q, sql, bt);
         break;
     case CORM_OP_INSERT:
-        err = build_insert_sql(q, sql, bt);
+        err = corm__builder_build_insert_sql(q, sql, bt);
         break;
     case CORM_OP_UPDATE:
         err = build_update_sql(q, sql, bt);

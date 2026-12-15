@@ -1,6 +1,7 @@
 /**
  * @file model_schema.c
- * @brief JSON record serialization and JSON Schema / Protobuf / OpenAPI schema generators.
+ * @brief Field encode/decode plus Protobuf / OpenAPI schema generation;
+ *        JSON record (de)serialization lives in model_json.c.
  */
 #include "corm/model.h"
 #include "corm/model_schema.h"
@@ -452,12 +453,12 @@ static corm_err_t
 openapi_append_json_string(char** p, size_t* remaining, const char* s)
 {
     size_t len = strlen(s);
-    size_t esc_len = json_escape_len(s, len);
+    size_t esc_len = corm__model_json_escape_len(s, len);
     if (esc_len + 2 >= *remaining) {
         return CORM_ERR_BOUNDS;
     }
     *(*p)++ = '"';
-    json_escape(*p, s, len);
+    corm__model_json_escape(*p, s, len);
     *p += esc_len;
     *(*p)++ = '"';
     *remaining -= esc_len + 2;
@@ -529,11 +530,11 @@ corm_model_to_openapi(const corm_model_t* model, char* buf, size_t bufsz)
             p += n;
             remaining -= (size_t)n;
             size_t desc_len = strlen(f->description);
-            size_t esc_len = json_escape_len(f->description, desc_len);
+            size_t esc_len = corm__model_json_escape_len(f->description, desc_len);
             if (esc_len + 2 >= remaining) {
                 return CORM_ERR_BOUNDS;
             }
-            json_escape(p, f->description, desc_len);
+            corm__model_json_escape(p, f->description, desc_len);
             p += esc_len;
             remaining -= esc_len;
             n = snprintf(p, remaining, "\"");

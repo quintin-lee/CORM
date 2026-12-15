@@ -7,9 +7,6 @@
 #include "internal/corm_internal.h"
 #include "internal/model_internal.h"
 #include <ctype.h>
-#include <inttypes.h>
-#include <locale.h>
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,7 +22,7 @@ typedef struct {
 /* ── JSON string escaping ── */
 
 size_t
-json_escape_len(const char* s, size_t len)
+corm__model_json_escape_len(const char* s, size_t len)
 {
     size_t out = 0;
     for (size_t i = 0; i < len; i++) {
@@ -63,7 +60,7 @@ json_escape_len(const char* s, size_t len)
 }
 
 void
-json_escape(char* dst, const char* s, size_t len)
+corm__model_json_escape(char* dst, const char* s, size_t len)
 {
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)s[i];
@@ -320,12 +317,12 @@ static corm_err_t
 json_append_escaped_str(corm_strbuf_t* js, const char* s)
 {
     size_t slen = strlen(s);
-    size_t esclen = json_escape_len(s, slen);
+    size_t esclen = corm__model_json_escape_len(s, slen);
     if (corm_strbuf_grow(js, esclen + 2) != CORM_OK) {
         return CORM_ERR_NOMEM;
     }
     js->buf[js->len++] = '"';
-    json_escape(js->buf + js->len, s, slen);
+    corm__model_json_escape(js->buf + js->len, s, slen);
     js->len += esclen;
     js->buf[js->len++] = '"';
     js->buf[js->len] = '\0';

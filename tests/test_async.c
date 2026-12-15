@@ -842,7 +842,7 @@ test_async_close_tx_guard_and_interrupt_cap(void)
 }
 
 /* ── Error-context strbufs must survive the async clone ───────────────────
- * async_free_query_copy() frees 12 strbufs; async_clone_query() used to
+ * async_free_query_copy() frees 12 strbufs; corm__async_clone_query() used to
  * deep-copy only 10, dropping last_build_sql / last_exec_sql so the async
  * worker inherited empty error context. Verified white-box: a mock backend
  * whose find_query() receives the CLONE snapshots the context strings it

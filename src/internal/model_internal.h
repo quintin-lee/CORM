@@ -9,10 +9,10 @@
 #include "corm/corm.h"
 
 /** Byte length of the JSON-escaped form of s[0..len). */
-size_t json_escape_len(const char* s, size_t len);
+size_t corm__model_json_escape_len(const char* s, size_t len);
 
 /** Write the JSON-escaped form of s[0..len) into dst (NUL-terminated).
- *  dst must have room for json_escape_len(s, len) + 1 bytes. */
-void json_escape(char* dst, const char* s, size_t len);
+ *  dst must have room for corm__model_json_escape_len(s, len) + 1 bytes. */
+void corm__model_json_escape(char* dst, const char* s, size_t len);
 
 #endif /* CORM_MODEL_INTERNAL_H */

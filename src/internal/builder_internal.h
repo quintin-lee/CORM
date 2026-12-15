@@ -18,32 +18,33 @@
     } while (0)
 
 /** Append a dialect-quoted identifier. */
-corm_err_t qident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name);
+corm_err_t corm__builder_qident(corm_strbuf_t* sql, corm_backend_type_t bt, const char* name);
 
 /** True if c is an identifier body character [A-Za-z0-9_]. */
-bool is_ident_char_or_digit(char c);
+bool corm__builder_is_ident_char_or_digit(char c);
 
 /** True if c can start an identifier [A-Za-z_]. */
-bool is_ident_start_char(char c);
+bool corm__builder_is_ident_start_char(char c);
 
 /** Append `text` rewriting `?` to dialect-aware renumbered placeholders
  *  ($1/$N style) starting at `*pi_inout`. */
-corm_err_t append_renum_placeholders(corm_strbuf_t*      sql,
-                                     corm_backend_type_t bt,
-                                     const char*         text,
-                                     int*                pi_inout);
+corm_err_t corm__builder_append_renum_placeholders(corm_strbuf_t*      sql,
+                                                   corm_backend_type_t bt,
+                                                   const char*         text,
+                                                   int*                pi_inout);
 
 /** Append `text` rewriting `?` to dialect-aware placeholders starting at
  *  `*pi_inout` (advancing it for each rewritten placeholder). */
-corm_err_t append_with_placeholders(corm_strbuf_t*      sql,
-                                    corm_backend_type_t bt,
-                                    const char*         text,
-                                    int*                pi_inout);
+corm_err_t corm__builder_append_with_placeholders(corm_strbuf_t*      sql,
+                                                  corm_backend_type_t bt,
+                                                  const char*         text,
+                                                  int*                pi_inout);
 
 /** Re-bind expression-tree WHERE params, placing them ahead of tail HAVING params. */
-corm_err_t rebind_expr_where(corm_query_t* q, corm_backend_type_t bt);
+corm_err_t corm__builder_rebind_expr_where(corm_query_t* q, corm_backend_type_t bt);
 
 /** Build the INSERT statement (including upsert/returning/merge variants). */
-corm_err_t build_insert_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt);
+corm_err_t
+corm__builder_build_insert_sql(corm_query_t* q, corm_strbuf_t* sql, corm_backend_type_t bt);
 
 #endif /* CORM_BUILDER_INTERNAL_H */
