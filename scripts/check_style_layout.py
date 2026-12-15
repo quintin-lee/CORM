@@ -2,7 +2,7 @@
 """Check CORM C source file layout order, file sizes, and function lengths.
 
 Rules checked on src/**/*.c (excluding src/memory/) and tools/**/*.c:
-  1. late_include : #include appearing after the first function definition
+  1. late_include : #include appearing after the first top-level declaration
   2. late_macro   : #define appearing after the first function definition
   3. late_type    : top-level struct/enum/union/typedef after first function
   4. late_global  : top-level global/static variable after first function
@@ -104,6 +104,7 @@ def analyze_file(rel_path: str, abs_path: str) -> dict:
 
     depth = 0
     first_func_line: int | None = None
+    include_section_end: int | None = None
     funcs: list[tuple[str, int, int, int, int]] = []
     max_depth_in_func = 0
     late_includes: list[int] = []
@@ -122,14 +123,18 @@ def analyze_file(rel_path: str, abs_path: str) -> dict:
     for idx, (rline, (is_pp, cline)) in enumerate(zip(raw_lines, pp_masked), 1):
         s_raw = rline.strip()
         if is_pp:
-            if depth == 0 and first_func_line is not None:
+            if depth == 0 and include_section_end is not None and idx > include_section_end:
                 if s_raw.startswith("#include"):
                     late_includes.append(idx)
-                elif s_raw.startswith("#define"):
+            if depth == 0 and first_func_line is not None:
+                if s_raw.startswith("#define"):
                     late_macros.append(idx)
             continue
 
         s_cl = cline.strip()
+        if depth == 0 and s_cl and include_section_end is None:
+            # First top-level declaration/statement ends the include section.
+            include_section_end = idx
         prev_depth = depth
         line_had_open_from_0 = False
         line_had_close_to_0 = False
