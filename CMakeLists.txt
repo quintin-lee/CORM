@@ -274,6 +274,8 @@ set(CORM_SOURCES
     src/query/query_preload.c
     src/query/query_batch.c
     src/query/builder.c
+    src/query/builder_placeholder.c
+    src/query/builder_insert.c
     src/query/dialect.c
     src/query/expression.c
     src/query/expression_subq.c
