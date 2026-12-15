@@ -284,6 +284,7 @@ set(CORM_SOURCES
     src/migration/migrator.c
     src/migration/migrator_dir.c
     src/runtime/pool.c
+    src/runtime/pool_wait.c
     src/runtime/stmt_cache.c
     src/runtime/async.c
     src/backend/backend.c
